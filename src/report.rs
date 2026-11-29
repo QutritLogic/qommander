@@ -80,7 +80,21 @@ fn report_url(version: &str, install: &str, system: &str) -> String {
 #[tauri::command]
 pub fn report_problem() -> Result<(), String> {
     let url = report_url(env!("CARGO_PKG_VERSION"), install_kind(), &system());
-    crate::system::open_local(Path::new(&url))
+    launch("xdg-open", &url)
+}
+
+/// Starts `program` with a web address, from the home folder. (Opening it like a file would
+/// take the address's "parent folder" as the working folder, which doesn't exist.)
+fn launch(program: &str, url: &str) -> Result<(), String> {
+    let home = dirs::home_dir().filter(|h| h.is_dir()).unwrap_or_else(|| "/".into());
+    let mut child = std::process::Command::new(program)
+        .arg(url)
+        .current_dir(home)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("can't open the browser ({program}: {e})"))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -95,6 +109,28 @@ mod tests {
             "https://github.com/QutritLogic/qommander/issues/new?template=bug.yml&version=0.35.0&install=.deb%20package\
              &system=Linux%20Mint%2022.3%20%C2%B7%20X-Cinnamon%20%28x11%29%20%C2%B7%20kernel%207.0.0"
         );
+    }
+
+    /// The launch itself: a program gets the address as its argument (here `sh` writing it to
+    /// a file stands in for the browser).
+    #[test]
+    fn starts_a_program_with_the_address() {
+        let out = std::env::temp_dir().join(format!("qommander-report-{}", std::process::id()));
+        let script = std::env::temp_dir().join(format!("qommander-report-{}.sh", std::process::id()));
+        std::fs::write(&script, format!("#!/bin/sh\nprintf %s \"$1\" > {}\n", out.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let url = report_url("0.35.0", "Flatpak", "Linux");
+        launch(script.to_str().unwrap(), &url).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !out.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), url);
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&script);
+        assert!(launch("no-such-browser-qommander", &url).is_err());
     }
 
     #[test]
