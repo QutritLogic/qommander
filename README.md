@@ -1,94 +1,58 @@
 # Qommander
 
-A keyboard-driven, dual-pane file manager for Linux, built with Rust and [Tauri 2](https://tauri.app/). It takes the
-features I like most from the classic two-panel file managers and adds its own, such as verified copies and an audio
-quick view. Free software under the GNU GPL v3 or later; releases at <https://qutrit.se/qommander/>.
+**A keyboard-driven, dual-pane file manager for Linux.** Verified copies, archives as folders, SSH servers and
+Proton Drive in a panel, an audio quick view that shows, plays and measures your samples, and a music player.
+Written in Rust with Tauri 2. Free software under the GNU GPL v3 or later.
 
-The Rust backend does all filesystem work (listing, copy/move jobs, trash, search,
-previews, inotify watching). The UI is plain HTML/CSS/JS in `ui/`, with no npm or bundler.
+**[Download](https://qutrit.se/qommander/#download)** · [User guide (PDF)](resources/user-guide.pdf) ·
+[Website, with a short video](https://qutrit.se/qommander/)
 
-## Build and run
+[![Qommander with a folder of samples on the left and quick view on the right, showing a drum loop's waveform, format and levels](docs/img/main-audio.jpg)](https://qutrit.se/qommander/)
 
-Requires Rust and the WebKitGTK 4.1 dev packages (already present on Linux Mint 22):
+## Highlights
 
-```bash
-sudo apt install libwebkit2gtk-4.1-dev build-essential libssl-dev libayatana-appindicator3-dev librsvg2-dev
-cargo run                 # debug build
-cargo build --release     # ./target/release/qommander
-cargo test                # backend tests (copy engine, queue, hashing)
-```
+<table>
+<tr>
+<td width="50%"><img src="docs/img/multi-audio.jpg" alt="Four audio files selected, with their waveforms stacked in quick view"><br>
+<b>See and hear your samples.</b> Quick view draws the waveform and measures peak, true peak and loudness;
+select several files to compare them.</td>
+<td width="50%"><img src="docs/img/music-mode.jpg" alt="Music mode: the queue, the album cover, tags, a spectrum analyser and level meters"><br>
+<b>A music player.</b> Alt+Enter plays an album without gaps, with its cover, a spectrum and loudness;
+the desktop's media keys work too.</td>
+</tr>
+<tr>
+<td><img src="docs/img/slides.jpg" alt="A presentation's slide with a chart, shown in quick view"><br>
+<b>Documents in quick view.</b> PDF pages, slides, Word documents and spreadsheets, page by page, right in
+the panel.</td>
+<td><img src="docs/img/archive.jpg" alt="A zip archive open as a folder in the left panel"><br>
+<b>Archives as folders.</b> Open zip, 7z, tar and more like folders; copy files in and out, pack and unpack.</td>
+</tr>
+<tr>
+<td><img src="docs/img/copy-dialog.jpg" alt="The copy dialog, with verification after copying set to SHA-256"><br>
+<b>Verified copies.</b> Each copy can be read back from the disk and checked with SHA-256, BLAKE3 or XXH3;
+jobs queue per disk.</td>
+<td><img src="docs/img/goto-file.jpg" alt="Go to file: the mask *.wav lists every WAV file below the home folder"><br>
+<b>Go to any file.</b> Ctrl+G searches every name below a folder by a few letters or a mask such as
+<code>*.wav</code>.</td>
+</tr>
+<tr>
+<td><img src="docs/img/palette.jpg" alt="The command palette listing commands and their keyboard shortcuts"><br>
+<b>Made for the keyboard.</b> Every command has a shortcut, and F1 finds any of them by name.</td>
+<td><img src="docs/img/preferences.jpg" alt="Preferences with a choice of colour themes"><br>
+<b>Make it yours.</b> Colour themes, zoom, a transparent window, and a user menu for your own commands.</td>
+</tr>
+</table>
 
-`src/scenarios.rs` holds the scenario tests for copy and move: every job is stopped at each point where it checks
-for Cancel (one run per point, about 1 500 runs), then run again, and after every step the result is checked
-against the original tree: nothing lost, nothing half-written at the destination, the source of a copy unchanged,
-and the second run finishes the job. A move after a stopped copy stands in for a crash. The trees are made in
-`/dev/shm` and `$XDG_RUNTIME_DIR` (two RAM filesystems, for moves between drives); the whole set takes a few seconds.
-`src/archive_scenarios.rs` does the same for packing and unpacking in every format: a pack stopped at any progress
-report leaves nothing (and must return within 20 s), an unpack job stopped anywhere leaves only complete files and
-no scratch folder and finishes when run again, our archives unpack to the original with our code and with the
-system's tar, unzip and 7z (and theirs with ours), and hostile archives (`../`, absolute names, writing through a
-link) write nothing outside. `src/testtree.rs` has the shared test tree.
-Errors are injected with `vfs::fault` (tests only): the n-th file operation of some kinds, on the source or the
-destination, fails once or from then on. Swept over every n: a drive unplugged (EIO), a full disk (ENOSPC), a single
-glitch and a single EINTR (both must be absorbed). A job must finish or report a failure, never end looking done.
-Real permission problems (unreadable files and folders, read-only folders on either side) are tested too.
-`src/bigtree.rs` guards big trees and slow drives: `vfs::fault::watch` counts every thread's file operations under
-a folder and can pause in each, so a small tree in RAM acts like a big one on a USB drive. Each source folder may be
-listed only as often as needed (once to count, once to copy, once more to remove a move's originals), a job may never
-go more than 300 ms without a progress report, the count must grow on screen, and Cancel must take effect soon.
-`vfs::WriteBehind` keeps written data moving on to the drive (at most 16 MB under way); `write_behind_bench`
-(ignored by default) compares it with plain writes on a real drive:
-`QOMMANDER_BENCH_DIR=/var/tmp cargo test --release write_behind_bench -- --ignored --nocapture`.
+## Install
 
-The SFTP tests run against a server named in the environment and are skipped otherwise. Any OpenSSH server
-works; `sshd` unpacked from Ubuntu's `openssh-server` package runs unprivileged on a high port:
+Download the `.deb` (Ubuntu, Mint, Debian) or the AppImage (other distributions) from
+**[qutrit.se/qommander](https://qutrit.se/qommander/#download)**, or build it from source as described under
+[Development](#development).
 
-```bash
-QOMMANDER_TEST_SFTP=sftp://$USER@127.0.0.1:2222/tmp/sftp-test \
-QOMMANDER_TEST_SFTP_KEY=/path/to/test_key \
-QOMMANDER_KNOWN_HOSTS=/tmp/test_known_hosts cargo test
-```
+## All features
 
-The key needs a copy with passphrase `secret` next to it, named `test_key_pp`.
-
-The Proton Drive jobs are tested against a fake `proton-drive` (`src/testdata/fake-proton-drive`, Python),
-which behaves as Proton's program does where Qommander relies on it and can inject failures, damaged
-downloads, slow transfers and an expired session. One test runs against the real Drive when a folder there
-is named; it works in a new folder below it and moves that to Drive's trash at the end:
-
-```bash
-QOMMANDER_TEST_PROTON=/my-files/Temp/qommander-test cargo test proton_jobs::tests::live
-```
-
-### Install for your user only (no sudo)
-
-```bash
-packaging/install-local.sh   # release build → ~/.local/bin, icons and menu entry under ~/.local/share
-```
-
-It also adds Nemo right-click actions: **Open in Qommander** on a folder, and **Open this folder in Qommander**
-on the background of a folder. If Qommander is already running, the folder opens as a new tab in it.
-This takes precedence over a `.deb` install, because `~/.local/bin` and `~/.local/share/applications` come first.
-
-### Install as a .deb
-
-```bash
-cargo install tauri-cli --version '^2' --locked   # once
-cargo tauri build                                # → target/release/bundle/deb/qommander_<version>_amd64.deb
-sudo apt install ./target/release/bundle/deb/qommander_0.1.0_amd64.deb
-```
-
-This installs Qommander under System → File Manager in the menu, and registers it for folders so
-Nemo offers **Open With → Qommander** plus the two right-click actions above. It doesn't become the default file manager unless you choose that
-(`xdg-mime default qommander.desktop inode/directory`). An AppImage can be built with
-`cargo tauri build --bundles appimage`.
-
-`qommander <folder>` (or a `file://` URI, or a file path, which opens its folder with the cursor on it) opens that
-location in the active panel.
-
-Set `QOMMANDER_EDITOR` to choose the F4 editor. Otherwise it tries `xed`, `gnome-text-editor`, `gedit`, then `xdg-open`.
-
-## Features
+<details>
+<summary>The full list: panels, the copy engine, archives, servers, audio, search and more</summary>
 
 - Two panels with tabs, per-tab history, sortable columns (name, ext, size, date) and attributes
 - Virtualised file list, so folders with 100k entries stay fast
@@ -218,7 +182,98 @@ Press **F1** for the command palette: every command with its keys, searchable by
 and Enter runs the highlighted one. Its **About Qommander** button shows the version. Cinnamon reserves Alt+F7, Alt+F1 and Alt+F2
 for the window manager, so those actions also have Ctrl+Shift+F, Alt+1 and Alt+2.
 
-## Layout
+</details>
+
+## Development
+
+### Build and run
+
+Requires Rust and the WebKitGTK 4.1 dev packages (already present on Linux Mint 22):
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev build-essential libssl-dev libayatana-appindicator3-dev librsvg2-dev
+cargo run                 # debug build
+cargo build --release     # ./target/release/qommander
+cargo test                # backend tests (copy engine, queue, hashing)
+```
+
+<details>
+<summary><b>How the tests work</b>: scenario tests, injected faults, big trees, SFTP and Proton Drive</summary>
+
+`src/scenarios.rs` holds the scenario tests for copy and move: every job is stopped at each point where it checks
+for Cancel (one run per point, about 1 500 runs), then run again, and after every step the result is checked
+against the original tree: nothing lost, nothing half-written at the destination, the source of a copy unchanged,
+and the second run finishes the job. A move after a stopped copy stands in for a crash. The trees are made in
+`/dev/shm` and `$XDG_RUNTIME_DIR` (two RAM filesystems, for moves between drives); the whole set takes a few seconds.
+`src/archive_scenarios.rs` does the same for packing and unpacking in every format: a pack stopped at any progress
+report leaves nothing (and must return within 20 s), an unpack job stopped anywhere leaves only complete files and
+no scratch folder and finishes when run again, our archives unpack to the original with our code and with the
+system's tar, unzip and 7z (and theirs with ours), and hostile archives (`../`, absolute names, writing through a
+link) write nothing outside. `src/testtree.rs` has the shared test tree.
+Errors are injected with `vfs::fault` (tests only): the n-th file operation of some kinds, on the source or the
+destination, fails once or from then on. Swept over every n: a drive unplugged (EIO), a full disk (ENOSPC), a single
+glitch and a single EINTR (both must be absorbed). A job must finish or report a failure, never end looking done.
+Real permission problems (unreadable files and folders, read-only folders on either side) are tested too.
+`src/bigtree.rs` guards big trees and slow drives: `vfs::fault::watch` counts every thread's file operations under
+a folder and can pause in each, so a small tree in RAM acts like a big one on a USB drive. Each source folder may be
+listed only as often as needed (once to count, once to copy, once more to remove a move's originals), a job may never
+go more than 300 ms without a progress report, the count must grow on screen, and Cancel must take effect soon.
+`vfs::WriteBehind` keeps written data moving on to the drive (at most 16 MB under way); `write_behind_bench`
+(ignored by default) compares it with plain writes on a real drive:
+`QOMMANDER_BENCH_DIR=/var/tmp cargo test --release write_behind_bench -- --ignored --nocapture`.
+
+The SFTP tests run against a server named in the environment and are skipped otherwise. Any OpenSSH server
+works; `sshd` unpacked from Ubuntu's `openssh-server` package runs unprivileged on a high port:
+
+```bash
+QOMMANDER_TEST_SFTP=sftp://$USER@127.0.0.1:2222/tmp/sftp-test \
+QOMMANDER_TEST_SFTP_KEY=/path/to/test_key \
+QOMMANDER_KNOWN_HOSTS=/tmp/test_known_hosts cargo test
+```
+
+The key needs a copy with passphrase `secret` next to it, named `test_key_pp`.
+
+The Proton Drive jobs are tested against a fake `proton-drive` (`src/testdata/fake-proton-drive`, Python),
+which behaves as Proton's program does where Qommander relies on it and can inject failures, damaged
+downloads, slow transfers and an expired session. One test runs against the real Drive when a folder there
+is named; it works in a new folder below it and moves that to Drive's trash at the end:
+
+```bash
+QOMMANDER_TEST_PROTON=/my-files/Temp/qommander-test cargo test proton_jobs::tests::live
+```
+
+</details>
+
+### Install for your user only (no sudo)
+
+```bash
+packaging/install-local.sh   # release build → ~/.local/bin, icons and menu entry under ~/.local/share
+```
+
+It also adds Nemo right-click actions: **Open in Qommander** on a folder, and **Open this folder in Qommander**
+on the background of a folder. If Qommander is already running, the folder opens as a new tab in it.
+This takes precedence over a `.deb` install, because `~/.local/bin` and `~/.local/share/applications` come first.
+
+### Install as a .deb
+
+```bash
+cargo install tauri-cli --version '^2' --locked   # once
+cargo tauri build                                # → target/release/bundle/deb/qommander_<version>_amd64.deb
+sudo apt install ./target/release/bundle/deb/qommander_<version>_amd64.deb
+```
+
+This installs Qommander under System → File Manager in the menu, and registers it for folders so
+Nemo offers **Open With → Qommander** plus the two right-click actions above. It doesn't become the default file manager unless you choose that
+(`xdg-mime default qommander.desktop inode/directory`). An AppImage can be built with
+`cargo tauri build --bundles appimage`.
+
+`qommander <folder>` (or a `file://` URI, or a file path, which opens its folder with the cursor on it) opens that
+location in the active panel.
+
+Set `QOMMANDER_EDITOR` to choose the F4 editor. Otherwise it tries `xed`, `gnome-text-editor`, `gedit`, then `xdg-open`.
+
+<details>
+<summary><b>Source layout</b></summary>
 
 ```
 src/
@@ -262,7 +317,9 @@ CONTRIBUTING.md        how to send changes (Developer Certificate of Origin)
 TRADEMARKS.md          the name and logo, which the licence doesn't cover
 ```
 
-## User guide, licence and disclaimer
+</details>
+
+### User guide, licence and disclaimer
 
 The PDF user guide is written in [Typst](https://typst.app) in `docs/user-guide.typ`. After changing it (or the
 app, in ways the guide describes), rebuild the PDF, which is built into the binary and opens with Shift+F1:
@@ -276,7 +333,7 @@ The app shows `DISCLAIMER.md` on first start and asks the user to accept it. Whe
 `licenses/generate.sh` (needs `cargo install --locked cargo-about --features cli`); it fails if a dependency's
 licence isn't on the accepted list in `licenses/about.toml`.
 
-## Releasing
+### Releasing
 
 `cargo tauri build` makes the `.deb` and the AppImage (set `APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=true` for the
 AppImage). They are published on qutrit.se with `publish-qommander.sh` in the website repository.
