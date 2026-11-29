@@ -249,51 +249,22 @@ fn is_removable(blocks: &[Block], device: &str) -> bool {
     false
 }
 
-/// Runs udisksctl and returns its output, or its error message. udisks needs no sudo; when it
-/// wants authorisation (e.g. for internal drives), the desktop's password prompt appears.
-fn udisksctl(args: &[&str], input: Option<&str>) -> Result<String, String> {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut child = Command::new("udisksctl")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("udisksctl: {e}"))?;
-    if let Some(text) = input {
-        child.stdin.take().ok_or("no stdin")?.write_all(text.as_bytes()).map_err(err)?;
-    }
-    drop(child.stdin.take());
-    let out = child.wait_with_output().map_err(err)?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        // "Error mounting /dev/sdb1: GDBus.Error:org.freedesktop.UDisks2.Error.Failed: <reason>"
-        Err(msg.trim().rsplit(": ").next().unwrap_or(&msg).trim().to_string())
-    }
-}
-
-/// Mounts a volume and returns where: "Mounted /dev/sdb1 at /media/qubit/USB".
+/// Mounts a volume and returns where (e.g. /media/qubit/USB).
 #[tauri::command(async)]
 pub fn mount_volume(device: String) -> Result<String, String> {
-    let out = udisksctl(&["mount", "-b", &device], None)?;
-    out.split_once(" at ").map(|(_, p)| p.trim_end_matches('.').to_string()).ok_or(out)
+    crate::udisks::mount(&device)
 }
 
-/// Unlocks an encrypted volume with its passphrase (passed on stdin, never on the command
-/// line) and returns the unlocked device: "Unlocked /dev/sdb1 as /dev/dm-3."
+/// Unlocks an encrypted volume with its passphrase and returns the unlocked device.
 #[tauri::command(async)]
 pub fn unlock_volume(device: String, passphrase: String) -> Result<String, String> {
-    let out = udisksctl(&["unlock", "-b", &device, "--key-file", "/dev/stdin"], Some(&passphrase))?;
-    out.split_once(" as ").map(|(_, d)| d.trim_end_matches('.').to_string()).ok_or(out)
+    crate::udisks::unlock(&device, &passphrase)
 }
 
 /// Unmounts a drive, locks it again if it was encrypted, and powers off a USB stick.
 #[tauri::command(async)]
 pub fn eject_volume(device: String) -> Result<(), String> {
-    udisksctl(&["unmount", "-b", &device], None)?;
+    crate::udisks::unmount(&device)?;
     let blocks = block_devices();
     let mut cur = blocks.iter().find(|b| b.path == device);
     let removable = is_removable(&blocks, &device);
@@ -301,11 +272,11 @@ pub fn eject_volume(device: String) -> Result<(), String> {
         if b.kind == "crypt"
             && let Some(p) = parent(&blocks, b)
         {
-            udisksctl(&["lock", "-b", &p.path], None)?;
+            crate::udisks::lock(&p.path)?;
         }
         if b.kind == "disk" && removable {
             // Best effort: some card readers can't be powered off, and the drive is unmounted anyway.
-            let _ = udisksctl(&["power-off", "-b", &b.path], None);
+            let _ = crate::udisks::power_off(&b.path);
         }
         cur = parent(&blocks, b);
     }
