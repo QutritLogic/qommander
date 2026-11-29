@@ -1,0 +1,50 @@
+name: Report a problem
+description: Something in Qommander doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Report a problem…** in Qommander's About box (or F1) fills in the
+        version and system below for you. Please don't include passwords, server addresses or private file
+        names you'd rather keep to yourself.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, and what Qommander did. Error messages exactly as shown help a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be reproduced?
+      description: The steps, if you know them. Mention the kind of drive or folder if it matters (USB stick, network share, SSH server, Proton Drive, archive).
+      placeholder: |
+        1. Open a folder on a USB stick
+        2. Select two files and press F5
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Qommander version
+      description: Shown in About Qommander.
+      placeholder: "0.35.0"
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: Installed as
+      placeholder: Flatpak, .deb package, AppImage or built from source
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Linux Mint 22.3 · X-Cinnamon (x11) · kernel 6.8
