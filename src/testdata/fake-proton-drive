@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Daniel Sandberg
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A stand-in for Proton's proton-drive program, for Qommander's tests (proton_jobs.rs).
+
+Drive is the folder $FAKE_PROTON_ROOT: its my-files, shared-with-me, ... folders are the
+sections, and .trash holds what was trashed. It behaves like version 0.9.0 where Qommander
+relies on it: JSON listings with claimed size, time and SHA-1; errors as one line on stderr
+with exit code 1; downloads that write partial files under the real name and don't keep the
+modification time; uploads that do keep it and leave nothing when stopped; progress printed
+only to a terminal and never with -j; Proton Docs (here: names ending in .pdoc) skipped.
+
+Faults, from the environment:
+  FAKE_PROTON_SLOW=s       sleep s seconds after every 64 KiB moved (so tests can stop it)
+  FAKE_PROTON_FAIL=name    the file with this name fails to transfer
+  FAKE_PROTON_CORRUPT=name the download of this file comes out with one byte changed
+  FAKE_PROTON_SIGNED_OUT=1 every call fails as for an expired session
+  FAKE_PROTON_LOG=file     each call's arguments are appended to this file, one call a line
+"""
+import hashlib, json, os, shutil, sys, time
+from datetime import datetime, timezone
+
+ROOT = os.environ["FAKE_PROTON_ROOT"]
+SECTIONS = ["my-files", "devices", "shared-by-me", "shared-with-me", "trash", "albums", "photos"]
+SLOW = float(os.environ.get("FAKE_PROTON_SLOW", "0"))
+FAIL = os.environ.get("FAKE_PROTON_FAIL")
+CORRUPT = os.environ.get("FAKE_PROTON_CORRUPT")
+TTY = sys.stdout.isatty()
+CHUNK = 64 << 10
+
+
+def die(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def real(path):
+    if not path.startswith("/"):
+        die(f"Invalid path: {path}")
+    # A name escapes "/" as "\\/"; a node's uid may stand in for its name.
+    parts = [p.replace("\\/", "/") for p in path.replace("\\/", "\0").strip("/").split("/") if p]
+    parts = [p.replace("\0", "/") for p in parts]
+    if parts and parts[0] == "trash":
+        parts[0] = ".trash"
+    at = ROOT
+    for part in parts:
+        if part.startswith("uid-") and os.path.isdir(at):
+            hit = [n for n in os.listdir(at) if "uid-" + hashlib.md5(os.path.join(at, n).encode()).hexdigest() == part]
+            if hit:
+                part = hit[0]
+        at = os.path.join(at, part)
+    return at
+
+
+def must_exist(path):
+    p = real(path)
+    if not os.path.lexists(p):
+        die(f"Node not found: {os.path.basename(path.rstrip('/'))}")
+    return p
+
+
+def iso(secs):
+    return datetime.fromtimestamp(int(secs), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def sha1(p):
+    h = hashlib.sha1()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(CHUNK), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def node(p):
+    name = os.path.basename(p)
+    st = os.stat(p)
+    n = {"uid": "uid-" + hashlib.md5(p.encode()).hexdigest(), "parentUid": "p",
+         "name": {"ok": True, "value": name}, "modificationTime": iso(st.st_mtime)}
+    if os.path.isdir(p):
+        n.update(type="folder", folder={})
+    else:
+        doc = name.endswith(".pdoc")
+        n.update(type="file", mediaType="application/vnd.proton.doc" if doc else "application/octet-stream",
+                 totalStorageSize=st.st_size + 100,
+                 activeRevision={"state": "active", "storageSize": st.st_size + 100, "claimedSize": st.st_size,
+                                 "claimedModificationTime": iso(st.st_mtime),
+                                 "claimedDigests": {"sha1": sha1(p), "sha1Verified": False}})
+        if doc:
+            del n["activeRevision"]["claimedSize"]
+    return n
+
+
+def opts(args, flags):
+    """Splits -x VALUE options (and -j, -t) from the positional arguments."""
+    got, rest, i = {}, [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            rest.extend(args[i + 1:])
+            break
+        if a in ("-j", "-t"):
+            got[a] = True
+        elif a in flags:
+            got[a] = args[i + 1]
+            i += 1
+        else:
+            rest.append(a)
+        i += 1
+    return got, rest
+
+
+def free_name(folder, name):
+    stem, ext = os.path.splitext(name) if not name.startswith(".") else (name, "")
+    n = 1
+    while os.path.lexists(os.path.join(folder, f"{stem} ({n}){ext}")):
+        n += 1
+    return f"{stem} ({n}){ext}"
+
+
+class Counts:
+    def __init__(self, queued):
+        self.done, self.skipped, self.failed, self.bytes, self.queued = 0, 0, 0, 0, queued
+        self.failures = []
+
+    def frame(self, verb, name, done, size):
+        if TTY:
+            mib = size / 1048576
+            sys.stdout.write(f"ℹ {verb} {self.done} | Queued {self.queued}\r\n")
+            sys.stdout.write(f"⠸ {100 * done / max(size, 1):.2f}% {name} ({mib:.2f} MiB)\r\n")
+            sys.stdout.flush()
+
+    def summary(self, as_json, verb):
+        if as_json:
+            print(json.dumps({"transferredItems": self.done, "transferredBytes": self.bytes, "skippedItems": self.skipped,
+                              "failedItems": self.failed, "failures": self.failures}))
+        else:
+            print(f"Transfer summary:\r\n  {verb}: {self.done} items")
+            for f in self.failures:
+                print(f"Failed: {f['path']}: {f['error']}")
+
+
+def pump(src, dst, counts, verb, name, corrupt=False, keep_partial=True):
+    """Copies src to dst in chunks, slowly if asked."""
+    size = os.path.getsize(src)
+    # An upload in progress isn't on Drive yet: it is kept apart until complete.
+    os.makedirs(os.path.join(ROOT, ".uploading"), exist_ok=True)
+    tmp = dst if keep_partial else os.path.join(ROOT, ".uploading", hashlib.md5(dst.encode()).hexdigest())
+    done = 0
+    with open(src, "rb") as i, open(tmp, "wb") as o:
+        while True:
+            b = i.read(CHUNK)
+            if not b:
+                break
+            if corrupt and done == 0:
+                b = bytes([b[0] ^ 1]) + b[1:]
+            o.write(b)
+            done += len(b)
+            counts.frame(verb, name, done, size)
+            if SLOW:
+                time.sleep(SLOW)
+    if not keep_partial:
+        os.replace(tmp, dst)
+    counts.bytes += size
+
+
+def upload_item(local, folder, fstrat, dstrat, counts, top=True):
+    name = os.path.basename(local.rstrip("/"))
+    target = os.path.join(folder, name)
+    if os.path.isdir(local):
+        if os.path.exists(target):
+            if dstrat == "skip":
+                counts.skipped += 1
+                return
+            if dstrat == "rename":
+                target = os.path.join(folder, free_name(folder, name))
+            elif dstrat == "replace":
+                shutil.move(target, os.path.join(ROOT, ".trash", name))
+        os.makedirs(target, exist_ok=True)
+        counts.done += 1
+        for child in sorted(os.listdir(local)):
+            upload_item(os.path.join(local, child), target, fstrat, dstrat, counts, False)
+        return
+    if not os.path.isfile(local):
+        return
+    if name == FAIL:
+        counts.failed += 1
+        counts.failures.append({"path": local, "error": "Upload failed: server error"})
+        return
+    if os.path.exists(target):
+        if sha1(target) == sha1(local) or fstrat == "skip":
+            counts.skipped += 1
+            return
+        if fstrat == "rename":
+            target = os.path.join(folder, free_name(folder, name))
+    pump(local, target, counts, "Uploaded", name, keep_partial=False)
+    st = os.stat(local)
+    os.utime(target, (st.st_atime, st.st_mtime))
+    counts.done += 1
+
+
+def download_item(p, into, fstrat, dstrat, counts):
+    name = os.path.basename(p)
+    target = os.path.join(into, name)
+    if os.path.isdir(p):
+        os.makedirs(target, exist_ok=True)
+        counts.done += 1
+        for child in sorted(os.listdir(p)):
+            download_item(os.path.join(p, child), target, fstrat, dstrat, counts)
+        return
+    if name.endswith(".pdoc"):
+        counts.skipped += 1
+        return
+    if name == FAIL:
+        counts.failed += 1
+        counts.failures.append({"path": p, "error": "Download failed: server error"})
+        return
+    if os.path.exists(target):
+        if fstrat == "skip":
+            counts.skipped += 1
+            return
+        if fstrat == "rename":
+            target = os.path.join(into, free_name(into, name))
+    pump(p, target, counts, "Downloaded", name, corrupt=(name == CORRUPT))
+    counts.done += 1
+
+
+def results(nodes):
+    print(json.dumps([{"uid": n, "ok": True} for n in nodes]))
+
+
+def main(argv):
+    if os.environ.get("FAKE_PROTON_LOG"):
+        with open(os.environ["FAKE_PROTON_LOG"], "a") as f:
+            f.write(json.dumps(argv) + "\n")
+    if argv[:1] == ["--version"]:
+        print("Proton Drive CLI cli-drive@0.9.0+fake\nProton Drive SDK js@0.22.2+fake")
+        return
+    if os.environ.get("FAKE_PROTON_SIGNED_OUT"):
+        die("Session expired. Please log in again with: proton-drive auth login")
+    if len(argv) < 2 or argv[0] != "filesystem":
+        die("Usage: filesystem …")
+    cmd, args = argv[1], argv[2:]
+    if cmd == "list":
+        o, (path,) = opts(args, ["-t"])
+        if path == "/":
+            print(json.dumps([{"path": "/" + s} for s in SECTIONS]))
+            return
+        if path.startswith("/trash/"):
+            die("Listing children of trashed folder is not supported")
+        p = must_exist(path)
+        if not os.path.isdir(p):
+            die(f"Not a folder: {os.path.basename(p)}")
+        print(json.dumps([node(os.path.join(p, c)) for c in sorted(os.listdir(p))]))
+    elif cmd == "info":
+        _, (path,) = opts(args, [])
+        print(json.dumps(node(must_exist(path))))
+    elif cmd == "size":
+        _, (path,) = opts(args, [])
+        p, size, n = must_exist(path), 0, 0
+        for d, dirs, files in os.walk(p):
+            n += len(dirs) + len(files)
+            size += sum(os.path.getsize(os.path.join(d, f)) for f in files)
+        print(json.dumps({"size": size, "numberOfDescendants": n}))
+    elif cmd == "create-folder":
+        _, (parent, name) = opts(args, [])
+        p = os.path.join(must_exist(parent), name)
+        if os.path.lexists(p):
+            die("A file or folder with that name already exists")
+        os.mkdir(p)
+        print(json.dumps(node(p)))
+    elif cmd == "rename":
+        _, (path, name) = opts(args, [])
+        p = must_exist(path)
+        q = os.path.join(os.path.dirname(p), name)
+        if os.path.lexists(q):
+            die("A file or folder with that name already exists")
+        os.rename(p, q)
+        print(json.dumps(node(q)))
+    elif cmd in ("move", "copy"):
+        o, rest = opts(args, ["-n"])
+        *srcs, parent = rest
+        folder = must_exist(parent)
+        done = []
+        for s in srcs:
+            p = must_exist(s)
+            q = os.path.join(folder, o.get("-n") or os.path.basename(p))
+            if os.path.lexists(q):
+                die("A file or folder with that name already exists")
+            if cmd == "move":
+                os.rename(p, q)
+            elif os.path.isdir(p):
+                shutil.copytree(p, q)
+            else:
+                shutil.copy2(p, q)
+            done.append(q)
+        results(done)
+    elif cmd == "trash":
+        _, paths = opts(args, [])
+        os.makedirs(os.path.join(ROOT, ".trash"), exist_ok=True)
+        done = []
+        for path in paths:
+            p = must_exist(path)
+            q = os.path.join(ROOT, ".trash", os.path.basename(p))
+            if os.path.lexists(q):
+                q = os.path.join(ROOT, ".trash", free_name(os.path.join(ROOT, ".trash"), os.path.basename(p)))
+            os.rename(p, q)
+            done.append(q)
+        results(done)
+    elif cmd == "delete":
+        die("You can permanently delete items only from trash. Trash your files first.")
+    elif cmd == "upload":
+        o, rest = opts(args, ["-f", "-d"])
+        *locals_, parent = rest
+        folder = must_exist(parent)
+        if not os.path.isdir(folder):
+            die(f"Node not found: {os.path.basename(parent)}")
+        c = Counts(len(locals_))
+        for l in locals_:
+            if not os.path.lexists(l):
+                die(f"Local path not found: {l}")
+            upload_item(l, folder, o.get("-f", "skip"), o.get("-d", "merge"), c)
+        c.summary("-j" in o, "Uploaded")
+    elif cmd == "download":
+        o, rest = opts(args, ["-f", "-d"])
+        *paths, into = rest
+        os.makedirs(into, exist_ok=True)
+        c = Counts(len(paths))
+        for path in paths:
+            download_item(must_exist(path), into, o.get("-f", "skip"), o.get("-d", "merge"), c)
+        c.summary("-j" in o, "Downloaded")
+    else:
+        die(f"Unknown command: {cmd}")
+
+
+main(sys.argv[1:])

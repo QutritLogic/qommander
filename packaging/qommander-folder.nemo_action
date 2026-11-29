@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=Open in Qommander
+Comment=Open the selected folder in Qommander (a new tab if it is already running)
+Exec=qommander %F
+Icon-Name=qommander
+Selection=s
+Extensions=dir;
+Quote=double

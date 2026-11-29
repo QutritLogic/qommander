@@ -1,0 +1,62 @@
+[package]
+name = "qommander"
+version = "0.35.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+repository = "https://github.com/QutritLogic/qommander"
+homepage = "https://qutrit.se/qommander/"
+
+[dependencies]
+base64 = "0.23.1"
+blake3 = "1.8.7"
+bzip2 = "0.6.1"
+crc32fast = "1.5.4"
+dirs = "7.0.0"
+flate2 = "1.1.10"
+globset = "0.4.20"
+ignore = "0.4.34"
+libc = "0.2.191"
+liblzma = { version = "0.4.9", features = ["parallel"] }
+lofty = "0.25.4"
+md-5 = "0.11"
+memchr = "2.8.3"
+notify = "8.2.0"
+nucleo = "0.5.0"
+realfft = "3"
+russh = { version = "0.65.0", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh-sftp = "3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1 = "0.11"
+sha2 = "0.11.1"
+symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "flac", "mp3", "aiff", "isomp4", "aac", "alac", "ogg", "vorbis", "adpcm", "id3v1", "id3v2", "ape"] }
+tar = "0.4.46"
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+trash = "5.2.9"
+walkdir = "2.5.0"
+zbus = "5"
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+zip = "9.1.0"
+zstd = "0.14.3"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Serve the bundled `ui/` directory instead of a dev server. On by default so a
+# plain `cargo run` works without the Tauri CLI.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Hashing is ~50x slower unoptimised; keep dependencies fast in debug builds too.
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,324 @@
+// Copyright (C) 2026 Daniel Sandberg
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Directory listing and the quick, synchronous file operations.
+
+use serde::Serialize;
+use std::ffi::CString;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use walkdir::WalkDir;
+
+pub fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Expands `~` and lexically normalises `.`/`..` without resolving symlinks,
+/// so navigating into a symlinked directory and back up behaves as expected.
+pub fn expand(path: &str) -> PathBuf {
+    let home = dirs::home_dir().unwrap_or_else(|| "/".into());
+    let raw = if path == "~" {
+        home
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(path)
+    };
+    let mut out = PathBuf::from("/");
+    for c in raw.components() {
+        match c {
+            Component::Normal(s) => out.push(s),
+            Component::ParentDir => {
+                out.pop();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub name: String,
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub size: u64,
+    pub mtime: i64,
+    pub mode: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listing {
+    path: String,
+    entries: Vec<Entry>,
+    free: Option<u64>,
+    /// Set inside an archive: the archive file. Such folders are read-only.
+    archive: Option<String>,
+    /// On Proton Drive: the names of Proton Docs and Sheets, which open on the web only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    web_only: Vec<String>,
+}
+
+pub fn entry_for(path: &Path, name: String) -> Entry {
+    let lmeta = fs::symlink_metadata(path).ok();
+    let is_link = lmeta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+    // Show a symlink with its target's type and size (dangling links keep their own).
+    let meta = if is_link { fs::metadata(path).ok().or(lmeta) } else { lmeta };
+    match meta {
+        Some(m) => Entry {
+            name,
+            is_dir: m.is_dir(),
+            is_link,
+            size: if m.is_dir() { 0 } else { m.len() },
+            mtime: m.mtime(),
+            mode: m.mode(),
+        },
+        None => Entry { name, is_dir: false, is_link, size: 0, mtime: 0, mode: 0 },
+    }
+}
+
+fn free_space(p: &Path) -> Option<u64> {
+    let c = CString::new(p.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    Some(s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+fn list_remote(c: &crate::sftp::Conn, dir: &str, show_hidden: bool) -> std::io::Result<Listing> {
+    let entries = c
+        .list(dir)?
+        .into_iter()
+        .filter(|(name, ..)| show_hidden || !name.starts_with('.'))
+        .map(|(name, m, is_link)| Entry { name, is_dir: m.is_dir, is_link, size: if m.is_dir { 0 } else { m.len }, mtime: m.mtime, mode: m.mode })
+        .collect();
+    Ok(Listing { path: c.site().url(dir), free: c.free_space(dir), entries, archive: None, web_only: Vec::new() })
+}
+
+/// How many entries a slow listing has read so far, for the panel's "Reading…" card.
+#[derive(Serialize, Clone)]
+struct ListProgress {
+    token: u64,
+    count: u64,
+}
+
+/// Lists a folder. With a `token`, a listing that takes a while (a network drive, a huge
+/// folder) reports its count as `list-progress` events, a few times a second.
+#[tauri::command(async)]
+pub fn list_dir(app: tauri::AppHandle, path: String, show_hidden: bool, token: Option<u64>) -> Result<Listing, String> {
+    if let Some(dir) = crate::proton::parse(&path) {
+        let (entries, web_only) = crate::proton::entries(&dir, show_hidden).map_err(err)?;
+        return Ok(Listing { path: crate::proton::url(&dir), free: None, entries, archive: None, web_only });
+    }
+    if let Some(remote) = crate::sftp::open(&path) {
+        let (c, dir) = remote.map_err(err)?;
+        return list_remote(&c, &dir, show_hidden).map_err(err);
+    }
+    let dir = expand(&path);
+    if !dir.is_dir()
+        && let Some((arch, inner)) = crate::archive::split(&dir)
+    {
+        let entries = crate::archive::list(&arch, &inner, show_hidden).map_err(|e| format!("{}: {e}", arch.display()))?;
+        let archive = Some(arch.to_string_lossy().into_owned());
+        return Ok(Listing { path: dir.to_string_lossy().into_owned(), free: None, entries, archive, web_only: Vec::new() });
+    }
+    let rd = fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut entries = Vec::new();
+    let (mut count, mut last) = (0u64, std::time::Instant::now());
+    for item in rd.flatten() {
+        count += 1;
+        if let Some(token) = token
+            && last.elapsed() >= std::time::Duration::from_millis(200)
+        {
+            use tauri::Emitter;
+            let _ = app.emit("list-progress", ListProgress { token, count });
+            last = std::time::Instant::now();
+        }
+        let name = item.file_name().to_string_lossy().into_owned();
+        if show_hidden || !name.starts_with('.') {
+            entries.push(entry_for(&item.path(), name));
+        }
+    }
+    Ok(Listing { path: dir.to_string_lossy().into_owned(), free: free_space(&dir), entries, archive: None, web_only: Vec::new() })
+}
+
+#[tauri::command(async)]
+pub fn make_dir(path: String) -> Result<(), String> {
+    if let Some(p) = crate::proton::parse(&path) {
+        return crate::proton::make_dir(&p).map_err(err);
+    }
+    if let Some(remote) = crate::sftp::open(&path) {
+        let (c, p) = remote.map_err(err)?;
+        return c.mkdir_all(&p).map_err(err);
+    }
+    fs::create_dir_all(expand(&path)).map_err(err)
+}
+
+#[tauri::command(async)]
+pub fn create_file(path: String) -> Result<(), String> {
+    if let Some(p) = crate::proton::parse(&path) {
+        return crate::proton::create_file(&p).map_err(err);
+    }
+    if let Some(remote) = crate::sftp::open(&path) {
+        let (c, p) = remote.map_err(err)?;
+        return c.create_new(&p).map_err(err);
+    }
+    fs::OpenOptions::new().write(true).create_new(true).open(expand(&path)).map(|_| ()).map_err(err)
+}
+
+#[tauri::command(async)]
+pub fn rename_path(from: String, to: String) -> Result<(), String> {
+    if crate::proton::is_proton(&from) || crate::proton::is_proton(&to) {
+        let (Some(a), Some(b)) = (crate::proton::parse(&from), crate::proton::parse(&to)) else {
+            return Err("can't rename between Proton Drive and another place; copy or move instead".into());
+        };
+        return crate::proton::rename(&a, &b).map_err(err);
+    }
+    if crate::sftp::is_remote(&from) || crate::sftp::is_remote(&to) {
+        let (Some(a), Some(b)) = (crate::sftp::parse(&from), crate::sftp::parse(&to)) else {
+            return Err("can't rename between this computer and a server; copy or move instead".into());
+        };
+        if a.0 != b.0 {
+            return Err("can't rename between two servers; copy or move instead".into());
+        }
+        let c = crate::sftp::conn(&a.0).map_err(err)?;
+        return c.rename(&c.path(&a.1), &c.path(&b.1)).map_err(err);
+    }
+    let (from, to) = (expand(&from), expand(&to));
+    // A case-only rename on a case-insensitive drive (FAT, exFAT) finds the file itself as
+    // "existing"; anything else that exists must not be replaced.
+    if let Ok(existing) = to.symlink_metadata() {
+        let same = fs::symlink_metadata(&from).is_ok_and(|m| (m.dev(), m.ino()) == (existing.dev(), existing.ino()));
+        if !same {
+            return Err(format!("{} already exists", to.display()));
+        }
+        if from != to {
+            // rename() does nothing when both names are the same file, so go through a
+            // temporary name to change the case.
+            let tmp = from.with_file_name(format!(".qommander-rename-{}", std::process::id()));
+            fs::rename(&from, &tmp).map_err(err)?;
+            return fs::rename(&tmp, &to).or_else(|e| fs::rename(&tmp, &from).and(Err(e))).map_err(err);
+        }
+    }
+    fs::rename(&from, &to).map_err(err)
+}
+
+#[tauri::command(async)]
+pub fn delete_paths(paths: Vec<String>, permanent: bool) -> Result<(), String> {
+    if paths.iter().any(|p| crate::proton::is_proton(p)) {
+        if permanent {
+            return Err("Qommander moves Proton Drive files to Drive's trash; empty the trash on the Proton Drive website to delete them for good".into());
+        }
+        let drive: Option<Vec<String>> = paths.iter().map(|p| crate::proton::parse(p)).collect();
+        let drive = drive.ok_or("can't delete Proton Drive files together with others")?;
+        return crate::proton::trash(&drive).map_err(err);
+    }
+    if paths.iter().any(|p| crate::sftp::is_remote(p)) {
+        if !permanent {
+            return Err("files on a server can't go to the Trash; delete them permanently instead".into());
+        }
+        for p in &paths {
+            let (c, path) = crate::sftp::open(p).ok_or("can't delete local and server files together")?.map_err(err)?;
+            c.remove_all(&path).map_err(|e| format!("{p}: {e}"))?;
+        }
+        return Ok(());
+    }
+    let paths: Vec<PathBuf> = paths.iter().map(|p| expand(p)).collect();
+    if !permanent {
+        return trash::delete_all(&paths).map_err(err);
+    }
+    for p in &paths {
+        let meta = fs::symlink_metadata(p).map_err(err)?;
+        let res = if meta.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) };
+        res.map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct DirSize {
+    bytes: u64,
+    files: u64,
+    dirs: u64,
+}
+
+/// The latest quick view sizing: an older one stops (the cursor moved on).
+static QUICK_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Stops quick view's sizing of folders up to `epoch` (it shows something else now).
+#[tauri::command]
+pub fn dir_size_stop(epoch: u64) {
+    QUICK_SIZE.fetch_max(epoch, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The size of a folder's contents. `quick`: quick view's number for this request; a later
+/// one, or `dir_size_stop`, ends the walk early (with what was counted so far).
+#[tauri::command(async)]
+pub fn dir_size(path: String, quick: Option<u64>) -> DirSize {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(q) = quick {
+        QUICK_SIZE.fetch_max(q, Relaxed);
+    }
+    let stale = || quick.is_some_and(|q| QUICK_SIZE.load(Relaxed) > q);
+    let mut s = DirSize { bytes: 0, files: 0, dirs: 0 };
+    if let Some(p) = crate::proton::parse(&path) {
+        // Drive counts files and folders together.
+        (s.bytes, s.files) = crate::proton::size(&p).unwrap_or_default();
+        return s;
+    }
+    if let Some(Ok((c, p))) = crate::sftp::open(&path) {
+        (s.bytes, s.files, s.dirs) = crate::sftp::tree_size(&c, &p).unwrap_or_default();
+        return s;
+    }
+    if let Some((arch, inner)) = crate::archive::split(&expand(&path)) {
+        (s.bytes, s.files, s.dirs) = crate::archive::tree_size(&arch, &inner).unwrap_or_default();
+        return s;
+    }
+    for (n, e) in WalkDir::new(expand(&path)).min_depth(1).into_iter().flatten().enumerate() {
+        if n % 512 == 0 && stale() {
+            break;
+        }
+        if e.file_type().is_dir() {
+            s.dirs += 1;
+        } else {
+            s.files += 1;
+            s.bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expand, rename_path};
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn rename_never_replaces_another_file() {
+        let dir = std::env::temp_dir().join(format!("qommander-rename-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Readme"), "mine").unwrap();
+        fs::write(dir.join("README"), "theirs").unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        assert!(rename_path(p("Readme"), p("README")).is_err());
+        assert_eq!(fs::read_to_string(dir.join("README")).unwrap(), "theirs");
+        assert!(rename_path(p("Readme"), p("ReadMe")).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn expand_normalises_without_touching_the_filesystem() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand("~"), home);
+        assert_eq!(expand("~/a/../b"), home.join("b"));
+        assert_eq!(expand("/usr/./lib/../bin/"), PathBuf::from("/usr/bin"));
+        assert_eq!(expand("/.."), PathBuf::from("/"));
+    }
+}

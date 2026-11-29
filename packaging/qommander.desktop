@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Qommander
+GenericName=File Manager
+Comment={{comment}}
+Exec={{exec}} %F
+Icon={{icon}}
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=file;manager;commander;dual;pane;copy;explorer;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=qommander
