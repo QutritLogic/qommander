@@ -962,6 +962,10 @@ Qommander is made by *Daniel Sandberg* (QutritLogic) and *Claude* (Opus 5.5), an
 with Tauri 2. Contact: #link("mailto:qutritlogic@proton.me")[qutritlogic\@proton.me]. Website, with new
 versions: #link("https://qutrit.se/qommander/")[qutrit.se/qommander].
 
+*Found a problem?* #ui[Report a problem…] in #ui[About Qommander] (or in the command palette, #key("F1"))
+opens a form on GitHub in your browser, with Qommander's version, how it was installed and your system already
+filled in; describe what happened and submit it there. Without a GitHub account, write to the address above.
+
 Qommander is an independent project, not affiliated with the makers of any other file manager. Names of
 other products are trademarks of their owners.
 

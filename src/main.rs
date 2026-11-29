@@ -19,6 +19,7 @@ mod music;
 mod player;
 mod docview;
 mod recorder;
+mod report;
 mod search;
 mod proton;
 mod proton_jobs;
@@ -29,6 +30,7 @@ mod system;
 #[cfg(test)]
 mod testtree;
 mod transfer;
+mod udisks;
 mod usermenu;
 mod vfs;
 mod viewer;
@@ -163,6 +165,7 @@ fn main() {
             remote_edit::sftp_edit,
             remote_edit::sftp_edit_upload,
             legal::legal_text,
+            report::report_problem,
             legal::disclaimer_accepted,
             legal::accept_disclaimer,
             legal::open_user_guide,

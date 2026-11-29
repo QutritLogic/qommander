@@ -5669,7 +5669,7 @@ const PALETTE = [
     ['toggleHidden', 'Toggle hidden files'], ['sortName', 'Sort by name'], ['sortExt', 'Sort by extension'], ['sortDate', 'Sort by date'],
     ['sortSize', 'Sort by size'], ['zoomIn', 'Zoom in', ['Ctrl+wheel']], ['zoomOut', 'Zoom out'], ['zoomReset', 'Reset zoom'],
     ['preferences', 'Preferences (themes, zoom, file list, file colours, copy defaults)'], ['fileColors', 'File colours'],
-    ['help', 'Command palette'], ['userGuide', 'User guide (PDF)'], ['about', 'About Qommander'], ['disclaimer', 'Disclaimer'],
+    ['help', 'Command palette'], ['userGuide', 'User guide (PDF)'], ['report', 'Report a problem (opens a form on GitHub)'], ['about', 'About Qommander'], ['disclaimer', 'Disclaimer'],
     ['licence', 'Licence'], ['licences', 'Third-party licences'], ['quit', 'Exit'],
   ]],
 ];
@@ -6128,6 +6128,7 @@ async function showAbout() {
       <div class="about-legal">© 2026 Daniel Sandberg (QutritLogic). Free software under the GNU GPL v3 or later, used at your own risk. New versions at qutrit.se/qommander.</div>`,
     buttons: [
       { label: 'User guide', action: () => openUserGuide() },
+      { label: 'Report a problem…', action: () => reportProblem() },
       { label: 'Licence', action: () => showLegal('license') },
       { label: 'Disclaimer', action: () => showDisclaimer() },
       { label: 'Third-party licences', action: () => showLegal('licences') },
@@ -6137,6 +6138,11 @@ async function showAbout() {
 }
 
 // ── user guide, licence and disclaimer ─────────────────────────────────────
+
+/** Opens the bug-report form on GitHub, with the version and the system filled in. */
+function reportProblem() {
+  invoke('report_problem').then(() => toast('The bug-report form opens in your browser')).catch((e) => toast(e, true));
+}
 
 const openUserGuide = () => invoke('open_user_guide').then(() => toast('Opening the user guide (PDF)…')).catch((e) => toast(e, true));
 
@@ -6313,6 +6319,7 @@ const COMMANDS = {
   userGuide: openUserGuide,
   disclaimer: () => showDisclaimer(),
   licence: () => showLegal('license'),
+  report: () => reportProblem(),
   licences: () => showLegal('licences'),
   filter: () => openFilter(),
   filterName: () => openFilter(P(), 'name'),
