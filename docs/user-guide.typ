@@ -657,6 +657,8 @@ converts to lower case, upper case or First Letter Upper.
   ([#key("Ctrl", "W")], [Close the tab (or middle-click it).]),
   ([#key("Ctrl", "Shift", "T")], [Reopen the last closed tab.]),
   ([#key("Ctrl", "Tab") #key("Ctrl", "Shift", "Tab")], [Next and previous tab.]),
+  ([#key("Ctrl", "Shift", "PgUp") #key("Ctrl", "Shift", "PgDn")], [Move the tab left or right. Or drag it along
+    the bar, or onto the other panel's tabs to move it there.]),
   ([Right-click a tab], [Pin it, or close the others.]),
   ([#key("Ctrl", "J")], [Jump back to where the tab started, its home base.]),
   ([#key("Ctrl", "Shift", "J")], [Make the current folder the tab's home base.]),

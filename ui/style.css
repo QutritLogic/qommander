@@ -482,6 +482,7 @@ kbd {
   background: var(--bg-alt);
   overflow-x: auto;
   scrollbar-width: none;
+  user-select: none;
 }
 .tab {
   max-width: 180px;
@@ -495,6 +496,10 @@ kbd {
 }
 .tab.current { background: var(--bg-pane); color: var(--text); }
 .tab.pinned::before { content: "📌 "; font-size: 10px; }
+.tab.dragging { opacity: 0.5; }
+.tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
+body.tab-dragging, body.tab-dragging .tab { cursor: grabbing; }
 
 .pathbar { display: flex; gap: 4px; padding: 4px; align-items: center; }
 .pathbar .places { padding: 3px 7px; }
