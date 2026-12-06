@@ -447,8 +447,10 @@ function buildPane(id) {
     if (e.button !== 0) return;
     // A double-click duplicates the tab. Counted here: switching re-renders the tab bar, and
     // WebKitGTK then never fires dblclick, as the second click lands on a new element.
-    if (e.detail === 2) addTab(pane);
-    else if (+t.dataset.t !== pane.cur) switchTab(pane, +t.dataset.t);
+    e.preventDefault(); // no text selection, which would start the web view's own drag
+    if (e.detail === 2) { addTab(pane); return; }
+    if (+t.dataset.t !== pane.cur) switchTab(pane, +t.dataset.t);
+    startTabDrag(pane, +t.dataset.t, e);
   });
   // Double-click the empty part of the bar for a new tab (a copy of the current one).
   pane.tabsEl.addEventListener('dblclick', (e) => { if (!e.target.closest('.tab')) addTab(pane); });
@@ -1788,8 +1790,84 @@ function closeTab(pane, i = pane.cur) {
   closedTabs.push({ pane: pane.id, index: i, path: tab.path, sort: tab.sort, jump: tab.jump });
   if (closedTabs.length > 20) closedTabs.shift();
   pane.tabs.splice(i, 1);
-  switchTab(pane, Math.min(i <= pane.cur ? pane.cur - 1 : pane.cur, pane.tabs.length - 1));
+  switchTab(pane, Math.max(0, Math.min(i <= pane.cur ? pane.cur - 1 : pane.cur, pane.tabs.length - 1)));
   saveState();
+}
+
+/** Moves tab `from` of `src` so it sits before index `at` of `dst` (counted before the move);
+ *  the moved tab becomes the current one there. */
+function moveTab(src, from, dst, at) {
+  if (src === dst) {
+    const to = at > from ? at - 1 : at;
+    if (to === from || to < 0 || to >= src.tabs.length) return;
+    const curTab = T(src);
+    src.tabs.splice(to, 0, ...src.tabs.splice(from, 1));
+    src.cur = src.tabs.indexOf(curTab);
+    renderTabs(src);
+    saveState();
+    return;
+  }
+  if (src.tabs.length < 2) { toast('A panel keeps at least one tab'); return; }
+  const [tab] = src.tabs.splice(from, 1);
+  if (from < src.cur || src.cur >= src.tabs.length) src.cur--;
+  src.cur = Math.max(0, src.cur);
+  dst.tabs.splice(at, 0, tab);
+  for (const p of [src, dst]) { p.rendered = ''; p.watched = null; }
+  switchTab(src, src.cur);
+  setActive(dst.id);
+  switchTab(dst, at);
+  saveState();
+}
+
+/** Ctrl+Shift+PgUp / PgDn: the current tab one place left or right. */
+function moveTabBy(pane, d) {
+  const to = pane.cur + d;
+  if (to < 0 || to >= pane.tabs.length) return;
+  moveTab(pane, pane.cur, pane, d > 0 ? to + 1 : to);
+}
+
+/** Dragging a tab along its bar reorders it; dropping it on the other panel's bar moves it there.
+ *  Done with mouse events: the bar is re-rendered on press, which HTML drag and drop can't survive. */
+function startTabDrag(pane, from, down) {
+  let drop = null, dragging = false;
+  const clear = () => {
+    for (const el of document.querySelectorAll('.tab.drop-before, .tab.drop-after, .tabs.drop-end, .tab.dragging')) el.classList.remove('drop-before', 'drop-after', 'drop-end', 'dragging');
+  };
+  const target = (ev) => {
+    for (const p of Object.values(panes)) {
+      const r = p.tabsEl.getBoundingClientRect();
+      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top - 12 || ev.clientY > r.bottom + 12) continue;
+      const tabs = [...p.tabsEl.children];
+      let at = tabs.findIndex((el) => { const b = el.getBoundingClientRect(); return ev.clientX < b.left + b.width / 2; });
+      if (at < 0) at = tabs.length;
+      return { pane: p, at, tabs };
+    }
+    return null;
+  };
+  const move = (ev) => {
+    if (!dragging) {
+      if (Math.abs(ev.clientX - down.clientX) < 6 && Math.abs(ev.clientY - down.clientY) < 6) return;
+      dragging = true;
+      document.body.classList.add('tab-dragging');
+    }
+    clear();
+    pane.tabsEl.children[pane.cur]?.classList.add('dragging');
+    drop = target(ev);
+    if (!drop) return;
+    const { pane: p, at, tabs } = drop;
+    if (p === pane && (at === pane.cur || at === pane.cur + 1)) return; // stays where it is
+    if (at < tabs.length) tabs[at].classList.add('drop-before');
+    else if (tabs.length) tabs[tabs.length - 1].classList.add('drop-after');
+  };
+  const up = () => {
+    removeEventListener('mousemove', move);
+    removeEventListener('mouseup', up);
+    clear();
+    document.body.classList.remove('tab-dragging');
+    if (dragging && drop) moveTab(pane, pane.cur, drop.pane, drop.at);
+  };
+  addEventListener('mousemove', move);
+  addEventListener('mouseup', up);
 }
 
 function reopenTab() {
@@ -5663,7 +5741,8 @@ const PALETTE = [
   ['Tabs', [
     ['newTab', 'New tab (copy of this one; or double-click a tab)'], ['closeTab', 'Close tab', ['Middle-click']], ['reopenTab', 'Reopen closed tab'],
     ['closeOtherTabs', 'Close other tabs'], ['togglePin', 'Pin or unpin tab (a pinned tab opens other folders in a new tab)'],
-    ['nextTab', 'Next tab'], ['prevTab', 'Previous tab'], ['jumpBack', 'Jump back to the tab’s home base'], ['setJumpPoint', 'Set the jump-back point here'],
+    ['nextTab', 'Next tab'], ['prevTab', 'Previous tab'],
+    ['moveTabLeft', 'Move tab left', ['Drag the tab']], ['moveTabRight', 'Move tab right'], [null, 'Move a tab to the other panel', ['Drag it onto that panel’s tabs']], ['jumpBack', 'Jump back to the tab’s home base'], ['setJumpPoint', 'Set the jump-back point here'],
   ]],
   ['View', [
     ['toggleHidden', 'Toggle hidden files'], ['sortName', 'Sort by name'], ['sortExt', 'Sort by extension'], ['sortDate', 'Sort by date'],
@@ -6277,6 +6356,8 @@ const COMMANDS = {
   closeTab: () => closeTab(P()),
   nextTab: () => switchTab(P(), (P().cur + 1) % P().tabs.length),
   prevTab: () => switchTab(P(), (P().cur - 1 + P().tabs.length) % P().tabs.length),
+  moveTabLeft: () => moveTabBy(P(), -1),
+  moveTabRight: () => moveTabBy(P(), 1),
   reopenTab,
   closeOtherTabs: () => closeOtherTabs(P()),
   togglePin: () => togglePin(),
@@ -6339,7 +6420,7 @@ const KEYMAP = {
   F8: 'delete', Delete: 'delete', 'S-F8': 'deletePerm', 'S-Delete': 'deletePerm', F9: 'terminal', F10: 'quit',
   // Cinnamon grabs Alt+F7 / Alt+F1 / Alt+F2 for the window manager, so each has an alternative.
   'A-F7': 'search', 'C-S-F': 'search', 'C-F': 'filter', 'C-I': 'filterName', 'S-F2': 'compare', 'C-M': 'multiRename', 'C-Q': 'quickView', 'C-P': 'audioPlay', 'C-S-P': 'audioLoop', 'C-U': 'swap', 'C-R': 'refresh', 'C-H': 'toggleHidden',
-  'C-T': 'newTab', 'C-W': 'closeTab', 'C-S-T': 'reopenTab', 'C-J': 'jumpBack', 'C-S-J': 'setJumpPoint', 'C-Tab': 'nextTab', 'C-S-Tab': 'prevTab', 'C-ArrowLeft': 'openInLeft', 'C-ArrowRight': 'openInRight',
+  'C-T': 'newTab', 'C-W': 'closeTab', 'C-S-T': 'reopenTab', 'C-J': 'jumpBack', 'C-S-J': 'setJumpPoint', 'C-Tab': 'nextTab', 'C-S-Tab': 'prevTab', 'C-S-PageUp': 'moveTabLeft', 'C-S-PageDown': 'moveTabRight', 'C-ArrowLeft': 'openInLeft', 'C-ArrowRight': 'openInRight',
   'C-F2': 'userMenu', 'C-G': 'goToFile', 'A-C': 'goToFolder',
   'A-Enter': 'musicPlay', 'A-Q': 'musicEnqueue', 'A-M': 'musicToggle', 'A-N': 'musicNext', 'A-B': 'musicPrev', 'A-S-Q': 'musicQueue', 'A-S-M': 'musicFull',
   'C-K': 'checksumCreate', 'C-S-K': 'checksumVerify', 'C-S-R': 'recorder', 'A-R': 'recRecord', 'A-S': 'recStop',
