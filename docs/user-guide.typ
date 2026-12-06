@@ -2,7 +2,7 @@
 // Build: docs/build.sh (needs the `typst` CLI). Output goes to resources/user-guide.pdf,
 // which is built into the app and opens with Shift+F1.
 
-#let version = "0.36.0"
+#let version = "0.37.0"
 #let accent = rgb("#3d6fd8")
 #let muted = rgb("#6b7380")
 #let soft = rgb("#eef2f8")
@@ -93,7 +93,7 @@
     #image("img/lockup-on-light.svg", width: 4.2cm)
     #v(0.5cm)
     #text(9.5pt, fill: muted)[
-      Version #version · November 2026 \
+      Version #version · December 2026 \
       Tested on Linux Mint 22 (Cinnamon)
     ]
   ]
