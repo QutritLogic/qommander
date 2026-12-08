@@ -10,6 +10,13 @@ The About splash (`ui/about-splash*.png`) is an image with text set in
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk),
 both under the SIL Open Font License 1.1. No font files are included.
 
+## Syntax definitions
+
+The syntax colours in quick view and F3 use the syntax definitions collected by the
+[bat](https://github.com/sharkdp/bat) project, as bundled by the
+[two-face](https://codeberg.org/CosmicHarper/two-face) library. Their licences are
+listed in `licenses/syntaxes.md` (in the app: F1 → Third-party licences).
+
 ## Colour themes
 
 The colours of these themes are taken from the theme files in

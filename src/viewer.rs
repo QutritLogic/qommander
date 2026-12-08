@@ -24,6 +24,10 @@ pub struct Preview {
     data_url: String,
     size: u64,
     truncated: bool,
+    /// The text with syntax colours, as HTML, when its language is known.
+    html: String,
+    /// The language's name, when `html` is set.
+    syntax: String,
 }
 
 fn image_mime(p: &Path) -> Option<&'static str> {
@@ -61,7 +65,7 @@ fn hex_dump(data: &[u8]) -> String {
 }
 
 #[tauri::command(async)]
-pub fn read_preview(path: String, hex: bool) -> Result<Preview, String> {
+pub fn read_preview(path: String, hex: bool, highlight: Option<bool>) -> Result<Preview, String> {
     let remote = crate::sftp::open(&path).transpose().map_err(err)?;
     let path = if remote.is_some() { PathBuf::from(&path) } else { expand(&path) };
     // Inside an archive the bytes come from the archive; otherwise from the file.
@@ -96,7 +100,15 @@ pub fn read_preview(path: String, hex: bool) -> Result<Preview, String> {
             Err(_) => err(e),
         })?.len(),
     };
-    let mut preview = Preview { kind: "text", text: String::new(), data_url: String::new(), size, truncated: false };
+    let mut preview = Preview {
+        kind: "text",
+        text: String::new(),
+        data_url: String::new(),
+        size,
+        truncated: false,
+        html: String::new(),
+        syntax: String::new(),
+    };
 
     if let Some(mime) = image_mime(&path).filter(|_| !hex && size <= IMAGE_LIMIT) {
         let data = read(IMAGE_LIMIT)?;
@@ -115,6 +127,12 @@ pub fn read_preview(path: String, hex: bool) -> Result<Preview, String> {
     } else {
         preview.truncated = size > TEXT_LIMIT;
         preview.text = String::from_utf8_lossy(&data).into_owned();
+        let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        if let Some(h) = highlight.unwrap_or(false).then(|| crate::highlight::to_html(&name, &preview.text)).flatten() {
+            preview.html = h.html;
+            preview.syntax = h.syntax;
+            preview.text.clear();
+        }
     }
     Ok(preview)
 }

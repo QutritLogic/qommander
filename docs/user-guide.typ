@@ -370,6 +370,15 @@ previous file, the arrow keys, #key("PgUp"), #key("PgDn"), #key("Home") and #key
 you move. It shows text, pictures, a folder's size and contents count, and audio files (@audio). Press
 #key("Ctrl", "Q") again to get the panel back.
 
+=== Syntax colours
+
+Quick view and #key("F3") colour program code and configuration files: Python, Rust, C and C++, JavaScript and
+TypeScript, shell scripts, JSON, YAML, TOML, Markdown, HTML, CSS, SQL: about 200 languages in all. The language
+comes from the file's name or extension, or from its first line (`#!/usr/bin/env python3`), and quick view
+names it on its status line. The colours come from the theme, so they change with it. Very large files are
+coloured as far as the first megabyte; the rest shows plain. To see plain text everywhere, turn off
+_Syntax colours_ under #ui[Preferences → File list].
+
 === Documents
 
 Quick view and #key("F3") show documents with the apps that make them, when they are installed (their

@@ -2,8 +2,9 @@
 # Copyright (C) 2026 Daniel Sandberg
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Regenerates licenses/rust.md, the licences of the Rust libraries built into
-# Qommander. The app shows it under Licences (F1 → Licences), and the .deb
-# installs it in /usr/share/doc/qommander.
+# Qommander, and licenses/syntaxes.md, those of the syntax definitions. The app
+# shows both under Licences (F1 → Licences), and the .deb installs them in
+# /usr/share/doc/qommander.
 # Needs cargo-about: cargo install --locked cargo-about --features cli
 set -e
 cd "$(dirname "$0")/.."
@@ -16,3 +17,6 @@ cd "$(dirname "$0")/.."
 } > licenses/rust.md.tmp
 mv licenses/rust.md.tmp licenses/rust.md
 echo "Wrote licenses/rust.md"
+# The syntax definitions (two-face) carry their own licences.
+cargo test --release -- --ignored --exact highlight::tests::write_syntax_licences
+echo "Wrote licenses/syntaxes.md"

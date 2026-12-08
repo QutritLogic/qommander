@@ -109,7 +109,7 @@ const ICON_UP = '<svg class="icon folder" viewBox="0 0 16 16"><path fill="none" 
 const STORE_KEY = 'qommander-state';
 const settings = {
   showHidden: false, conflict: 'older', verify: '', selectMask: '*.*', search: '*', theme: 'system', zoom: 1, extInName: false, audioLoop: false, audioAutoplay: false, split: 0.5, favourites: [], sites: [], terminal: '', visits: {}, popularHidden: [], cursorPhase: true, phaseSpeed: 0.9, cursorWidth: 1,
-  fileColors: [], packInto: 'other', mkdirEnter: true, cmdHistory: [], audioSpectrogram: false, spacePlays: true, checksumSum: 'sha256',
+  fileColors: [], packInto: 'other', mkdirEnter: true, cmdHistory: [], audioSpectrogram: false, spacePlays: true, syntaxColors: true, checksumSum: 'sha256',
   translucent: false, opacity: 0.85, recSource: '', recKeep: '0,1', recRate: 0, recFormat: 'int24',
   protonCli: '', driveConflict: 'older', driveVerify: '',
   musicVolume: 0.8, music: null, queueSplit: 0.5, npFolded: false, npSpectrum: true, npLevels: true,
@@ -3479,6 +3479,8 @@ async function showDoc(host, path, kind, isCurrent = () => true) {
 function previewHtml(p) {
   if (p.kind === 'image') return `<img src="${p.dataUrl}" alt="">`;
   const note = p.truncated ? `\n\n… truncated — showing the first part of ${fmtSize(p.size)}` : '';
+  // Syntax-coloured text comes as HTML, escaped by the backend.
+  if (p.html) return `<pre class="code">${p.html}${esc(note)}</pre>`;
   return `<pre>${esc(p.text + note)}</pre>`;
 }
 
@@ -3536,7 +3538,7 @@ async function viewCursor() {
         if (my !== loads) return;
         if (shown) { doc = shown; return; }
       }
-      const p = await invoke('read_preview', { path, hex });
+      const p = await invoke('read_preview', { path, hex, highlight: settings.syntaxColors });
       if (my !== loads) return;
       body.className = `viewer-body${p.kind === 'image' ? ' image' : ''}${wrap ? ' wrap' : ''}`;
       body.innerHTML = (kind && !hex ? `<pre class="hint">${esc(docHint(kind))}</pre>` : '') + previewHtml(p);
@@ -3622,8 +3624,10 @@ function updateQuickView() {
         const kind = docKind(e);
         if (kind && (await showDoc(qp.qviewEl, path, kind, () => seq === qvSeq))) return;
         if (seq !== qvSeq) return;
-        const p = await invoke('read_preview', { path, hex: false });
-        if (seq === qvSeq) qp.qviewEl.innerHTML = (kind ? `<pre class="hint">${esc(docHint(kind))}</pre>` : '') + previewHtml(p);
+        const p = await invoke('read_preview', { path, hex: false, highlight: settings.syntaxColors });
+        if (seq !== qvSeq) return;
+        if (p.syntax) qp.statusEl.textContent = `Quick view: ${path} · ${p.syntax}`;
+        qp.qviewEl.innerHTML = (kind ? `<pre class="hint">${esc(docHint(kind))}</pre>` : '') + previewHtml(p);
       }
     } catch (err) {
       if (seq === qvSeq) qp.qviewEl.innerHTML = `<pre class="err">${esc(err)}</pre>`;
@@ -4954,7 +4958,7 @@ function searchDialog() {
     const h = hits[cur];
     if (!h || h.isDir) return;
     try {
-      const p = await invoke('read_preview', { path: h.path, hex: false });
+      const p = await invoke('read_preview', { path: h.path, hex: false, highlight: settings.syntaxColors });
       modal({ title: h.path, wide: true, body: `<div class="viewer-body${p.kind === 'image' ? ' image' : ''}">${previewHtml(p)}</div>`, buttons: [{ label: 'Close', value: 'ok', cls: 'primary' }] });
     } catch (e) { toast(e, true); }
   }
@@ -5084,7 +5088,7 @@ function showPreferences(section = prefSection) {
     theme: settings.theme, zoom: settings.zoom, extInName: settings.extInName, cursorPhase: settings.cursorPhase,
     phaseSpeed: settings.phaseSpeed, cursorWidth: settings.cursorWidth,
     showHidden: settings.showHidden, conflict: settings.conflict, verify: settings.verify, packInto: settings.packInto, terminal: settings.terminal, protonCli: settings.protonCli,
-    mkdirEnter: settings.mkdirEnter, spacePlays: settings.spacePlays,
+    mkdirEnter: settings.mkdirEnter, spacePlays: settings.spacePlays, syntaxColors: settings.syntaxColors,
     translucent: settings.translucent, opacity: settings.opacity,
   };
   const card = ([id, name]) => `<button class="theme-card${id === settings.theme ? ' current' : ''}" data-theme="${id}" data-id="${id}">
@@ -5123,6 +5127,8 @@ function showPreferences(section = prefSection) {
         Open a new folder after making it (F7)</label>
       <label class="check"><input type="checkbox" name="spacePlays"${settings.spacePlays ? ' checked' : ''}>
         Space plays and pauses audio while quick view shows it (Insert still selects)</label>
+      <label class="check"><input type="checkbox" name="syntaxColors"${settings.syntaxColors ? ' checked' : ''}>
+        Syntax colours for code in quick view and F3 (Python, Rust, shell, JSON: about 200 languages)</label>
       <label class="check"><input type="checkbox" name="cursorPhase"${settings.cursorPhase ? ' checked' : ''}>
         Phasing cursor: the outline fades in and out</label>
       <div class="cursor-opts${settings.cursorPhase ? '' : ' off'}">
@@ -5167,7 +5173,7 @@ function showPreferences(section = prefSection) {
           applyCursorPhase(original.cursorPhase, original.phaseSpeed, original.cursorWidth);
           applyEffects(original);
           if (settings.showHidden !== original.showHidden) setShowHidden(original.showHidden);
-          Object.assign(settings, { conflict: original.conflict, verify: original.verify, packInto: original.packInto, terminal: original.terminal, mkdirEnter: original.mkdirEnter, spacePlays: original.spacePlays, protonCli: original.protonCli });
+          Object.assign(settings, { conflict: original.conflict, verify: original.verify, packInto: original.packInto, terminal: original.terminal, mkdirEnter: original.mkdirEnter, spacePlays: original.spacePlays, syntaxColors: original.syntaxColors, protonCli: original.protonCli });
           protonStatus();
           saveState();
           ctx.close(null);
@@ -5225,6 +5231,7 @@ function showPreferences(section = prefSection) {
       el.querySelector('[name=showHidden]').addEventListener('change', (e) => { setShowHidden(e.target.checked); saveState(); });
       el.querySelector('[name=mkdirEnter]').addEventListener('change', (e) => { settings.mkdirEnter = e.target.checked; saveState(); });
       el.querySelector('[name=spacePlays]').addEventListener('change', (e) => { settings.spacePlays = e.target.checked; saveState(); });
+      el.querySelector('[name=syntaxColors]').addEventListener('change', (e) => { settings.syntaxColors = e.target.checked; saveState(); updateQuickView(); });
       for (const name of ['conflict', 'verify', 'packInto']) {
         el.querySelector(`[name=${name}]`).addEventListener('change', (e) => { settings[name] = e.target.value; saveState(); });
       }

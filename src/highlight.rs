@@ -1,0 +1,242 @@
+// Copyright (C) 2026 Daniel Sandberg
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Syntax colours for text previews in quick view and F3.
+//!
+//! The syntax definitions are the bat collection that two-face bundles for syntect.
+//! The scopes are sorted into a few kinds (keyword, string, comment …) by rules like those
+//! of an editor theme; each run of text gets a short class (`hl-k`), and the stylesheet colours
+//! those from the app theme's palette, so the code follows the theme.
+//! The definitions' licences are in licenses/syntaxes.md (licenses/generate.sh).
+
+use std::str::FromStr;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use syntect::highlighting::{Color, FontStyle, HighlightIterator, HighlightState, Highlighter, ScopeSelectors, StyleModifier, Theme, ThemeItem};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::util::LinesWithEndings;
+
+/// Only this much of a file is coloured; the rest is shown plain.
+const LIMIT: usize = 1 << 20;
+/// A line longer than this (minified code) ends the colouring: one line can't be cut short.
+const LONG_LINE: usize = 16 << 10;
+/// Colouring stops after this long, so a slow grammar never holds up the preview.
+const BUDGET: Duration = Duration::from_millis(500);
+
+/// The colour classes, `hl-<letter>` in the stylesheet. A theme's colour stands for its index here.
+const CLASSES: [&str; 10] = ["", "c", "k", "s", "n", "e", "f", "t", "r", "a"];
+
+/// Which scopes get which class, like the rules of an editor theme; the most specific match wins.
+const RULES: &[(usize, &str)] = &[
+    (2, "keyword, storage"),
+    (3, "string, markup.inserted, markup.raw"),
+    (4, "constant, variable.other.constant, support.constant"),
+    (5, "constant.character.escape, string.regexp, constant.other.placeholder"),
+    (6, "entity.name.function, support.function, variable.function, meta.mapping.key string, \
+         support.type.property-name, entity.name.tag.yaml, entity.name.label, markup.underline.link"),
+    (7, "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, \
+         entity.name.union, entity.other.inherited-class, support.type, support.class, \
+         storage.type.numeric, storage.type.primitive, keyword.operator, punctuation.accessor"),
+    (8, "entity.name.tag, markup.deleted, invalid, variable.language, entity.name.section, markup.heading"),
+    (9, "entity.other.attribute-name, variable.parameter, meta.annotation, entity.name.decorator, \
+         meta.decorator, support.macro, support.other.macro, entity.name.macro, keyword.other.directive, \
+         storage.modifier.lifetime"),
+    (1, "comment"),
+];
+
+fn theme() -> &'static Theme {
+    static THEME: OnceLock<Theme> = OnceLock::new();
+    THEME.get_or_init(|| {
+        let item = |scope: &str, style| ThemeItem { scope: ScopeSelectors::from_str(scope).expect("rule"), style };
+        let mut scopes: Vec<ThemeItem> = RULES
+            .iter()
+            .map(|&(class, scope)| {
+                let foreground = Some(Color { r: class as u8, g: 0, b: 0, a: 0xff });
+                item(scope, StyleModifier { foreground, ..Default::default() })
+            })
+            .collect();
+        scopes.push(item("markup.bold", StyleModifier { font_style: Some(FontStyle::BOLD), ..Default::default() }));
+        scopes.push(item("markup.italic", StyleModifier { font_style: Some(FontStyle::ITALIC), ..Default::default() }));
+        let mut theme = Theme { scopes, ..Default::default() };
+        theme.settings.foreground = Some(Color { r: 0, g: 0, b: 0, a: 0xff });
+        theme
+    })
+}
+
+/// The classes of a run of text: its colour, and bold or italic for markup.
+fn classes(style: syntect::highlighting::Style) -> String {
+    let mut out = String::new();
+    let class = CLASSES.get(style.foreground.r as usize).copied().unwrap_or("");
+    for (on, name) in [
+        (!class.is_empty(), class),
+        (style.font_style.contains(FontStyle::BOLD), "b"),
+        (style.font_style.contains(FontStyle::ITALIC), "i"),
+    ] {
+        if on {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str("hl-");
+            out.push_str(name);
+        }
+    }
+    out
+}
+
+fn syntaxes() -> &'static SyntaxSet {
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SET.get_or_init(two_face::syntax::extra_newlines)
+}
+
+/// Loads the syntax definitions in the background, so the first preview doesn't wait for them.
+pub fn warm_up() {
+    std::thread::spawn(|| {
+        syntaxes();
+    });
+}
+
+/// Names whose type neither their extension nor their first line tells.
+fn by_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Cargo.lock" | "uv.lock" | "poetry.lock" | "Pipfile" => "TOML",
+        "PKGBUILD" | "APKBUILD" | ".envrc" => "Bourne Again Shell (bash)",
+        _ => return None,
+    })
+}
+
+fn find<'a>(set: &'a SyntaxSet, name: &str, text: &str) -> Option<&'a SyntaxReference> {
+    let ext = name.rsplit_once('.').map(|(_, e)| e);
+    by_name(name)
+        .and_then(|s| set.find_syntax_by_name(s))
+        // The whole name first: Makefile, Dockerfile, .bashrc, CMakeLists.txt.
+        .or_else(|| set.find_syntax_by_extension(name))
+        .or_else(|| ext.and_then(|e| set.find_syntax_by_extension(e)))
+        .or_else(|| ext.and_then(|e| set.find_syntax_by_extension(&e.to_lowercase())))
+        // #!/usr/bin/env python, <?xml, and the like.
+        .or_else(|| set.find_syntax_by_first_line(text))
+        .filter(|s| s.name != "Plain Text")
+}
+
+pub fn escape(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+/// A coloured file: the language's name and the HTML to put inside a `<pre>`.
+pub struct Highlighted {
+    pub syntax: String,
+    pub html: String,
+}
+
+/// Colours `text` from the file named `name`, or None when its language isn't known.
+pub fn to_html(name: &str, text: &str) -> Option<Highlighted> {
+    let set = syntaxes();
+    let syntax = find(set, name, text)?;
+    let highlighter = Highlighter::new(theme());
+    let mut parse = ParseState::new(syntax);
+    let mut state = HighlightState::new(&highlighter, ScopeStack::new());
+    let mut html = String::with_capacity(text.len() * 2);
+    // The open span's classes: runs of the same kind (and the spaces between them) share one.
+    let mut open = String::new();
+    let start = Instant::now();
+    let mut done = 0;
+    for line in LinesWithEndings::from(text) {
+        if done >= LIMIT || line.len() > LONG_LINE || start.elapsed() > BUDGET {
+            break;
+        }
+        let Ok(ops) = parse.parse_line(line, set) else { break };
+        for (style, run) in HighlightIterator::new(&mut state, &ops, line, &highlighter) {
+            let want = classes(style);
+            if want != open && !run.trim().is_empty() {
+                if !open.is_empty() {
+                    html.push_str("</span>");
+                }
+                if !want.is_empty() {
+                    html.push_str("<span class=\"");
+                    html.push_str(&want);
+                    html.push_str("\">");
+                }
+                open = want;
+            }
+            escape(run, &mut html);
+        }
+        done += line.len();
+    }
+    if done == 0 && !text.is_empty() {
+        return None;
+    }
+    if !open.is_empty() {
+        html.push_str("</span>");
+    }
+    escape(&text[done..], &mut html);
+    Some(Highlighted { syntax: syntax.name.clone(), html })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_languages() {
+        let set = syntaxes();
+        let name = |file: &str, text: &str| find(set, file, text).map(|s| s.name.as_str());
+        assert_eq!(name("main.rs", ""), Some("Rust"));
+        assert_eq!(name("app.py", ""), Some("Python"));
+        assert_eq!(name("APP.PY", ""), Some("Python"));
+        assert_eq!(name("Cargo.toml", ""), Some("TOML"));
+        assert_eq!(name("Cargo.lock", ""), Some("TOML"));
+        assert_eq!(name("Makefile", ""), Some("Makefile"));
+        assert_eq!(name("PKGBUILD", ""), Some("Bourne Again Shell (bash)"));
+        assert_eq!(name("run", "#!/usr/bin/env python3\nprint(1)\n"), Some("Python"));
+        assert_eq!(name("notes.txt", "hello\n"), None);
+        assert_eq!(name("README", "hello\n"), None);
+    }
+
+    #[test]
+    fn colours_and_escapes() {
+        let h = to_html("a.py", "def f(x):\n    return x < 1  # 'ok'\n").unwrap();
+        assert_eq!(h.syntax, "Python");
+        assert!(h.html.starts_with("<span class=\"hl-k\">def </span><span class=\"hl-f\">f</span>"), "{}", h.html);
+        assert!(h.html.ends_with("<span class=\"hl-c\"># 'ok'\n</span>"), "{}", h.html);
+        assert!(h.html.contains("&lt;"));
+        assert!(!h.html.contains("x < 1"));
+    }
+
+    /// Writes licenses/syntaxes.md, the licences of the bundled syntax definitions.
+    /// Run by licenses/generate.sh.
+    #[test]
+    #[ignore]
+    fn write_syntax_licences() {
+        let mut md = String::from(
+            "# Licences of the syntax definitions in Qommander\n\n\
+             Generated by licenses/generate.sh from the two-face library. Do not edit.\n\n\
+             The syntax colours in quick view and F3 use the syntax definitions collected by the\n\
+             bat project (<https://github.com/sharkdp/bat>), as bundled by two-face\n\
+             (<https://codeberg.org/CosmicHarper/two-face>). These are the licences that ask to be\n\
+             reproduced; the definitions under other licences are listed at\n",
+        );
+        md.push_str(&format!("<{}>.\n", two_face::acknowledgement::url()));
+        for licence in two_face::acknowledgement::listing().for_syntaxes() {
+            let path = licence.rel_path.display().to_string();
+            let path = path.strip_prefix("syntaxes/").unwrap_or(&path);
+            md.push_str(&format!("\n## {path}\n\n```text\n{}\n```\n", licence.text.trim_end()));
+        }
+        let out = concat!(env!("CARGO_MANIFEST_DIR"), "/licenses/syntaxes.md");
+        std::fs::write(out, md).unwrap();
+    }
+
+    #[test]
+    fn long_lines_stay_plain() {
+        let text = format!("let a = 1;\nlet b = \"{}\";\n", "<".repeat(LONG_LINE + 1));
+        let h = to_html("a.rs", &text).unwrap();
+        assert!(h.html.starts_with("<span class=\"hl-k\">let</span>"), "{}", h.html);
+        assert!(h.html.ends_with(&format!("{}&quot;;\n", "&lt;".repeat(LONG_LINE + 1))));
+    }
+}

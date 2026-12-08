@@ -1174,6 +1174,19 @@ body.music-full #music { margin-bottom: 8px; }
   tab-size: 4;
 }
 .viewer-body.wrap pre { white-space: pre-wrap; word-break: break-all; }
+/* Syntax colours (src/highlight.rs maps the scopes to these classes), from the theme's file
+   palette so code follows the theme. */
+pre.code .hl-c { color: var(--muted); font-style: italic; }
+pre.code .hl-k { color: var(--fc-purple); }
+pre.code .hl-s { color: var(--fc-green); }
+pre.code .hl-n { color: var(--fc-orange); }
+pre.code .hl-e { color: var(--fc-pink); }
+pre.code .hl-f { color: var(--fc-blue); }
+pre.code .hl-t { color: var(--fc-cyan); }
+pre.code .hl-r { color: var(--fc-red); }
+pre.code .hl-a { color: var(--fc-pink); }
+pre.code .hl-b { font-weight: 700; }
+pre.code .hl-i { font-style: italic; }
 .viewer-body img, .qview img {
   display: block;
   max-width: 100%;
