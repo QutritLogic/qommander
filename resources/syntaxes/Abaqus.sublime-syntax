@@ -1,0 +1,87 @@
+%YAML 1.2
+---
+# Copyright (C) 2026 Daniel Sandberg
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Abaqus input files, for the syntax colours in Qommander's quick view and F3.
+# Sorts the text the way Qinp's editor does (keyword, parameter, value, string, comment, names
+# and <parameter> references in data; numbers in data lines stay plain, so meshes stay calm):
+#   **  comment line
+#   *KEYWORD NAME, PARAM=value, FLAG    keyword line; a line ending in a comma goes on
+#   1, 0.0, 2.5e-3, Set-1               data line
+# Keywords and parameters are case-insensitive. .inc is claimed by assembly as well, so
+# src/highlight.rs picks this syntax for .inc only when the file starts like an Abaqus deck.
+name: Abaqus
+scope: source.abaqus
+file_extensions: [inp, incl]
+
+variables:
+  number: '(?<![\w.+-])[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?(?![\w.])'
+
+contexts:
+  main:
+    - include: comment
+    - match: '^[ \t]*(\*)[ \t]*([A-Za-z](?:[A-Za-z0-9_ \t-]*[A-Za-z0-9_-])?)'
+      captures:
+        1: keyword.other.abaqus
+        2: keyword.other.abaqus
+      push: parameters
+    - include: data
+
+  comment:
+    - match: '^[ \t]*\*\*.*\n?'
+      scope: comment.line.double-asterisk.abaqus
+
+  # The rest of a keyword line: , NAME=value, FLAG … A comma at the end of the line
+  # carries the parameters on to the next line.
+  parameters:
+    - match: ',(?=[ \t]*\n)'
+      scope: punctuation.separator.abaqus
+      push: continuation
+    - match: ','
+      scope: punctuation.separator.abaqus
+    - match: '([A-Za-z_](?:[A-Za-z0-9_ \t-]*[A-Za-z0-9_-])?)[ \t]*(=)[ \t]*'
+      captures:
+        1: support.type.property-name.abaqus
+        2: punctuation.separator.key-value.abaqus
+      push: value
+    - match: '[A-Za-z_](?:[A-Za-z0-9_ \t-]*[A-Za-z0-9_-])?'
+      scope: support.type.property-name.abaqus
+    - match: '\n'
+      pop: true
+
+  continuation:
+    - match: '\n'
+      pop: true
+
+  value:
+    - match: '"[^"\n]*"'
+      scope: string.quoted.double.abaqus
+      pop: true
+    - match: '<[A-Za-z_][A-Za-z0-9_]*>'
+      scope: variable.parameter.abaqus
+      pop: true
+    - match: '{{number}}'
+      scope: constant.numeric.abaqus
+      pop: true
+    - match: '(?i:yes|no|true|false|on|off)(?=[ \t]*(?:,|\n|$))'
+      scope: constant.language.abaqus
+      pop: true
+    - match: '[^,\s="<](?:[^,\n="]*[^,\s="])?'
+      scope: constant.other.abaqus
+      pop: true
+    - match: '(?=[,\n])'
+      pop: true
+
+  # Data lines: numbers plain, other fields are names (sets, surfaces, materials …).
+  data:
+    - match: '"[^"\n]*"'
+      scope: string.quoted.double.abaqus
+    - match: '<[A-Za-z_][A-Za-z0-9_]*>'
+      scope: variable.parameter.abaqus
+    - match: '{{number}}'
+      scope: meta.number.abaqus
+    - match: '[^,\s*<"](?:[^,\n]*[^,\s])?'
+      scope: entity.name.abaqus
+    - match: ','
+      scope: punctuation.separator.abaqus

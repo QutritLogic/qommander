@@ -379,6 +379,11 @@ names it on its status line. The colours come from the theme, so they change wit
 coloured as far as the first megabyte; the rest shows plain. To see plain text everywhere, turn off
 _Syntax colours_ under #ui[Preferences → File list].
 
+Abaqus input files (`.inp`, `.incl`, and `.inc` when it starts like an Abaqus deck) are coloured too:
+keywords, parameters and their values, comments, and set and surface names in data lines; the numbers of
+meshes stay plain. To colour another format, put its Sublime Text syntax file (`.sublime-syntax`) in
+`~/.config/qommander/syntaxes`; it is read when Qommander starts.
+
 Text has line numbers in a column on the left; a wrapped line keeps one number, and copied text leaves the
 numbers out. Turn them off with _Line numbers_ under #ui[Preferences → File list], or press #key("L") in
 #key("F3").

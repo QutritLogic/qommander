@@ -8,12 +8,14 @@
 //! of an editor theme; each run of text gets a short class (`hl-k`), and the stylesheet colours
 //! those from the app theme's palette, so the code follows the theme.
 //! The definitions' licences are in licenses/syntaxes.md (licenses/generate.sh).
+//! Qommander adds its own (resources/syntaxes: Abaqus input files) and any `*.sublime-syntax`
+//! in ~/.config/qommander/syntaxes; a later one wins an extension both claim.
 
 use std::str::FromStr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use syntect::highlighting::{Color, FontStyle, HighlightIterator, HighlightState, Highlighter, ScopeSelectors, StyleModifier, Theme, ThemeItem};
-use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 /// Only this much of a file is coloured; the rest is shown plain.
@@ -36,7 +38,8 @@ const RULES: &[(usize, &str)] = &[
          support.type.property-name, entity.name.tag.yaml, entity.name.label, markup.underline.link"),
     (7, "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, \
          entity.name.union, entity.other.inherited-class, support.type, support.class, \
-         storage.type.numeric, storage.type.primitive, keyword.operator, punctuation.accessor"),
+         storage.type.numeric, storage.type.primitive, keyword.operator, punctuation.accessor, \
+         entity.name.abaqus"),
     (8, "entity.name.tag, markup.deleted, invalid, variable.language, entity.name.section, markup.heading"),
     (9, "entity.other.attribute-name, variable.parameter, meta.annotation, entity.name.decorator, \
          meta.decorator, support.macro, support.other.macro, entity.name.macro, keyword.other.directive, \
@@ -85,7 +88,39 @@ fn classes(style: syntect::highlighting::Style) -> String {
 
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(two_face::syntax::extra_newlines)
+    SET.get_or_init(|| {
+        let mut builder = two_face::syntax::extra_newlines().into_builder();
+        let ours = [include_str!("../resources/syntaxes/Abaqus.sublime-syntax")];
+        for text in ours {
+            builder.add(SyntaxDefinition::load_from_str(text, true, None).expect("bundled syntax"));
+        }
+        for (path, text) in user_syntaxes() {
+            match SyntaxDefinition::load_from_str(&text, true, None) {
+                Ok(def) => builder.add(def),
+                Err(e) => eprintln!("qommander: skipping syntax {}: {e}", path.display()),
+            }
+        }
+        builder.build()
+    })
+}
+
+/// The user's own syntax definitions, in name order.
+fn user_syntaxes() -> Vec<(std::path::PathBuf, String)> {
+    let dir = dirs::config_dir().unwrap_or_else(|| crate::fsops::expand("~/.config")).join("qommander/syntaxes");
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sublime-syntax"))
+        .collect();
+    paths.sort();
+    paths.into_iter().filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t))).collect()
+}
+
+/// Whether a file starts like an Abaqus deck: its first line that isn't blank begins with *.
+fn looks_like_abaqus(text: &str) -> bool {
+    text.lines().find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_start().starts_with('*'))
 }
 
 /// Loads the syntax definitions in the background, so the first preview doesn't wait for them.
@@ -106,12 +141,15 @@ fn by_name(name: &str) -> Option<&'static str> {
 
 fn find<'a>(set: &'a SyntaxSet, name: &str, text: &str) -> Option<&'a SyntaxReference> {
     let ext = name.rsplit_once('.').map(|(_, e)| e);
+    // .inc is an Abaqus include as well as an assembly one: the contents decide.
+    if ext.is_some_and(|e| e.eq_ignore_ascii_case("inc")) && looks_like_abaqus(text) {
+        return set.find_syntax_by_name("Abaqus");
+    }
     by_name(name)
         .and_then(|s| set.find_syntax_by_name(s))
         // The whole name first: Makefile, Dockerfile, .bashrc, CMakeLists.txt.
         .or_else(|| set.find_syntax_by_extension(name))
         .or_else(|| ext.and_then(|e| set.find_syntax_by_extension(e)))
-        .or_else(|| ext.and_then(|e| set.find_syntax_by_extension(&e.to_lowercase())))
         // #!/usr/bin/env python, <?xml, and the like.
         .or_else(|| set.find_syntax_by_first_line(text))
         .filter(|s| s.name != "Plain Text")
@@ -208,6 +246,10 @@ mod tests {
         assert_eq!(name("run", "#!/usr/bin/env python3\nprint(1)\n"), Some("Python"));
         assert_eq!(name("notes.txt", "hello\n"), None);
         assert_eq!(name("README", "hello\n"), None);
+        assert_eq!(name("bracket.inp", ""), Some("Abaqus"));
+        assert_eq!(name("MESH.INCL", ""), Some("Abaqus"));
+        assert_eq!(name("nodes.inc", "** mesh\n*Node\n1, 0., 0.\n"), Some("Abaqus"));
+        assert_eq!(name("macros.inc", "%macro foo 0\n"), Some("x86_64 Assembly"));
     }
 
     #[test]
@@ -241,6 +283,35 @@ mod tests {
         }
         let out = concat!(env!("CARGO_MANIFEST_DIR"), "/licenses/syntaxes.md");
         std::fs::write(out, md).unwrap();
+    }
+
+    /// An Abaqus deck, sorted the way Qinp's editor colours it.
+    #[test]
+    fn abaqus() {
+        let text = "** c\n*Part, name=Bracket-1\n*Node\n  2, 10.0000005, -1.25e-03, 2.5D+1\n\
+                    *Nset, nset=Set-1,\n  generate, internal\n 1, 100, 1\n*Shell Section, elset=\"Skin Set\", material=Steel\n\
+                    <thickness>, 5\n*Step, name=Load, nlgeom=YES\n*End Step\n";
+        let t = std::time::Instant::now();
+        let h = to_html("a.inp", text).unwrap();
+        eprintln!("{:?} {}", t.elapsed(), h.html);
+        let lines: Vec<&str> = h.html.lines().collect();
+        let k = |t: &str| format!("<span class=\"hl-k\">{t}</span>");
+        let p = |t: &str| format!("<span class=\"hl-f\">{t}</span>");
+        let v = |t: &str| format!("<span class=\"hl-n\">{t}</span>");
+        assert_eq!(lines[0], "<span class=\"hl-c\">** c</span>");
+        assert_eq!(lines[1], format!("{}, {}={}", k("*Part"), p("name"), v("Bracket-1")));
+        assert_eq!(lines[2], k("*Node"));
+        // Numbers in data lines stay plain.
+        assert_eq!(lines[3], "  2, 10.0000005, -1.25e-03, 2.5D+1");
+        // A keyword line ending in a comma goes on: generate is a parameter, not data.
+        assert_eq!(lines[5], format!("  {}, {}", p("generate"), p("internal")));
+        assert!(lines[7].contains("<span class=\"hl-s\">&quot;Skin Set&quot;</span>"), "{}", lines[7]);
+        assert_eq!(lines[8], "<span class=\"hl-a\">&lt;thickness&gt;</span>, 5");
+        assert!(lines[9].ends_with(&format!("{}={}", p("nlgeom"), v("YES"))), "{}", lines[9]);
+        assert_eq!(lines[10], k("*End Step"));
+        // Names in data lines (sets, surfaces) have their own colour.
+        let h = to_html("a.inp", "*Surface, type=ELEMENT, name=Load-Surf\n_Surf_S2, S2\n").unwrap();
+        assert!(h.html.ends_with("<span class=\"hl-t\">_Surf_S2</span>, <span class=\"hl-t\">S2</span>\n"), "{}", h.html);
     }
 
     #[test]
