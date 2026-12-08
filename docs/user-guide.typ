@@ -831,10 +831,11 @@ user menu doesn't work in a panel that shows a server, and file macros can't rea
 #key("Ctrl", ",") or #ui[Preferences] in the toolbar. Changes apply at once; #ui[Cancel] puts back what was
 there when the dialog opened.
 
-#shot("preferences.jpg", [Preferences: eleven colour themes and zoom.], width: 85%)
+#shot("preferences.jpg", [Preferences: the colour themes and zoom.], width: 85%)
 
 / Appearance: eleven colour themes, among them #ui[System], which follows the desktop's light or dark mode,
-  and zoom from 67 to 250 %. Zoom also works with #key("Ctrl", "+"), #key("Ctrl", "−"), #key("Ctrl", "0") and
+  and your own (@own-themes). #key("↑") and #key("↓") or a click in the list change the theme at once. Zoom goes
+  from 67 to 250 %. Zoom also works with #key("Ctrl", "+"), #key("Ctrl", "−"), #key("Ctrl", "0") and
   #key("Ctrl")+mouse wheel.
 / Effects: a transparent window, where the desktop shows through the background while text stays solid
   (opacity 40–95 %; needs a desktop that composites windows, as Cinnamon does).
@@ -846,6 +847,37 @@ there when the dialog opened.
   types, downloads or media. The first matching rule wins.
 / Copy & move: the default choices for existing files and for verification.
 / Programs: the terminal command for #key("F9").
+
+== Your own themes <own-themes>
+
+A theme is a small text file in `~/.config/qommander/themes`; #ui[Open themes folder] under
+#ui[Preferences → Appearance] opens it. Qommander reads two kinds:
+
+- *Qommander themes* (`.toml`). The quickest start is #ui[Save current theme as…]: it writes the theme you see
+  as a file with every colour, each with a note on what it colours. Only `text`, `accent` and `panel` (or
+  `background`) are needed; colours you leave out are mixed from those.
+- *kitty terminal themes* (`.conf`), as they are: the background, foreground and the 16 terminal colours
+  become the panel, text, accent and the palette, the way the built-in themes were made.
+
+```toml
+name = "Nord"
+dark = true              # optional: worked out from the panel
+background = "#2e3440"   # behind the panels and bars
+panel      = "#3b4252"   # the file lists
+text       = "#eceff4"
+accent     = "#88c0d0"   # cursor, buttons, focus
+selected   = "#ebcb8b"   # selected files
+
+[palette]                # file colours and syntax colours
+red = "#bf616a"
+green = "#a3be8c"
+```
+
+The other colours are `alt_row`, `raised`, `hover`, `border`, `muted`, `on_accent`, `ok`, `danger` and `link`, and
+the palette has `red`, `orange`, `green`, `cyan`, `blue`, `purple` and `pink`. Colours are written `#rrggbb` or
+`#rgb`. Save the file and Qommander shows the change at once. Colours it mixes are made readable; colours you
+set are kept as they are, and the list notes the ones that are hard to read (text needs a contrast of about
+4.5:1). A file with a mistake is listed with what is wrong, and isn't used.
 
 #pagebreak(weak: true)
 = Keyboard shortcuts

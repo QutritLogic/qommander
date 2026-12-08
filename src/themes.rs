@@ -1,0 +1,536 @@
+// Copyright (C) 2026 Daniel Sandberg
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Colour themes of the user's own, from ~/.config/qommander/themes:
+//!
+//! - `*.toml`: Qommander's format (`docs/user-guide.typ`, "Your own themes"). Only `text`,
+//!   `accent` and `panel` or `background` are needed; the rest is mixed from those.
+//! - `*.conf`: a kitty terminal theme as it is (background, foreground, color0–15).
+//!
+//! The page gets each theme as CSS variables, the same ones the built-in themes set in
+//! style.css. Colours a theme leaves out are mixed by the rules the built-in kitty themes were
+//! made by, and lifted until text on them is readable; colours it sets are kept as they are,
+//! with a note when text in them is hard to read. The folder is watched, so a saved file shows
+//! at once.
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// The theme's keys, and the CSS variables they set.
+const KEYS: [(&str, &str); 14] = [
+    ("background", "--bg"),
+    ("panel", "--bg-pane"),
+    ("alt_row", "--bg-alt"),
+    ("raised", "--bg-elev"),
+    ("hover", "--hover"),
+    ("border", "--border"),
+    ("text", "--text"),
+    ("muted", "--muted"),
+    ("accent", "--accent"),
+    ("on_accent", "--on-accent"),
+    ("ok", "--ok"),
+    ("danger", "--danger"),
+    ("selected", "--selected"),
+    ("link", "--link"),
+];
+/// The palette for file colours and syntax colours: `[palette]` red = … sets `--fc-red`.
+const PALETTE: [&str; 7] = ["red", "orange", "green", "cyan", "blue", "purple", "pink"];
+/// The system theme's palettes, for a theme that has none (dark, light).
+const PALETTE_DARK: [u32; 7] = [0xf0707a, 0xf58c5a, 0x8fcf6e, 0x5ac8d8, 0x6aaaf0, 0xb48ef0, 0xe47ae0];
+const PALETTE_LIGHT: [u32; 7] = [0xc4262e, 0x8a6100, 0x2f7d1f, 0x0a7480, 0x1d63c4, 0x7a3fc4, 0xb0207f];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Rgb(f64, f64, f64);
+
+impl Rgb {
+    fn hex(v: u32) -> Rgb {
+        Rgb(((v >> 16) & 255) as f64, ((v >> 8) & 255) as f64, (v & 255) as f64)
+    }
+
+    /// #rgb or #rrggbb.
+    fn parse(s: &str) -> Option<Rgb> {
+        let h = s.trim().strip_prefix('#')?;
+        if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        match h.len() {
+            3 => {
+                let v = u32::from_str_radix(h, 16).ok()?;
+                let d = |n: u32| ((v >> n) & 15) as f64 * 17.0;
+                Some(Rgb(d(8), d(4), d(0)))
+            }
+            6 => Some(Rgb::hex(u32::from_str_radix(h, 16).ok()?)),
+            _ => None,
+        }
+    }
+
+    fn css(self) -> String {
+        let c = |v: f64| v.round().clamp(0.0, 255.0) as u8;
+        format!("#{:02x}{:02x}{:02x}", c(self.0), c(self.1), c(self.2))
+    }
+
+    /// `t` of the way towards `o`.
+    fn mix(self, o: Rgb, t: f64) -> Rgb {
+        Rgb(self.0 + (o.0 - self.0) * t, self.1 + (o.1 - self.1) * t, self.2 + (o.2 - self.2) * t)
+    }
+
+    /// WCAG relative luminance.
+    fn luminance(self) -> f64 {
+        let ch = |v: f64| {
+            let v = v / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(self.0) + 0.7152 * ch(self.1) + 0.0722 * ch(self.2)
+    }
+
+    fn contrast(self, o: Rgb) -> f64 {
+        let (a, b) = (self.luminance(), o.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+}
+
+const BLACK: Rgb = Rgb(0.0, 0.0, 0.0);
+const WHITE: Rgb = Rgb(255.0, 255.0, 255.0);
+
+/// A theme as the page uses it.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTheme {
+    /// `user:<file name without extension>`
+    id: String,
+    name: String,
+    file: String,
+    dark: bool,
+    /// CSS variable and colour.
+    vars: Vec<(String, String)>,
+    /// Readability notes about colours the theme sets.
+    notes: Vec<String>,
+    /// Why the file can't be used; then `vars` is empty.
+    error: Option<String>,
+}
+
+/// The colours a file gives: by key, and whether the file set it (else it was derived and may
+/// be lifted for readability). Palette keys are `palette.red` and so on.
+type Given = HashMap<String, Rgb>;
+
+fn themes_dir() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| crate::fsops::expand("~/.config")).join("qommander/themes")
+}
+
+/// Fills in a theme from the colours given. `lift_given` (kitty themes) lets given colours be
+/// lifted too, as the built-in kitty themes were.
+/// A finished theme: dark or not, its CSS variables, and the readability notes.
+type Completed = (bool, Vec<(String, String)>, Vec<String>);
+
+fn complete(given: &Given, dark: Option<bool>, lift_given: bool) -> Result<Completed, String> {
+    let get = |k: &str| given.get(k).copied();
+    let text = get("text").ok_or("it needs a text colour (text = \"#rrggbb\")")?;
+    let accent = get("accent").ok_or("it needs an accent colour (accent = \"#rrggbb\")")?;
+    let (panel, background) = match (get("panel"), get("background")) {
+        (Some(p), Some(b)) => (p, b),
+        (Some(p), None) => (p, p.mix(BLACK, if p.luminance() < 0.18 { 0.2 } else { 0.07 })),
+        (None, Some(b)) => (b.mix(text, 0.03), b),
+        (None, None) => return Err("it needs a background or panel colour (panel = \"#rrggbb\")".into()),
+    };
+    let dark = dark.unwrap_or(panel.luminance() < 0.18);
+    let mut c: Vec<(&str, Rgb, bool)> = Vec::new(); // key, colour, set by the file
+    let put = |c: &mut Vec<(&str, Rgb, bool)>, k: &'static str, def: Rgb| {
+        let g = get(k);
+        c.push((k, g.unwrap_or(def), g.is_some() && !lift_given));
+    };
+    put(&mut c, "background", background);
+    put(&mut c, "panel", panel);
+    put(&mut c, "alt_row", panel.mix(text, 0.06));
+    put(&mut c, "raised", panel.mix(text, 0.08));
+    put(&mut c, "hover", panel.mix(text, 0.05));
+    put(&mut c, "border", panel.mix(text, 0.16));
+    put(&mut c, "text", text);
+    put(&mut c, "muted", text.mix(panel, 0.35));
+    put(&mut c, "accent", accent);
+    let on_accent = [panel, text, BLACK, WHITE]
+        .into_iter()
+        .find(|o| o.contrast(accent) >= 4.5)
+        .unwrap_or(if accent.contrast(BLACK) > accent.contrast(WHITE) { BLACK } else { WHITE });
+    put(&mut c, "on_accent", on_accent);
+    let base = if dark { PALETTE_DARK } else { PALETTE_LIGHT };
+    let palette: Vec<Rgb> = PALETTE
+        .iter()
+        .zip(base)
+        .map(|(k, d)| get(&format!("palette.{k}")).unwrap_or(Rgb::hex(d)))
+        .collect();
+    put(&mut c, "ok", palette[2]);
+    put(&mut c, "danger", palette[0]);
+    put(&mut c, "selected", Rgb::hex(if dark { 0xf3b54a } else { 0xa83a08 }));
+    put(&mut c, "link", palette[3]);
+    let mut pal: Vec<(String, Rgb, bool)> = PALETTE
+        .iter()
+        .zip(palette)
+        .map(|(k, v)| (format!("palette.{k}"), v, given.contains_key(&format!("palette.{k}")) && !lift_given))
+        .collect();
+
+    // Readable on the panel, and the cursor row (the accent over the panel).
+    let cursor_row = panel.mix(accent, 0.22);
+    let mut notes = Vec::new();
+    let mut check = |key: &str, colour: &mut Rgb, kept: bool, on: Rgb, on_name: &str, min: f64| {
+        if colour.contrast(on) >= min {
+            return;
+        }
+        if kept {
+            notes.push(format!("{key} is hard to read on {on_name} (contrast {:.1}:1, {min}:1 or more is easier)", colour.contrast(on)));
+            return;
+        }
+        // Towards whichever of black and white stands out more from what it is on.
+        let to = if on.contrast(WHITE) > on.contrast(BLACK) { WHITE } else { BLACK };
+        for i in 1..=20 {
+            let lifted = colour.mix(to, i as f64 * 0.05);
+            if lifted.contrast(on) >= min {
+                *colour = lifted;
+                return;
+            }
+        }
+    };
+    for (key, colour, kept) in c.iter_mut() {
+        let min = match *key {
+            "text" | "muted" | "selected" | "link" => 4.5,
+            "accent" | "ok" | "danger" => 3.0,
+            "on_accent" => {
+                check(key, colour, *kept, accent, "the accent", 4.5);
+                continue;
+            }
+            _ => continue,
+        };
+        check(key, colour, *kept, panel, "the panel", min);
+        if matches!(*key, "text" | "selected") {
+            check(key, colour, *kept, cursor_row, "the cursor row", 3.5);
+        }
+    }
+    for (key, colour, kept) in pal.iter_mut() {
+        check(key, colour, *kept, panel, "the panel", 4.5);
+    }
+
+    let mut vars: Vec<(String, String)> = c
+        .iter()
+        .map(|(k, v, _)| (KEYS.iter().find(|(n, _)| n == k).expect("key").1.to_string(), v.css()))
+        .collect();
+    vars.extend(pal.iter().map(|(k, v, _)| (format!("--fc-{}", &k["palette.".len()..]), v.css())));
+    Ok((dark, vars, notes))
+}
+
+/// A theme in Qommander's TOML format.
+fn from_toml(text: &str) -> Result<(String, Option<bool>, Given), String> {
+    let doc: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_string())?;
+    let mut given = Given::new();
+    let mut name = String::new();
+    let mut dark = None;
+    let colour = |k: &str, v: &toml::Value| -> Result<Rgb, String> {
+        v.as_str().and_then(Rgb::parse).ok_or_else(|| format!("{k} should be a colour such as \"#1e2227\""))
+    };
+    for (k, v) in &doc {
+        match k.as_str() {
+            "name" => name = v.as_str().ok_or("name should be text in quotes")?.to_string(),
+            "dark" => dark = Some(v.as_bool().ok_or("dark should be true or false")?),
+            "palette" => {
+                let t = v.as_table().ok_or("palette should be a [palette] section")?;
+                for (pk, pv) in t {
+                    if !PALETTE.contains(&pk.as_str()) {
+                        return Err(format!("the palette has no colour {pk} (it has {})", PALETTE.join(", ")));
+                    }
+                    given.insert(format!("palette.{pk}"), colour(pk, pv)?);
+                }
+            }
+            _ if KEYS.iter().any(|(n, _)| n == k) => {
+                given.insert(k.clone(), colour(k, v)?);
+            }
+            _ => return Err(format!("unknown key {k}")),
+        }
+    }
+    Ok((name, dark, given))
+}
+
+/// A kitty terminal theme: `background #1a1b26`, `color4 #7aa2f7`, `## name: Tokyo Night`.
+fn from_kitty(text: &str) -> Result<(String, Given), String> {
+    let mut name = String::new();
+    let mut k: HashMap<&str, Rgb> = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(n) = line.strip_prefix("## name:") {
+            name = n.trim().to_string();
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if let (Some(key), Some(value)) = (parts.next(), parts.next())
+            && let Some(c) = Rgb::parse(value)
+        {
+            k.insert(key, c);
+        }
+    }
+    let need = |key: &str| k.get(key).copied().ok_or(format!("the kitty theme has no {key} colour"));
+    let (bg, fg) = (need("background")?, need("foreground")?);
+    let ansi = |n: u8, fallback: u32| k.get(format!("color{n}").as_str()).copied().unwrap_or(Rgb::hex(fallback));
+    let (red, green, yellow, blue, magenta, cyan) =
+        (ansi(1, 0xcc6666), ansi(2, 0x8fcf6e), ansi(3, 0xe0af68), ansi(4, 0x6aaaf0), ansi(5, 0xb48ef0), ansi(6, 0x5ac8d8));
+    let bright_magenta = ansi(13, 0xe47ae0);
+    let pink = if bright_magenta == magenta { magenta.mix(red, 0.4) } else { bright_magenta };
+    let mut given = Given::new();
+    for (key, c) in [
+        ("panel", bg),
+        ("text", fg),
+        ("accent", blue),
+        ("selected", yellow),
+        ("link", cyan),
+        ("ok", green),
+        ("danger", red),
+        ("palette.red", red),
+        ("palette.orange", red.mix(yellow, 0.5)),
+        ("palette.green", green),
+        ("palette.cyan", cyan),
+        ("palette.blue", blue),
+        ("palette.purple", magenta),
+        ("palette.pink", pink),
+    ] {
+        given.insert(key.to_string(), c);
+    }
+    Ok((name, given))
+}
+
+fn load(path: &Path) -> Option<UserTheme> {
+    let ext = path.extension()?.to_str()?;
+    if ext != "toml" && ext != "conf" {
+        return None;
+    }
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let mut theme = UserTheme {
+        id: format!("user:{stem}"),
+        name: stem.replace(['_', '-'], " "),
+        file: path.to_string_lossy().into_owned(),
+        dark: true,
+        vars: Vec::new(),
+        notes: Vec::new(),
+        error: None,
+    };
+    let result = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| {
+        let (name, dark, given, kitty) = if ext == "toml" {
+            let (n, d, g) = from_toml(&text)?;
+            (n, d, g, false)
+        } else {
+            let (n, g) = from_kitty(&text)?;
+            (n, None, g, true)
+        };
+        if !name.trim().is_empty() {
+            theme.name = name.trim().to_string();
+        }
+        complete(&given, dark, kitty)
+    });
+    match result {
+        Ok((dark, vars, notes)) => (theme.dark, theme.vars, theme.notes) = (dark, vars, notes),
+        Err(e) => theme.error = Some(e),
+    }
+    Some(theme)
+}
+
+/// The user's themes, by name.
+#[tauri::command(async)]
+pub fn user_themes() -> Vec<UserTheme> {
+    let mut list: Vec<UserTheme> = std::fs::read_dir(themes_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| load(&e.path()))
+        .collect();
+    list.sort_by_key(|t| t.name.to_lowercase());
+    list
+}
+
+/// Opens the themes folder in the file manager of the desktop, making it first.
+#[tauri::command(async)]
+pub fn open_themes_folder() -> Result<String, String> {
+    let dir = themes_dir();
+    std::fs::create_dir_all(&dir).map_err(crate::fsops::err)?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Writes the colours shown now as a theme file, `name`.toml (made unique), and returns its id.
+#[tauri::command(async)]
+pub fn save_theme(name: String, dark: bool, vars: HashMap<String, String>) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the theme a name.".into());
+    }
+    let dir = themes_dir();
+    std::fs::create_dir_all(&dir).map_err(crate::fsops::err)?;
+    let slug: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = if slug.is_empty() { "theme".to_string() } else { slug };
+    let mut path = dir.join(format!("{slug}.toml"));
+    for n in 2.. {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(format!("{slug}-{n}.toml"));
+    }
+    std::fs::write(&path, theme_text(name, dark, &vars)).map_err(crate::fsops::err)?;
+    Ok(format!("user:{}", path.file_stem().unwrap_or_default().to_string_lossy()))
+}
+
+/// A theme file with the colours given by CSS variable, each with a word on what it colours.
+fn theme_text(name: &str, dark: bool, vars: &HashMap<String, String>) -> String {
+    let colour = |var: &str| vars.get(var).and_then(|v| Rgb::parse(v)).map(Rgb::css);
+    let what = [
+        "behind the panels and bars",
+        "the file lists",
+        "every other row, headers",
+        "menus, dialogs, buttons",
+        "under the mouse",
+        "lines between parts",
+        "names and text",
+        "sizes, dates, hints",
+        "cursor, buttons, focus",
+        "text on the accent",
+        "done, verified",
+        "errors, deleting",
+        "selected files",
+        "symlinks",
+    ];
+    let mut out = format!(
+        "# A Qommander theme. Change a colour and save: Qommander shows it at once.\n\
+         # Leave a colour out and it is mixed from text, accent and panel.\n\
+         name = {:?}\ndark = {dark}\n\n",
+        name
+    );
+    for ((key, var), what) in KEYS.iter().zip(what) {
+        if let Some(c) = colour(var) {
+            out.push_str(&format!("{key:<11}= \"{c}\"   # {what}\n"));
+        }
+    }
+    out.push_str("\n[palette]   # file colours and syntax colours\n");
+    for k in PALETTE {
+        if let Some(c) = colour(&format!("--fc-{k}")) {
+            out.push_str(&format!("{k:<7}= \"{c}\"\n"));
+        }
+    }
+    out
+}
+
+/// Keeps the watcher of the themes folder alive.
+#[derive(Default)]
+pub struct ThemeWatch(std::sync::Mutex<Option<notify::RecommendedWatcher>>);
+
+/// Watches the themes folder (made if missing) and tells the page when a theme changes.
+pub fn watch(app: &AppHandle) {
+    use notify::{RecursiveMode, Watcher};
+    let dir = themes_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let handle = app.clone();
+    let Ok(mut watcher) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if res.is_ok_and(|e| !e.kind.is_access()) {
+            let _ = handle.emit("themes-changed", ());
+        }
+    }) else {
+        return;
+    };
+    if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok()
+        && let Some(state) = app.try_state::<ThemeWatch>()
+        && let Ok(mut slot) = state.0.lock()
+    {
+        *slot = Some(watcher);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn var<'a>(vars: &'a [(String, String)], name: &str) -> &'a str {
+        &vars.iter().find(|(k, _)| k == name).unwrap_or_else(|| panic!("{name}")).1
+    }
+
+    #[test]
+    fn a_few_colours_make_a_theme() {
+        let (_, dark, given) = from_toml("text = \"#eceff4\"\naccent = \"#88c0d0\"\npanel = \"#3b4252\"\n").unwrap();
+        let (dark, vars, notes) = complete(&given, dark, false).unwrap();
+        assert!(dark);
+        assert_eq!(vars.len(), 14 + 7);
+        assert_eq!(var(&vars, "--bg-pane"), "#3b4252");
+        assert_eq!(var(&vars, "--text"), "#eceff4");
+        assert!(notes.is_empty(), "{notes:?}");
+        // Every derived text colour is readable on the panel.
+        let panel = Rgb::parse("#3b4252").unwrap();
+        for v in ["--muted", "--selected", "--link", "--fc-red", "--fc-purple"] {
+            assert!(Rgb::parse(var(&vars, v)).unwrap().contrast(panel) >= 4.5, "{v} {}", var(&vars, v));
+        }
+    }
+
+    #[test]
+    fn colours_set_are_kept_with_a_note() {
+        let (_, dark, given) = from_toml("text = \"#555\"\naccent = \"#88c0d0\"\npanel = \"#444444\"\n[palette]\nred = \"#500\"\n").unwrap();
+        let (_, vars, notes) = complete(&given, dark, false).unwrap();
+        assert_eq!(var(&vars, "--text"), "#555555");
+        assert_eq!(var(&vars, "--fc-red"), "#550000");
+        assert!(notes.iter().any(|n| n.starts_with("text is hard to read on the panel")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.starts_with("palette.red is hard to read")), "{notes:?}");
+    }
+
+    #[test]
+    fn mistakes_are_explained() {
+        let err = |t: &str| from_toml(t).and_then(|(_, d, g)| complete(&g, d, false).map(|_| ())).unwrap_err();
+        assert_eq!(err("text = \"#fff\"\npanel = \"#000\"\n"), "it needs an accent colour (accent = \"#rrggbb\")");
+        assert_eq!(err("text = \"white\"\n"), "text should be a colour such as \"#1e2227\"");
+        assert_eq!(err("txt = \"#fff\"\n"), "unknown key txt");
+        assert!(err("text = \n").contains("string"), "{}", err("text = \n"));
+    }
+
+    #[test]
+    fn light_themes_are_light() {
+        let (_, dark, given) = from_toml("text = \"#1f2328\"\naccent = \"#1675aa\"\npanel = \"#ffffff\"\n").unwrap();
+        let (dark, vars, _) = complete(&given, dark, false).unwrap();
+        assert!(!dark);
+        assert_eq!(var(&vars, "--fc-red"), "#c4262e");
+        assert_eq!(var(&vars, "--on-accent"), "#ffffff");
+    }
+
+    /// The Tokyo Night kitty theme, as the built-in one was made from.
+    #[test]
+    fn kitty_themes() {
+        let conf = "## name: Tokyo Night\nbackground #1a1b26\nforeground #c0caf5\ncolor1 #f7768e\ncolor2 #9ece6a\n\
+                    color3 #e0af68\ncolor4 #7aa2f7\ncolor5 #bb9af7\ncolor6 #7dcfff\ncolor13 #bb9af7\n";
+        let (name, given) = from_kitty(conf).unwrap();
+        assert_eq!(name, "Tokyo Night");
+        let (dark, vars, notes) = complete(&given, None, true).unwrap();
+        assert!(dark && notes.is_empty());
+        assert_eq!(var(&vars, "--bg-pane"), "#1a1b26");
+        assert_eq!(var(&vars, "--accent"), "#7aa2f7");
+        assert_eq!(var(&vars, "--selected"), "#e0af68");
+        assert_eq!(from_kitty("foreground #fff\n").unwrap_err(), "the kitty theme has no background colour");
+    }
+
+    #[test]
+    fn saved_themes_load_again() {
+        let dir = std::env::temp_dir().join(format!("qommander-theme-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.toml");
+        let mut vars = HashMap::new();
+        for (k, v) in [("--bg-pane", "#202020"), ("--text", "#e0e0e0"), ("--accent", "#3399ff"), ("--fc-red", "#ff6060")] {
+            vars.insert(k.to_string(), v.to_string());
+        }
+        let text = theme_text("T", true, &vars);
+        std::fs::write(&path, text).unwrap();
+        let t = load(&path).unwrap();
+        assert_eq!((t.id.as_str(), t.name.as_str(), t.error.as_deref()), ("user:t", "T", None));
+        assert_eq!(var(&t.vars, "--fc-red"), "#ff6060");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

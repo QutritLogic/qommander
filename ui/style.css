@@ -1,8 +1,8 @@
 /* Copyright (C) 2026 Daniel Sandberg
    SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Themes set colours on whatever element carries data-theme, so the
-   Appearance dialog (Ctrl+,) can preview every theme side by side.
+/* Themes set colours on whatever element carries data-theme (the page's root).
+   The user's own themes (src/themes.rs) are added as rules of the same kind.
    "system" is the default: light or dark, following the desktop, in
    Mint-Y aqua. The palettes come from P12 Librarian; --selected (marked
    files) and --link (symlinks) are each theme's own yellow/orange and cyan.
@@ -1314,32 +1314,20 @@ pre.numbered .ln::before {
 .ext-in-name .cols, .ext-in-name .row { grid-template-columns: minmax(80px, 1fr) 84px 128px 86px; }
 .ext-in-name .cols [data-sort=ext], .ext-in-name .row .ext { display: none; }
 .zoom-level { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
-.themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; overflow: auto; padding: 2px; }
-/* Each card carries data-theme, so var(--…) inside it are that theme's colours. */
-.theme-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  text-align: left;
-  background: var(--bg);
-  color: var(--text);
-  border: 2px solid var(--border);
-  border-radius: 8px;
-}
-.theme-card:hover { background: var(--bg); border-color: var(--accent); }
-.theme-card.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
-.theme-card .mock { border: 1px solid var(--accent); border-radius: 5px; background: var(--bg-pane); font-size: 11px; line-height: 1.6; overflow: hidden; }
-.theme-card .mock .hd { padding: 0 6px; background: var(--bg-alt); color: var(--muted); border-bottom: 1px solid var(--border); }
-.theme-card .mock .r { display: flex; justify-content: space-between; padding: 0 6px; white-space: nowrap; }
-.theme-card .mock .r.cur { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.theme-card .mock .d { font-weight: 600; }
-.theme-card .mock .s { color: var(--selected); font-weight: 600; }
-.theme-card .mock .l { color: var(--link); font-style: italic; }
-.theme-card .mock .m { color: var(--muted); }
-.theme-card .mock .bar { height: 4px; margin: 3px 6px 5px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) 60%, var(--bg) 60%); }
-.theme-card .name { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; }
-.theme-card .chip { padding: 0 6px; border-radius: 3px; background: var(--accent); color: var(--on-accent); font-size: 10.5px; }
+.theme-pick { display: grid; grid-template-columns: minmax(200px, 260px) 1fr; gap: 14px; min-height: 0; }
+.theme-list { max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: var(--bg-pane); outline: none; }
+.theme-list:focus-visible, .theme-list:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.theme-item { padding: 3px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.theme-item:hover { background: var(--hover); }
+.theme-item.bad { color: var(--muted); }
+.theme-item[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
+.theme-item[aria-selected="true"] .muted { color: inherit; }
+.theme-group { padding: 8px 8px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.theme-info { font-size: 12px; overflow-wrap: anywhere; }
+.theme-info > div + div { margin-top: 6px; }
+.theme-info .err { color: var(--danger); }
+.theme-info .note { color: var(--text); }
+.theme-actions { display: flex; gap: 6px; margin: 10px 0 4px; }
 
 /* checksums */
 .sum-summary { padding: 6px 10px; border-radius: 6px; margin-bottom: 8px; }

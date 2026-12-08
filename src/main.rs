@@ -30,6 +30,7 @@ mod space;
 mod system;
 #[cfg(test)]
 mod testtree;
+mod themes;
 mod transfer;
 mod udisks;
 mod usermenu;
@@ -87,10 +88,12 @@ fn main() {
         .manage(recorder::Recorder::default())
         .manage(player::Player::default())
         .manage(mpris::Mpris::default())
+        .manage(themes::ThemeWatch::default())
         .setup(|app| {
             // The music player on the desktop (sound applet, media keys).
             mpris::start(app.handle().clone());
             highlight::warm_up();
+            themes::watch(app.handle());
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("audio", |_ctx, request, responder| viewer::serve_audio(request, responder))
@@ -114,6 +117,9 @@ fn main() {
             fuzzy::fuzzy_close,
             fuzzy::stat_paths,
             viewer::read_preview,
+            themes::user_themes,
+            themes::open_themes_folder,
+            themes::save_theme,
             music::music_tracks,
             music::music_cover,
             music::music_save_playlist,
