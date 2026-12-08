@@ -5273,10 +5273,13 @@ function showPreferences(section = prefSection) {
       const renderThemes = () => {
         const all = entries();
         if (!all.some((t) => t.id === at)) at = settings.theme;
-        const firstUser = all.findIndex((t) => t.user);
-        list.innerHTML = all.map((t, i) => `${i === firstUser ? '<div class="theme-group" aria-hidden="true">Your themes</div>' : ''}<div role="option" class="theme-item${t.user?.error ? ' bad' : ''}" data-id="${esc(t.id)}" aria-selected="${t.id === at}">${esc(t.name)}${t.user?.error ? ' <span class="muted">(can’t be used)</span>' : ''}</div>`).join('');
+        const firstMore = all.findIndex((t) => t.user?.credit);
+        const firstUser = all.findIndex((t) => t.user && !t.user.credit);
+        const group = (i) => i === firstMore ? '<div class="theme-group" aria-hidden="true">More themes</div>'
+          : i === firstUser ? '<div class="theme-group" aria-hidden="true">Your themes</div>' : '';
+        list.innerHTML = all.map((t, i) => `${group(i)}<div role="option" class="theme-item${t.user?.error ? ' bad' : ''}" data-id="${esc(t.id)}" aria-selected="${t.id === at}">${esc(t.name)}${t.user?.error ? ' <span class="muted">(can’t be used)</span>' : ''}</div>`).join('');
         const u = all.find((t) => t.id === at)?.user;
-        info.innerHTML = !u ? '' : `<div class="muted">${esc(u.file)}</div>${
+        info.innerHTML = !u ? '' : `<div class="muted">${esc(u.credit || u.file)}</div>${
           u.error ? `<div class="err">${esc(u.error)}</div>` : u.notes.map((n) => `<div class="note">${esc(n)}</div>`).join('')}`;
         list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
       };

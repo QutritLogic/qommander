@@ -95,7 +95,7 @@ const BLACK: Rgb = Rgb(0.0, 0.0, 0.0);
 const WHITE: Rgb = Rgb(255.0, 255.0, 255.0);
 
 /// A theme as the page uses it.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct UserTheme {
     /// `user:<file name without extension>`
@@ -109,6 +109,83 @@ pub struct UserTheme {
     notes: Vec<String>,
     /// Why the file can't be used; then `vars` is empty.
     error: Option<String>,
+    /// For a theme that comes with Qommander: who made it and its licence (`file` is empty).
+    credit: Option<String>,
+}
+
+/// Themes that come with Qommander: kitty theme files from kitty-themes, kept as they are
+/// (their headers name author and licence; see THIRD-PARTY-NOTICES.md). File stem, name, text.
+const BUNDLED: &[(&str, &str, &str)] = &[
+    ("adwaita_light", "Adwaita Light", include_str!("../resources/themes/adwaita_light.conf")),
+    ("Alabaster", "Alabaster", include_str!("../resources/themes/Alabaster.conf")),
+    ("Carbonfox", "Carbonfox", include_str!("../resources/themes/Carbonfox.conf")),
+    ("Catppuccin-Frappe", "Catppuccin Frappé", include_str!("../resources/themes/Catppuccin-Frappe.conf")),
+    ("Catppuccin-Macchiato", "Catppuccin Macchiato", include_str!("../resources/themes/Catppuccin-Macchiato.conf")),
+    ("Cobalt2", "Cobalt2", include_str!("../resources/themes/Cobalt2.conf")),
+    ("Dawnfox", "Dawnfox", include_str!("../resources/themes/Dawnfox.conf")),
+    ("Dayfox", "Dayfox", include_str!("../resources/themes/Dayfox.conf")),
+    ("Doom_One", "Doom One", include_str!("../resources/themes/Doom_One.conf")),
+    ("everforest_light_medium", "Everforest Light", include_str!("../resources/themes/everforest_light_medium.conf")),
+    ("flexoki_dark", "Flexoki Dark", include_str!("../resources/themes/flexoki_dark.conf")),
+    ("flexoki_light", "Flexoki Light", include_str!("../resources/themes/flexoki_light.conf")),
+    ("GitHub_Dark", "GitHub Dark", include_str!("../resources/themes/GitHub_Dark.conf")),
+    ("GitHub_Dark_Dimmed", "GitHub Dark Dimmed", include_str!("../resources/themes/GitHub_Dark_Dimmed.conf")),
+    ("GitHub_Light", "GitHub Light", include_str!("../resources/themes/GitHub_Light.conf")),
+    ("gruvbox-dark-hard", "Gruvbox Dark Hard", include_str!("../resources/themes/gruvbox-dark-hard.conf")),
+    ("gruvbox-light", "Gruvbox Light", include_str!("../resources/themes/gruvbox-light.conf")),
+    ("GruvboxMaterialDarkMedium", "Gruvbox Material Dark", include_str!("../resources/themes/GruvboxMaterialDarkMedium.conf")),
+    ("GruvboxMaterialLightMedium", "Gruvbox Material Light", include_str!("../resources/themes/GruvboxMaterialLightMedium.conf")),
+    ("kanagawa_dragon", "Kanagawa Dragon", include_str!("../resources/themes/kanagawa_dragon.conf")),
+    ("kanagawa_light", "Kanagawa Lotus", include_str!("../resources/themes/kanagawa_light.conf")),
+    ("Modus_Operandi", "Modus Operandi", include_str!("../resources/themes/Modus_Operandi.conf")),
+    ("Modus_Vivendi", "Modus Vivendi", include_str!("../resources/themes/Modus_Vivendi.conf")),
+    ("night_owl", "Night Owl", include_str!("../resources/themes/night_owl.conf")),
+    ("Nightfox", "Nightfox", include_str!("../resources/themes/Nightfox.conf")),
+    ("OneHalfLight", "One Half Light", include_str!("../resources/themes/OneHalfLight.conf")),
+    ("PaperColor_light", "PaperColor Light", include_str!("../resources/themes/PaperColor_light.conf")),
+    ("Solarized_Light", "Solarized Light", include_str!("../resources/themes/Solarized_Light.conf")),
+    ("tokyo_night_day", "Tokyo Night Day", include_str!("../resources/themes/tokyo_night_day.conf")),
+    ("tokyo_night_moon", "Tokyo Night Moon", include_str!("../resources/themes/tokyo_night_moon.conf")),
+    ("tokyo_night_storm", "Tokyo Night Storm", include_str!("../resources/themes/tokyo_night_storm.conf")),
+    ("VSCode_Dark", "VS Code Dark", include_str!("../resources/themes/VSCode_Dark.conf")),
+];
+
+/// A `## key: value` line of a kitty theme's header.
+fn kitty_header(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let (k, v) = l.strip_prefix("##")?.split_once(':')?;
+        (k.trim().eq_ignore_ascii_case(key) && !v.trim().is_empty()).then(|| v.trim().to_string())
+    })
+}
+
+fn bundled(stem: &str, name: &str, text: &str) -> UserTheme {
+    let mut theme = UserTheme {
+        id: format!("kitty:{stem}"),
+        name: name.to_string(),
+        file: String::new(),
+        dark: true,
+        vars: Vec::new(),
+        notes: Vec::new(),
+        error: None,
+        credit: Some(
+            [kitty_header(text, "author").map(|a| format!("By {a}")), kitty_header(text, "license").map(|l| format!("{l} licence"))]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
+        ),
+    };
+    match from_kitty(text).and_then(|(_, given)| complete(&given, None, true)) {
+        Ok((dark, vars, notes)) => (theme.dark, theme.vars, theme.notes) = (dark, vars, notes),
+        Err(e) => theme.error = Some(e),
+    }
+    theme
+}
+
+/// The themes that come with Qommander, read once.
+fn bundled_themes() -> &'static [UserTheme] {
+    static LIST: std::sync::OnceLock<Vec<UserTheme>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| BUNDLED.iter().map(|(stem, name, text)| bundled(stem, name, text)).collect())
 }
 
 /// The colours a file gives: by key, and whether the file set it (else it was derived and may
@@ -312,6 +389,7 @@ fn load(path: &Path) -> Option<UserTheme> {
         vars: Vec::new(),
         notes: Vec::new(),
         error: None,
+        credit: None,
     };
     let result = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| {
         let (name, dark, given, kitty) = if ext == "toml" {
@@ -333,7 +411,7 @@ fn load(path: &Path) -> Option<UserTheme> {
     Some(theme)
 }
 
-/// The user's themes, by name.
+/// The themes that come with Qommander (in `BUNDLED`'s order, by name), then the user's, by name.
 #[tauri::command(async)]
 pub fn user_themes() -> Vec<UserTheme> {
     let mut list: Vec<UserTheme> = std::fs::read_dir(themes_dir())
@@ -343,7 +421,7 @@ pub fn user_themes() -> Vec<UserTheme> {
         .filter_map(|e| load(&e.path()))
         .collect();
     list.sort_by_key(|t| t.name.to_lowercase());
-    list
+    bundled_themes().iter().cloned().chain(list).collect()
 }
 
 /// Opens the themes folder in the file manager of the desktop, making it first.
@@ -532,5 +610,20 @@ mod tests {
         assert_eq!((t.id.as_str(), t.name.as_str(), t.error.as_deref()), ("user:t", "T", None));
         assert_eq!(var(&t.vars, "--fc-red"), "#ff6060");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bundled_themes_are_readable_and_credited() {
+        assert_eq!(bundled_themes().len(), 32);
+        for t in bundled_themes() {
+            assert_eq!(t.error, None, "{}", t.name);
+            let credit = t.credit.as_deref().unwrap_or_default();
+            assert!(credit.starts_with("By ") && credit.contains("licence"), "{}: {credit}", t.name);
+            let c = |k: &str| Rgb::parse(var(&t.vars, k)).unwrap();
+            assert!(c("--text").contrast(c("--bg-pane")) >= 4.5, "{}", t.name);
+            assert!(c("--on-accent").contrast(c("--accent")) >= 4.5, "{}", t.name);
+        }
+        let light = bundled_themes().iter().filter(|t| !t.dark).count();
+        assert!((12..=16).contains(&light), "{light} light");
     }
 }
