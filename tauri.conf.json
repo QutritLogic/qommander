@@ -55,6 +55,7 @@
           "/usr/share/doc/qommander/DISCLAIMER.md": "DISCLAIMER.md",
           "/usr/share/doc/qommander/THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
           "/usr/share/doc/qommander/licenses/rust.md": "licenses/rust.md",
+          "/usr/share/doc/qommander/licenses/syntaxes.md": "licenses/syntaxes.md",
           "/usr/share/doc/qommander/user-guide.pdf": "resources/user-guide.pdf"
         },
         "section": "utils",

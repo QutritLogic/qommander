@@ -11,6 +11,7 @@ mod checksum;
 mod fsops;
 mod fuzzy;
 mod hash;
+mod highlight;
 mod jobs;
 mod known_hosts;
 mod legal;
@@ -89,6 +90,7 @@ fn main() {
         .setup(|app| {
             // The music player on the desktop (sound applet, media keys).
             mpris::start(app.handle().clone());
+            highlight::warm_up();
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("audio", |_ctx, request, responder| viewer::serve_audio(request, responder))

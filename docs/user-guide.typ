@@ -360,7 +360,7 @@ to open it in a new tab.
 == Lister (F3)
 
 #key("F3") shows the file under the cursor: text, a hex dump of binary files, or a picture. #key("T") and
-#key("H") switch between text and hex, #key("W") wraps long lines, #key("N") and #key("P") step to the next and
+#key("H") switch between text and hex, #key("W") wraps long lines, #key("L") shows or hides line numbers, #key("N") and #key("P") step to the next and
 previous file, the arrow keys, #key("PgUp"), #key("PgDn"), #key("Home") and #key("End") scroll, and
 #key("Esc") closes it.
 
@@ -369,6 +369,24 @@ previous file, the arrow keys, #key("PgUp"), #key("PgDn"), #key("Home") and #key
 #key("Ctrl", "Q") turns the *other* panel into a preview of the file under the cursor, and follows the cursor as
 you move. It shows text, pictures, a folder's size and contents count, and audio files (@audio). Press
 #key("Ctrl", "Q") again to get the panel back.
+
+=== Syntax colours
+
+Quick view and #key("F3") colour program code and configuration files: Python, Rust, C and C++, JavaScript and
+TypeScript, shell scripts, JSON, YAML, TOML, Markdown, HTML, CSS, SQL: about 200 languages in all. The language
+comes from the file's name or extension, or from its first line (`#!/usr/bin/env python3`), and quick view
+names it on its status line. The colours come from the theme, so they change with it. Very large files are
+coloured as far as the first megabyte; the rest shows plain. To see plain text everywhere, turn off
+_Syntax colours_ under #ui[Preferences → File list].
+
+Abaqus input files (`.inp`, `.incl`, and `.inc` when it starts like an Abaqus deck) are coloured too:
+keywords, parameters and their values, comments, and set and surface names in data lines; the numbers of
+meshes stay plain. To colour another format, put its Sublime Text syntax file (`.sublime-syntax`) in
+`~/.config/qommander/syntaxes`; it is read when Qommander starts.
+
+Text has line numbers in a column on the left; a wrapped line keeps one number, and copied text leaves the
+numbers out. Turn them off with _Line numbers_ under #ui[Preferences → File list], or press #key("L") in
+#key("F3").
 
 === Documents
 

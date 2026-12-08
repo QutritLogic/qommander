@@ -23,7 +23,7 @@ pub fn legal_text(which: String) -> Result<String, String> {
     Ok(match which.as_str() {
         "disclaimer" => include_str!("../DISCLAIMER.md").into(),
         "license" => include_str!("../LICENSE").into(),
-        "licences" => [include_str!("../THIRD-PARTY-NOTICES.md"), include_str!("../licenses/rust.md")].join("\n\n"),
+        "licences" => [include_str!("../THIRD-PARTY-NOTICES.md"), include_str!("../licenses/rust.md"), include_str!("../licenses/syntaxes.md")].join("\n\n"),
         _ => return Err(format!("unknown text {which}")),
     })
 }
