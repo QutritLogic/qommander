@@ -109,7 +109,7 @@ const ICON_UP = '<svg class="icon folder" viewBox="0 0 16 16"><path fill="none" 
 const STORE_KEY = 'qommander-state';
 const settings = {
   showHidden: false, conflict: 'older', verify: '', selectMask: '*.*', search: '*', theme: 'system', zoom: 1, extInName: false, audioLoop: false, audioAutoplay: false, split: 0.5, favourites: [], sites: [], terminal: '', visits: {}, popularHidden: [], cursorPhase: true, phaseSpeed: 0.9, cursorWidth: 1,
-  fileColors: [], packInto: 'other', mkdirEnter: true, cmdHistory: [], audioSpectrogram: false, spacePlays: true, syntaxColors: true, checksumSum: 'sha256',
+  fileColors: [], packInto: 'other', mkdirEnter: true, cmdHistory: [], audioSpectrogram: false, spacePlays: true, syntaxColors: true, lineNumbers: true, checksumSum: 'sha256',
   translucent: false, opacity: 0.85, recSource: '', recKeep: '0,1', recRate: 0, recFormat: 'int24',
   protonCli: '', driveConflict: 'older', driveVerify: '',
   musicVolume: 0.8, music: null, queueSplit: 0.5, npFolded: false, npSpectrum: true, npLevels: true,
@@ -3479,9 +3479,16 @@ async function showDoc(host, path, kind, isCurrent = () => true) {
 function previewHtml(p) {
   if (p.kind === 'image') return `<img src="${p.dataUrl}" alt="">`;
   const note = p.truncated ? `\n\n… truncated — showing the first part of ${fmtSize(p.size)}` : '';
-  // Syntax-coloured text comes as HTML, escaped by the backend.
-  if (p.html) return `<pre class="code">${p.html}${esc(note)}</pre>`;
-  return `<pre>${esc(p.text + note)}</pre>`;
+  // Syntax-coloured text comes as HTML, escaped by the backend; its spans never cross a line end.
+  const body = p.html || esc(p.text);
+  const cls = p.html ? 'code' : '';
+  if (p.kind !== 'text' || !settings.lineNumbers) return `<pre class="${cls}">${body}${esc(note)}</pre>`;
+  // Each line is a block numbered by a CSS counter: a wrapped line keeps one number, and
+  // copied text has no numbers in it.
+  const lines = body.split('\n');
+  if (lines.length > 1 && lines.at(-1) === '') lines.pop();
+  const rows = lines.map((l) => `<span class="ln">${l}\n</span>`).join('');
+  return `<pre class="${cls} numbered" style="--ln-w:${String(lines.length).length}ch">${rows}${esc(note.slice(1))}</pre>`;
 }
 
 async function viewCursor() {
@@ -3500,7 +3507,7 @@ async function viewCursor() {
   modal({
     title: e.name,
     wide: true,
-    body: '<div class="viewer-body"></div><div class="hint">T text · H hex · W wrap · N/P next/previous file · ←/→ page, slide or sheet · Esc close</div>',
+    body: '<div class="viewer-body"></div><div class="hint">T text · H hex · W wrap · L line numbers · N/P next/previous file · ←/→ page, slide or sheet · Esc close</div>',
     buttons: [
       { label: 'Text / Hex', action: () => { hex = !hex; load(); } },
       { label: 'Wrap', action: () => { wrap = !wrap; load(); } },
@@ -3513,6 +3520,7 @@ async function viewCursor() {
       if (ev.key === 'F3' || k === 'q') { viewer.ctx.close(null); return true; }
       if (k === 'h' || k === 't') { hex = k === 'h'; load(); return true; }
       if (k === 'w') { wrap = !wrap; load(); return true; }
+      if (k === 'l') { settings.lineNumbers = !settings.lineNumbers; saveState(); load(); updateQuickView(); return true; }
       if (k === 'n' || k === 'p') { step(k === 'n' ? 1 : -1); return true; }
       if (doc && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) { doc.step(ev.key === 'ArrowLeft' ? -1 : 1); return true; }
       return false;
@@ -5088,7 +5096,7 @@ function showPreferences(section = prefSection) {
     theme: settings.theme, zoom: settings.zoom, extInName: settings.extInName, cursorPhase: settings.cursorPhase,
     phaseSpeed: settings.phaseSpeed, cursorWidth: settings.cursorWidth,
     showHidden: settings.showHidden, conflict: settings.conflict, verify: settings.verify, packInto: settings.packInto, terminal: settings.terminal, protonCli: settings.protonCli,
-    mkdirEnter: settings.mkdirEnter, spacePlays: settings.spacePlays, syntaxColors: settings.syntaxColors,
+    mkdirEnter: settings.mkdirEnter, spacePlays: settings.spacePlays, syntaxColors: settings.syntaxColors, lineNumbers: settings.lineNumbers,
     translucent: settings.translucent, opacity: settings.opacity,
   };
   const card = ([id, name]) => `<button class="theme-card${id === settings.theme ? ' current' : ''}" data-theme="${id}" data-id="${id}">
@@ -5129,6 +5137,8 @@ function showPreferences(section = prefSection) {
         Space plays and pauses audio while quick view shows it (Insert still selects)</label>
       <label class="check"><input type="checkbox" name="syntaxColors"${settings.syntaxColors ? ' checked' : ''}>
         Syntax colours for code in quick view and F3 (Python, Rust, shell, JSON: about 200 languages)</label>
+      <label class="check"><input type="checkbox" name="lineNumbers"${settings.lineNumbers ? ' checked' : ''}>
+        Line numbers for text in quick view and F3 (L switches them in F3)</label>
       <label class="check"><input type="checkbox" name="cursorPhase"${settings.cursorPhase ? ' checked' : ''}>
         Phasing cursor: the outline fades in and out</label>
       <div class="cursor-opts${settings.cursorPhase ? '' : ' off'}">
@@ -5173,7 +5183,7 @@ function showPreferences(section = prefSection) {
           applyCursorPhase(original.cursorPhase, original.phaseSpeed, original.cursorWidth);
           applyEffects(original);
           if (settings.showHidden !== original.showHidden) setShowHidden(original.showHidden);
-          Object.assign(settings, { conflict: original.conflict, verify: original.verify, packInto: original.packInto, terminal: original.terminal, mkdirEnter: original.mkdirEnter, spacePlays: original.spacePlays, syntaxColors: original.syntaxColors, protonCli: original.protonCli });
+          Object.assign(settings, { conflict: original.conflict, verify: original.verify, packInto: original.packInto, terminal: original.terminal, mkdirEnter: original.mkdirEnter, spacePlays: original.spacePlays, syntaxColors: original.syntaxColors, lineNumbers: original.lineNumbers, protonCli: original.protonCli });
           protonStatus();
           saveState();
           ctx.close(null);
@@ -5232,6 +5242,7 @@ function showPreferences(section = prefSection) {
       el.querySelector('[name=mkdirEnter]').addEventListener('change', (e) => { settings.mkdirEnter = e.target.checked; saveState(); });
       el.querySelector('[name=spacePlays]').addEventListener('change', (e) => { settings.spacePlays = e.target.checked; saveState(); });
       el.querySelector('[name=syntaxColors]').addEventListener('change', (e) => { settings.syntaxColors = e.target.checked; saveState(); updateQuickView(); });
+      el.querySelector('[name=lineNumbers]').addEventListener('change', (e) => { settings.lineNumbers = e.target.checked; saveState(); updateQuickView(); });
       for (const name of ['conflict', 'verify', 'packInto']) {
         el.querySelector(`[name=${name}]`).addEventListener('change', (e) => { settings[name] = e.target.value; saveState(); });
       }

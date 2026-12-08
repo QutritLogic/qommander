@@ -360,7 +360,7 @@ to open it in a new tab.
 == Lister (F3)
 
 #key("F3") shows the file under the cursor: text, a hex dump of binary files, or a picture. #key("T") and
-#key("H") switch between text and hex, #key("W") wraps long lines, #key("N") and #key("P") step to the next and
+#key("H") switch between text and hex, #key("W") wraps long lines, #key("L") shows or hides line numbers, #key("N") and #key("P") step to the next and
 previous file, the arrow keys, #key("PgUp"), #key("PgDn"), #key("Home") and #key("End") scroll, and
 #key("Esc") closes it.
 
@@ -378,6 +378,10 @@ comes from the file's name or extension, or from its first line (`#!/usr/bin/env
 names it on its status line. The colours come from the theme, so they change with it. Very large files are
 coloured as far as the first megabyte; the rest shows plain. To see plain text everywhere, turn off
 _Syntax colours_ under #ui[Preferences → File list].
+
+Text has line numbers in a column on the left; a wrapped line keeps one number, and copied text leaves the
+numbers out. Turn them off with _Line numbers_ under #ui[Preferences → File list], or press #key("L") in
+#key("F3").
 
 === Documents
 

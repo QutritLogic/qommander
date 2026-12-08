@@ -144,6 +144,7 @@ pub fn to_html(name: &str, text: &str) -> Option<Highlighted> {
     let mut state = HighlightState::new(&highlighter, ScopeStack::new());
     let mut html = String::with_capacity(text.len() * 2);
     // The open span's classes: runs of the same kind (and the spaces between them) share one.
+    // Spans never cross a line end, so the page can cut the HTML into lines (line numbers).
     let mut open = String::new();
     let start = Instant::now();
     let mut done = 0;
@@ -165,7 +166,17 @@ pub fn to_html(name: &str, text: &str) -> Option<Highlighted> {
                 }
                 open = want;
             }
-            escape(run, &mut html);
+            match run.strip_suffix('\n') {
+                Some(body) => {
+                    escape(body, &mut html);
+                    if !open.is_empty() {
+                        html.push_str("</span>");
+                        open.clear();
+                    }
+                    html.push('\n');
+                }
+                None => escape(run, &mut html),
+            }
         }
         done += line.len();
     }
@@ -204,7 +215,7 @@ mod tests {
         let h = to_html("a.py", "def f(x):\n    return x < 1  # 'ok'\n").unwrap();
         assert_eq!(h.syntax, "Python");
         assert!(h.html.starts_with("<span class=\"hl-k\">def </span><span class=\"hl-f\">f</span>"), "{}", h.html);
-        assert!(h.html.ends_with("<span class=\"hl-c\"># 'ok'\n</span>"), "{}", h.html);
+        assert!(h.html.ends_with("<span class=\"hl-c\"># 'ok'</span>\n"), "{}", h.html);
         assert!(h.html.contains("&lt;"));
         assert!(!h.html.contains("x < 1"));
     }
@@ -230,6 +241,14 @@ mod tests {
         }
         let out = concat!(env!("CARGO_MANIFEST_DIR"), "/licenses/syntaxes.md");
         std::fs::write(out, md).unwrap();
+    }
+
+    #[test]
+    fn spans_end_with_their_line() {
+        let h = to_html("a.py", "\"\"\"one\ntwo\"\"\"\nx = 1\n").unwrap();
+        for line in h.html.split('\n') {
+            assert_eq!(line.matches("<span").count(), line.matches("</span>").count(), "{line}");
+        }
     }
 
     #[test]

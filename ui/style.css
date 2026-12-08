@@ -1187,6 +1187,20 @@ pre.code .hl-r { color: var(--fc-red); }
 pre.code .hl-a { color: var(--fc-pink); }
 pre.code .hl-b { font-weight: 700; }
 pre.code .hl-i { font-style: italic; }
+/* Line numbers: each line is a block, numbered in a gutter on the left (see previewHtml). */
+pre.numbered { counter-reset: ln; padding-left: calc(var(--ln-w) + 26px); }
+pre.numbered .ln { display: block; position: relative; counter-increment: ln; }
+pre.numbered .ln::before {
+  content: counter(ln);
+  position: absolute;
+  left: calc(-1 * (var(--ln-w) + 18px));
+  width: var(--ln-w);
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.7;
+  font-style: normal;
+  font-weight: normal;
+}
 .viewer-body img, .qview img {
   display: block;
   max-width: 100%;
