@@ -44,6 +44,7 @@ zip = "9.1.0"
 zstd = "0.14.3"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig", "yaml-load"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

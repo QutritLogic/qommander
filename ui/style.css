@@ -1,8 +1,8 @@
 /* Copyright (C) 2026 Daniel Sandberg
    SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Themes set colours on whatever element carries data-theme, so the
-   Appearance dialog (Ctrl+,) can preview every theme side by side.
+/* Themes set colours on whatever element carries data-theme (the page's root).
+   The user's own themes (src/themes.rs) are added as rules of the same kind.
    "system" is the default: light or dark, following the desktop, in
    Mint-Y aqua. The palettes come from P12 Librarian; --selected (marked
    files) and --link (symlinks) are each theme's own yellow/orange and cyan.
@@ -1314,32 +1314,55 @@ pre.numbered .ln::before {
 .ext-in-name .cols, .ext-in-name .row { grid-template-columns: minmax(80px, 1fr) 84px 128px 86px; }
 .ext-in-name .cols [data-sort=ext], .ext-in-name .row .ext { display: none; }
 .zoom-level { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
-.themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; overflow: auto; padding: 2px; }
-/* Each card carries data-theme, so var(--…) inside it are that theme's colours. */
-.theme-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  text-align: left;
-  background: var(--bg);
-  color: var(--text);
-  border: 2px solid var(--border);
-  border-radius: 8px;
-}
-.theme-card:hover { background: var(--bg); border-color: var(--accent); }
-.theme-card.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
-.theme-card .mock { border: 1px solid var(--accent); border-radius: 5px; background: var(--bg-pane); font-size: 11px; line-height: 1.6; overflow: hidden; }
-.theme-card .mock .hd { padding: 0 6px; background: var(--bg-alt); color: var(--muted); border-bottom: 1px solid var(--border); }
-.theme-card .mock .r { display: flex; justify-content: space-between; padding: 0 6px; white-space: nowrap; }
-.theme-card .mock .r.cur { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.theme-card .mock .d { font-weight: 600; }
-.theme-card .mock .s { color: var(--selected); font-weight: 600; }
-.theme-card .mock .l { color: var(--link); font-style: italic; }
-.theme-card .mock .m { color: var(--muted); }
-.theme-card .mock .bar { height: 4px; margin: 3px 6px 5px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) 60%, var(--bg) 60%); }
-.theme-card .name { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; }
-.theme-card .chip { padding: 0 6px; border-radius: 3px; background: var(--accent); color: var(--on-accent); font-size: 10.5px; }
+.theme-pick { display: grid; grid-template-columns: minmax(200px, 260px) 1fr; gap: 14px; min-height: 0; }
+.theme-list { max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: var(--bg-pane); outline: none; }
+.theme-list:focus-visible, .theme-list:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.theme-item { display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.theme-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The favourite star: faint until hovered, solid on favourites. */
+.theme-star { flex: none; border: 0; background: none; padding: 0 4px; font: inherit; line-height: 1; color: inherit; cursor: pointer; opacity: 0; }
+.theme-item:hover .theme-star, .theme-item[aria-selected="true"] .theme-star { opacity: 0.55; }
+.theme-item.fav .theme-star { opacity: 1; color: var(--selected); }
+.theme-item.fav[aria-selected="true"] .theme-star { color: inherit; }
+.theme-star:hover { opacity: 1 !important; }
+.theme-item:hover { background: var(--hover); }
+.theme-item.bad { color: var(--muted); }
+.theme-item[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
+.theme-item[aria-selected="true"] .muted { color: inherit; }
+.theme-group { padding: 8px 8px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.theme-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* The preview panel (themePreview in app.js): the real list's colours, in miniature. */
+.theme-preview { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 6px; font-size: 12px; overflow: hidden; }
+.tp-tabs { display: flex; gap: 2px; }
+.tp-tab { padding: 2px 10px; border-radius: 4px 4px 0 0; color: var(--muted); }
+.tp-tab.on { background: var(--bg-pane); color: var(--text); }
+.tp-path { background: var(--bg-pane); border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; margin: 0 0 4px; }
+.tp-head, .tp-row { display: grid; grid-template-columns: 1fr 44px 64px 84px; gap: 6px; padding: 0 8px; align-items: center; }
+.tp-head { color: var(--muted); background: var(--bg-alt); border-radius: 3px; line-height: 20px; }
+.tp-head span:first-child { color: var(--accent); }
+.tp-row { line-height: 21px; background: var(--bg-pane); }
+.tp-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-row .tp-name { display: flex; align-items: center; gap: 6px; }
+.tp-row .tp-name span { overflow: hidden; text-overflow: ellipsis; }
+.tp-row .tp-ext, .tp-row .tp-date { color: var(--muted); }
+.tp-row .tp-size, .tp-head span:nth-child(3) { text-align: right; }
+.tp-row.dir .tp-name { font-weight: 500; }
+.tp-row.cursor { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); border-radius: 3px; }
+.tp-row.selected .tp-name, .tp-row.selected .tp-ext, .tp-row.selected .tp-size { color: var(--selected); font-weight: 600; }
+.tp-row.colored .tp-name, .tp-row.colored .tp-ext, .tp-row.colored .icon.file { color: var(--fc); }
+.tp-row.link .tp-name span { color: var(--link); font-style: italic; }
+.tp-status { color: var(--muted); padding: 3px 8px; border-top: 1px solid var(--border); background: var(--bg-pane); }
+pre.tp-code { margin: 6px 0 0; padding: 6px 8px; background: var(--bg-pane); border: 1px solid var(--border); border-radius: 4px; font: 11.5px/1.45 ui-monospace, "Ubuntu Mono", monospace; white-space: pre; overflow: hidden; }
+.tp-foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.tp-btn { padding: 2px 12px; border-radius: 4px; background: var(--bg-elev); border: 1px solid var(--border); }
+.tp-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.tp-ok { color: var(--ok); margin-left: auto; }
+.tp-err { color: var(--danger); }
+.theme-info { font-size: 12px; overflow-wrap: anywhere; }
+.theme-info > div + div { margin-top: 6px; }
+.theme-info .err { color: var(--danger); }
+.theme-info .note { color: var(--text); }
+.theme-actions { display: flex; gap: 6px; margin: 10px 0 4px; }
 
 /* checksums */
 .sum-summary { padding: 6px 10px; border-radius: 6px; margin-bottom: 8px; }

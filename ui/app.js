@@ -108,7 +108,7 @@ const ICON_UP = '<svg class="icon folder" viewBox="0 0 16 16"><path fill="none" 
 
 const STORE_KEY = 'qommander-state';
 const settings = {
-  showHidden: false, conflict: 'older', verify: '', selectMask: '*.*', search: '*', theme: 'system', zoom: 1, extInName: false, audioLoop: false, audioAutoplay: false, split: 0.5, favourites: [], sites: [], terminal: '', visits: {}, popularHidden: [], cursorPhase: true, phaseSpeed: 0.9, cursorWidth: 1,
+  showHidden: false, conflict: 'older', verify: '', selectMask: '*.*', search: '*', theme: 'system', themeFavs: [], zoom: 1, extInName: false, audioLoop: false, audioAutoplay: false, split: 0.5, favourites: [], sites: [], terminal: '', visits: {}, popularHidden: [], cursorPhase: true, phaseSpeed: 0.9, cursorWidth: 1,
   fileColors: [], packInto: 'other', mkdirEnter: true, cmdHistory: [], audioSpectrogram: false, spacePlays: true, syntaxColors: true, lineNumbers: true, checksumSum: 'sha256',
   translucent: false, opacity: 0.85, recSource: '', recKeep: '0,1', recRate: 0, recFormat: 'int24',
   protonCli: '', driveConflict: 'older', driveVerify: '',
@@ -276,8 +276,39 @@ function applyEffects({ translucent = settings.translucent, opacity = settings.o
   document.documentElement.style.setProperty('--opacity', settings.opacity);
 }
 
+/** The user's own themes (src/themes.rs): { id: 'user:<file>', name, file, dark, vars, notes, error }. */
+let userThemes = [];
+/** Raised when a theme's colours change under the same id, so cached colours are read again. */
+let themeGen = 0;
+/** Called when the themes change while Preferences shows them. */
+let themesShown = null;
+
+/** Every theme that can be used: [id, name], built-in ones first. */
+const allThemes = () => [...THEMES, ...userThemes.filter((t) => !t.error).map((t) => [t.id, t.name])];
+const themeName = (id) => allThemes().find(([t]) => t === id)?.[1];
+
+/** Reads the user's themes and puts their colours on the page as [data-theme] rules. */
+async function loadUserThemes() {
+  try { userThemes = await invoke('user_themes'); } catch (e) { userThemes = []; console.warn(e); }
+  let style = document.getElementById('user-themes');
+  if (!style) { style = document.createElement('style'); style.id = 'user-themes'; document.head.append(style); }
+  style.textContent = userThemes.filter((t) => !t.error).map((t) => `[data-theme="${CSS.escape(t.id)}"] {\n${
+    t.vars.map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n  color-scheme: ${t.dark ? 'dark' : 'light'};\n}`).join('\n');
+  themeGen++;
+}
+
+let themesTimer;
+listen('themes-changed', () => {
+  clearTimeout(themesTimer);
+  themesTimer = setTimeout(async () => {
+    await loadUserThemes();
+    applyTheme(settings.theme);
+    themesShown?.();
+  }, 150);
+});
+
 function applyTheme(id) {
-  settings.theme = THEMES.some(([t]) => t === id) ? id : 'system';
+  settings.theme = allThemes().some(([t]) => t === id) ? id : 'system';
   document.documentElement.dataset.theme = settings.theme;
   for (const job of jobs.values()) if (job.p) renderJob(job);
   redrawAudio();
@@ -3777,7 +3808,7 @@ let cssCache = { key: '', vals: {} };
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');
 function themeCss() {
   const root = document.documentElement;
-  const key = `${root.dataset.theme}|${root.className}|${root.style.cssText}|${darkQuery.matches}`;
+  const key = `${root.dataset.theme}|${themeGen}|${root.className}|${root.style.cssText}|${darkQuery.matches}`;
   if (key !== cssCache.key) {
     const css = getComputedStyle(root);
     cssCache = { key, vals: {}, css, font: getComputedStyle(document.body).fontFamily };
@@ -5090,6 +5121,35 @@ function setShowHidden(on) {
   refreshAll();
 }
 
+/** A small panel in the theme's colours, for Preferences → Appearance: the dialog covers the
+ *  real panels, so this shows what a theme changes. It uses the page's colours, so it follows the
+ *  theme as it changes. */
+function themePreview() {
+  const row = (cls, icon, name, ext, size, date, style = '') =>
+    `<div class="tp-row ${cls}"${style}><span class="tp-name">${icon}<span>${name}</span></span><span class="tp-ext">${ext}</span><span class="tp-size">${size}</span><span class="tp-date">${date}</span></div>`;
+  const fc = (c) => ` style="--fc: var(--fc-${c})"`;
+  return `<div class="theme-preview" aria-hidden="true">
+    <div class="tp-tabs"><span class="tp-tab on">Projects</span><span class="tp-tab">Music</span></div>
+    <div class="tp-path">~/Projects</div>
+    <div class="tp-head"><span>Name ▲</span><span>Ext</span><span>Size</span><span>Modified</span></div>
+    ${row('dir', ICON_UP, '..', '', '', '')}
+    ${row('dir', ICON_DIR, 'website', '', '&lt;DIR&gt;', '2026-12-01')}
+    ${row('dir cursor', ICON_DIR, 'sample-tools', '', '&lt;DIR&gt;', '2026-12-08')}
+    ${row('selected', ICON_FILE, 'mix-final', 'wav', '48 MB', '2026-12-06')}
+    ${row('selected', ICON_FILE, 'mix-draft', 'wav', '47 MB', '2026-12-05')}
+    ${row('colored', ICON_FILE, 'mint-22.3', 'iso', '2.9 GB', '2026-11-20', fc('orange'))}
+    ${row('colored', ICON_FILE, 'cover', 'jpg', '1.2 MB', '2026-11-18', fc('purple'))}
+    ${row('colored', ICON_FILE, 'backup', 'zip', '310 MB', '2026-11-02', fc('red'))}
+    ${row('link', ICON_FILE, 'latest → v0.38.0', '', 'link', '2026-12-08')}
+    ${row('', ICON_FILE, 'notes', 'md', '6 KB', '2026-10-30')}
+    <div class="tp-status">95 MB in 2 / 9 files selected</div>
+    <pre class="code tp-code"><span class="hl-k">def </span><span class="hl-f">loudness</span>(<span class="hl-a">path</span>: <span class="hl-t">str</span>) -&gt; <span class="hl-t">float</span>:
+    <span class="hl-c"># integrated, EBU R128</span>
+    <span class="hl-k">return </span>measure(path, <span class="hl-s">"lufs"</span>, gate=<span class="hl-n">-70.0</span>)</pre>
+    <div class="tp-foot"><span class="tp-btn primary">Copy</span><span class="tp-btn">Cancel</span><span class="tp-ok">✓ Verified</span><span class="tp-err">1 failed</span></div>
+  </div>`;
+}
+
 /** Changes apply at once; Cancel puts back what was there when the dialog opened. */
 function showPreferences(section = prefSection) {
   const original = {
@@ -5099,26 +5159,19 @@ function showPreferences(section = prefSection) {
     mkdirEnter: settings.mkdirEnter, spacePlays: settings.spacePlays, syntaxColors: settings.syntaxColors, lineNumbers: settings.lineNumbers,
     translucent: settings.translucent, opacity: settings.opacity,
   };
-  const card = ([id, name]) => `<button class="theme-card${id === settings.theme ? ' current' : ''}" data-theme="${id}" data-id="${id}">
-      <div class="mock" aria-hidden="true">
-        <div class="hd">Name</div>
-        <div class="r"><span class="d">▸ projects</span><span class="m">&lt;DIR&gt;</span></div>
-        <div class="r cur"><span class="d">▸ Downloads</span><span class="m">&lt;DIR&gt;</span></div>
-        <div class="r"><span class="s">holiday_001.jpg</span><span class="s">2.4 MB</span></div>
-        <div class="r"><span class="l">latest → v0.1.0</span><span class="m">link</span></div>
-        <div class="r"><span>notes.md</span><span class="m">6 KB</span></div>
-        <div class="bar"></div>
-      </div>
-      <div class="name"><span>${esc(name)}</span><span class="chip">Copy</span></div>
-    </button>`;
   const options = (list, current) => list.map(([v, l]) => `<option value="${v}"${v === current ? ' selected' : ''}>${esc(l)}</option>`).join('');
   const sections = {
     appearance: `<div class="zoom-row"><span>Zoom</span>
         <button data-z="-1" title="Zoom out (Ctrl+−)">−</button><span class="zoom-level">${Math.round(settings.zoom * 100)}%</span>
         <button data-z="1" title="Zoom in (Ctrl++)">+</button><button data-z="0" title="Actual size (Ctrl+0)">Reset</button></div>
-      <div class="themes">${THEMES.map(card).join('')}</div>
-      <div class="hint">Click a theme to apply it. Amber marks selected files, the cyan italic name is a symlink.
-        Palettes from P12 Librarian; theme credits in THIRD-PARTY-NOTICES.md.</div>`,
+      <div class="theme-pick">
+        <div class="theme-list" role="listbox" tabindex="0" aria-label="Themes"></div>
+        <div class="theme-side">${themePreview()}<div class="theme-info" aria-live="polite"></div></div>
+      </div>
+      <div class="theme-actions"><button class="theme-save">Save current theme as…</button><button class="theme-folder">Open themes folder</button></div>
+      <div class="hint">↑ ↓ or a click changes the theme at once; F or ☆ makes it a favourite, at the top of the list. Your own themes are TOML files, or kitty terminal themes (.conf),
+        in ~/.config/qommander/themes; a saved change shows at once. The user guide (Shift+F1) describes the format.
+        Built-in palettes from P12 Librarian; theme credits in THIRD-PARTY-NOTICES.md.</div>`,
     effects: `<label class="check"><input type="checkbox" name="translucent"${settings.translucent ? ' checked' : ''}>
         Transparent window: the desktop shows through the background, text stays solid</label>
       <div class="effect-opts">
@@ -5208,13 +5261,91 @@ function showPreferences(section = prefSection) {
         const z = e.target.dataset.z;
         if (z !== undefined) (+z ? stepZoom(+z) : applyZoom(1));
       });
-      el.querySelector('.themes').addEventListener('click', (e) => {
-        const b = e.target.closest('.theme-card');
-        if (!b) return;
-        applyTheme(b.dataset.id);
+      // Themes: one list of names; moving in it applies the theme. A file that can't be used is
+      // listed with the reason, but not applied.
+      const list = el.querySelector('.theme-list');
+      const info = el.querySelector('.theme-info');
+      let at = settings.theme;
+      // Favourites (starred) come first, in their own group; the rest keep their places.
+      const entries = () => {
+        const all = [
+          ...THEMES.map(([id, name]) => ({ id, name, group: 'Themes' })),
+          ...userThemes.map((t) => ({ id: t.id, name: t.name, user: t, group: t.credit ? 'More themes' : 'Your themes' })),
+        ];
+        const favs = new Set(settings.themeFavs);
+        return [...all.filter((t) => favs.has(t.id)).map((t) => ({ ...t, fav: true, group: 'Favourites' })), ...all.filter((t) => !favs.has(t.id))];
+      };
+      const toggleFav = (id) => {
+        const f = settings.themeFavs;
+        settings.themeFavs = f.includes(id) ? f.filter((x) => x !== id) : [...f, id];
         saveState();
-        el.querySelectorAll('.theme-card').forEach((c) => c.classList.toggle('current', c === b));
-        summarize();
+        renderThemes();
+      };
+      const renderThemes = () => {
+        const all = entries();
+        if (!all.some((t) => t.id === at)) at = settings.theme;
+        const hasFavs = all[0]?.fav;
+        list.innerHTML = all.map((t, i) => `${
+          t.group !== all[i - 1]?.group && (t.group !== 'Themes' || hasFavs) ? `<div class="theme-group" aria-hidden="true">${t.group}</div>` : ''
+        }<div role="option" class="theme-item${t.user?.error ? ' bad' : ''}${t.fav ? ' fav' : ''}" data-id="${esc(t.id)}" aria-selected="${t.id === at}"><span class="theme-name">${esc(t.name)}${t.user?.error ? ' <span class="muted">(can’t be used)</span>' : ''}</span><button type="button" class="theme-star" tabindex="-1" title="${t.fav ? 'Remove from favourites (F)' : 'Add to favourites (F)'}" aria-label="Favourite" aria-pressed="${!!t.fav}">${t.fav ? '★' : '☆'}</button></div>`).join('');
+        const u = all.find((t) => t.id === at)?.user;
+        info.innerHTML = !u ? '' : `<div class="muted">${esc(u.credit || u.file)}</div>${
+          u.error ? `<div class="err">${esc(u.error)}</div>` : u.notes.map((n) => `<div class="note">${esc(n)}</div>`).join('')}`;
+        const sel = list.querySelector('[aria-selected="true"]');
+        // The first item of a group brings its heading into view too.
+        (sel?.previousElementSibling?.classList.contains('theme-group') ? sel.previousElementSibling : sel)?.scrollIntoView({ block: 'nearest' });
+        if (sel) sel.scrollIntoView({ block: 'nearest' });
+      };
+      const pick = (id) => {
+        at = id;
+        const t = entries().find((x) => x.id === id);
+        if (t && !t.user?.error) { applyTheme(id); saveState(); summarize(); }
+        renderThemes();
+      };
+      list.addEventListener('click', (e) => {
+        const item = e.target.closest('.theme-item');
+        if (!item) return;
+        list.focus();
+        if (e.target.closest('.theme-star')) toggleFav(item.dataset.id);
+        else pick(item.dataset.id);
+      });
+      list.addEventListener('keydown', (e) => {
+        const all = entries();
+        const i = all.findIndex((t) => t.id === at);
+        const page = Math.max(1, Math.floor(list.clientHeight / 26) - 1);
+        if ((e.key === 'f' || e.key === 'F' || e.key === '*') && !e.ctrlKey && !e.altKey && i >= 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleFav(at);
+          return;
+        }
+        const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1, PageDown: i + page, PageUp: i - page }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        e.stopPropagation();
+        pick(all[Math.max(0, Math.min(all.length - 1, to))].id);
+      });
+      themesShown = () => { if (list.isConnected) renderThemes(); else themesShown = null; };
+      renderThemes();
+      el.querySelector('.theme-folder').addEventListener('click', async () => {
+        try { await invoke('open_path', { path: await invoke('open_themes_folder') }); } catch (err) { toast(err, true); }
+      });
+      el.querySelector('.theme-save').addEventListener('click', async () => {
+        const name = await ask('Save current theme as', 'Name of the new theme', `${themeName(settings.theme) || 'My theme'} (mine)`);
+        if (!name) return;
+        const css = getComputedStyle(document.documentElement);
+        const vars = {};
+        for (const v of ['--bg', '--bg-pane', '--bg-alt', '--bg-elev', '--hover', '--border', '--text', '--muted', '--accent', '--on-accent',
+          '--ok', '--danger', '--selected', '--link', '--fc-red', '--fc-orange', '--fc-green', '--fc-cyan', '--fc-blue', '--fc-purple', '--fc-pink']) {
+          vars[v] = css.getPropertyValue(v).trim();
+        }
+        try {
+          const id = await invoke('save_theme', { name, dark: css.colorScheme !== 'light', vars });
+          await loadUserThemes();
+          pick(id);
+          list.focus();
+          toast(`Saved as ${userThemes.find((t) => t.id === id)?.file ?? name}: edit it, and the colours change as you save.`);
+        } catch (err) { toast(err, true); }
       });
       const opacity = el.querySelector('[name=opacity]');
       const showEffects = () => {
@@ -5265,7 +5396,8 @@ function showPreferences(section = prefSection) {
       el.querySelector('.edit-colors').addEventListener('click', () => showFileColors().then(summarize));
       summarize();
       show(PREF_SECTIONS.some(([id]) => id === section) ? section : 'appearance');
-      el.querySelector('.pref-nav button.current').focus();
+      // On Appearance the arrow keys go straight to the themes.
+      (prefSection === 'appearance' ? list : el.querySelector('.pref-nav button.current')).focus();
     },
   });
 }
@@ -5295,7 +5427,7 @@ function showFileColors() {
     const n = re ? files.filter((e) => re.test(e.name)).length : 0;
     $('.hits', row).textContent = mask ? `${n} here` : '';
   };
-  const themeName = THEMES.find(([t]) => t === settings.theme)?.[1] || 'this theme';
+  const currentTheme = themeName(settings.theme) || 'this theme';
   return modal({
     title: 'File colours',
     body: `<div class="file-colors"><div class="color-rules"></div>
@@ -5303,7 +5435,7 @@ function showFileColors() {
       <div class="rule-actions"><button class="add">Add rule</button><button class="presets">Presets…</button></div>
       <div class="hint">Files whose names match a mask are shown in its colour; separate masks with ;, and a plain ending such as .iso means *.iso. The first matching rule wins,
         so a rule with no colour exempts its files from the rules below it. Folders keep their colour, and selected files show the selection colour.</div>
-      <div class="hint">The named colours are picked for readability in each theme and change with it; they are shown here for ${esc(themeName)}.
+      <div class="hint">The named colours are picked for readability in each theme and change with it; they are shown here for ${esc(currentTheme)}.
         Custom colours stay the same in every theme.</div></div>`,
     buttons: [
       { label: 'Reset', action: (ctx) => { $('.color-rules', ctx.el).replaceChildren(); $('button.primary', ctx.el).focus(); } },
@@ -6805,9 +6937,11 @@ async function init() {
   delete settings.lightLap;
   if (!Array.isArray(settings.fileColors)) settings.fileColors = [];
   if (!Array.isArray(settings.favourites)) settings.favourites = [];
+  if (!Array.isArray(settings.themeFavs)) settings.themeFavs = [];
   if (!Array.isArray(settings.popularHidden)) settings.popularHidden = [];
   if (typeof settings.visits !== 'object' || !settings.visits) settings.visits = {};
   compileFileColors();
+  await loadUserThemes();
   applyTheme(settings.theme);
   applyExtInName(settings.extInName);
   applyCursorPhase(settings.cursorPhase);
