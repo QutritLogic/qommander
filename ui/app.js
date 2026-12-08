@@ -108,7 +108,7 @@ const ICON_UP = '<svg class="icon folder" viewBox="0 0 16 16"><path fill="none" 
 
 const STORE_KEY = 'qommander-state';
 const settings = {
-  showHidden: false, conflict: 'older', verify: '', selectMask: '*.*', search: '*', theme: 'system', zoom: 1, extInName: false, audioLoop: false, audioAutoplay: false, split: 0.5, favourites: [], sites: [], terminal: '', visits: {}, popularHidden: [], cursorPhase: true, phaseSpeed: 0.9, cursorWidth: 1,
+  showHidden: false, conflict: 'older', verify: '', selectMask: '*.*', search: '*', theme: 'system', themeFavs: [], zoom: 1, extInName: false, audioLoop: false, audioAutoplay: false, split: 0.5, favourites: [], sites: [], terminal: '', visits: {}, popularHidden: [], cursorPhase: true, phaseSpeed: 0.9, cursorWidth: 1,
   fileColors: [], packInto: 'other', mkdirEnter: true, cmdHistory: [], audioSpectrogram: false, spacePlays: true, syntaxColors: true, lineNumbers: true, checksumSum: 'sha256',
   translucent: false, opacity: 0.85, recSource: '', recKeep: '0,1', recRate: 0, recFormat: 'int24',
   protonCli: '', driveConflict: 'older', driveVerify: '',
@@ -5169,7 +5169,7 @@ function showPreferences(section = prefSection) {
         <div class="theme-side">${themePreview()}<div class="theme-info" aria-live="polite"></div></div>
       </div>
       <div class="theme-actions"><button class="theme-save">Save current theme as…</button><button class="theme-folder">Open themes folder</button></div>
-      <div class="hint">↑ ↓ or a click changes the theme at once. Your own themes are TOML files, or kitty terminal themes (.conf),
+      <div class="hint">↑ ↓ or a click changes the theme at once; F or ☆ makes it a favourite, at the top of the list. Your own themes are TOML files, or kitty terminal themes (.conf),
         in ~/.config/qommander/themes; a saved change shows at once. The user guide (Shift+F1) describes the format.
         Built-in palettes from P12 Librarian; theme credits in THIRD-PARTY-NOTICES.md.</div>`,
     effects: `<label class="check"><input type="checkbox" name="translucent"${settings.translucent ? ' checked' : ''}>
@@ -5266,22 +5266,35 @@ function showPreferences(section = prefSection) {
       const list = el.querySelector('.theme-list');
       const info = el.querySelector('.theme-info');
       let at = settings.theme;
-      const entries = () => [
-        ...THEMES.map(([id, name]) => ({ id, name })),
-        ...userThemes.map((t) => ({ id: t.id, name: t.name, user: t })),
-      ];
+      // Favourites (starred) come first, in their own group; the rest keep their places.
+      const entries = () => {
+        const all = [
+          ...THEMES.map(([id, name]) => ({ id, name, group: 'Themes' })),
+          ...userThemes.map((t) => ({ id: t.id, name: t.name, user: t, group: t.credit ? 'More themes' : 'Your themes' })),
+        ];
+        const favs = new Set(settings.themeFavs);
+        return [...all.filter((t) => favs.has(t.id)).map((t) => ({ ...t, fav: true, group: 'Favourites' })), ...all.filter((t) => !favs.has(t.id))];
+      };
+      const toggleFav = (id) => {
+        const f = settings.themeFavs;
+        settings.themeFavs = f.includes(id) ? f.filter((x) => x !== id) : [...f, id];
+        saveState();
+        renderThemes();
+      };
       const renderThemes = () => {
         const all = entries();
         if (!all.some((t) => t.id === at)) at = settings.theme;
-        const firstMore = all.findIndex((t) => t.user?.credit);
-        const firstUser = all.findIndex((t) => t.user && !t.user.credit);
-        const group = (i) => i === firstMore ? '<div class="theme-group" aria-hidden="true">More themes</div>'
-          : i === firstUser ? '<div class="theme-group" aria-hidden="true">Your themes</div>' : '';
-        list.innerHTML = all.map((t, i) => `${group(i)}<div role="option" class="theme-item${t.user?.error ? ' bad' : ''}" data-id="${esc(t.id)}" aria-selected="${t.id === at}">${esc(t.name)}${t.user?.error ? ' <span class="muted">(can’t be used)</span>' : ''}</div>`).join('');
+        const hasFavs = all[0]?.fav;
+        list.innerHTML = all.map((t, i) => `${
+          t.group !== all[i - 1]?.group && (t.group !== 'Themes' || hasFavs) ? `<div class="theme-group" aria-hidden="true">${t.group}</div>` : ''
+        }<div role="option" class="theme-item${t.user?.error ? ' bad' : ''}${t.fav ? ' fav' : ''}" data-id="${esc(t.id)}" aria-selected="${t.id === at}"><span class="theme-name">${esc(t.name)}${t.user?.error ? ' <span class="muted">(can’t be used)</span>' : ''}</span><button type="button" class="theme-star" tabindex="-1" title="${t.fav ? 'Remove from favourites (F)' : 'Add to favourites (F)'}" aria-label="Favourite" aria-pressed="${!!t.fav}">${t.fav ? '★' : '☆'}</button></div>`).join('');
         const u = all.find((t) => t.id === at)?.user;
         info.innerHTML = !u ? '' : `<div class="muted">${esc(u.credit || u.file)}</div>${
           u.error ? `<div class="err">${esc(u.error)}</div>` : u.notes.map((n) => `<div class="note">${esc(n)}</div>`).join('')}`;
-        list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+        const sel = list.querySelector('[aria-selected="true"]');
+        // The first item of a group brings its heading into view too.
+        (sel?.previousElementSibling?.classList.contains('theme-group') ? sel.previousElementSibling : sel)?.scrollIntoView({ block: 'nearest' });
+        if (sel) sel.scrollIntoView({ block: 'nearest' });
       };
       const pick = (id) => {
         at = id;
@@ -5289,11 +5302,23 @@ function showPreferences(section = prefSection) {
         if (t && !t.user?.error) { applyTheme(id); saveState(); summarize(); }
         renderThemes();
       };
-      list.addEventListener('click', (e) => { const item = e.target.closest('.theme-item'); if (item) { list.focus(); pick(item.dataset.id); } });
+      list.addEventListener('click', (e) => {
+        const item = e.target.closest('.theme-item');
+        if (!item) return;
+        list.focus();
+        if (e.target.closest('.theme-star')) toggleFav(item.dataset.id);
+        else pick(item.dataset.id);
+      });
       list.addEventListener('keydown', (e) => {
         const all = entries();
         const i = all.findIndex((t) => t.id === at);
         const page = Math.max(1, Math.floor(list.clientHeight / 26) - 1);
+        if ((e.key === 'f' || e.key === 'F' || e.key === '*') && !e.ctrlKey && !e.altKey && i >= 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleFav(at);
+          return;
+        }
         const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1, PageDown: i + page, PageUp: i - page }[e.key];
         if (to === undefined) return;
         e.preventDefault();
@@ -6912,6 +6937,7 @@ async function init() {
   delete settings.lightLap;
   if (!Array.isArray(settings.fileColors)) settings.fileColors = [];
   if (!Array.isArray(settings.favourites)) settings.favourites = [];
+  if (!Array.isArray(settings.themeFavs)) settings.themeFavs = [];
   if (!Array.isArray(settings.popularHidden)) settings.popularHidden = [];
   if (typeof settings.visits !== 'object' || !settings.visits) settings.visits = {};
   compileFileColors();

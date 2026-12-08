@@ -835,7 +835,7 @@ there when the dialog opened.
 
 / Appearance: eleven colour themes, among them #ui[System], which follows the desktop's light or dark mode;
   32 more under #ui[More themes] (15 of them light), made by others for the kitty terminal, with each one's
-  author and licence shown when you pick it; and your own (@own-themes). #key("↑") and #key("↓") or a click in the list change the theme at once. Zoom goes
+  author and licence shown when you pick it; and your own (@own-themes). #key("↑") and #key("↓") or a click in the list change the theme at once. #key("F"), or a click on a theme's ☆, makes it a favourite: favourites are listed first. Zoom goes
   from 67 to 250 %. Zoom also works with #key("Ctrl", "+"), #key("Ctrl", "−"), #key("Ctrl", "0") and
   #key("Ctrl")+mouse wheel.
 / Effects: a transparent window, where the desktop shows through the background while text stays solid

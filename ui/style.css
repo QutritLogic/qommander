@@ -1317,7 +1317,14 @@ pre.numbered .ln::before {
 .theme-pick { display: grid; grid-template-columns: minmax(200px, 260px) 1fr; gap: 14px; min-height: 0; }
 .theme-list { max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: var(--bg-pane); outline: none; }
 .theme-list:focus-visible, .theme-list:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.theme-item { padding: 3px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.theme-item { display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.theme-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The favourite star: faint until hovered, solid on favourites. */
+.theme-star { flex: none; border: 0; background: none; padding: 0 4px; font: inherit; line-height: 1; color: inherit; cursor: pointer; opacity: 0; }
+.theme-item:hover .theme-star, .theme-item[aria-selected="true"] .theme-star { opacity: 0.55; }
+.theme-item.fav .theme-star { opacity: 1; color: var(--selected); }
+.theme-item.fav[aria-selected="true"] .theme-star { color: inherit; }
+.theme-star:hover { opacity: 1 !important; }
 .theme-item:hover { background: var(--hover); }
 .theme-item.bad { color: var(--muted); }
 .theme-item[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
