@@ -831,7 +831,7 @@ user menu doesn't work in a panel that shows a server, and file macros can't rea
 #key("Ctrl", ",") or #ui[Preferences] in the toolbar. Changes apply at once; #ui[Cancel] puts back what was
 there when the dialog opened.
 
-#shot("preferences.jpg", [Preferences: the colour themes and zoom.], width: 85%)
+#shot("preferences.jpg", [Preferences: the colour themes, with a preview of the one chosen, and zoom.], width: 85%)
 
 / Appearance: eleven colour themes, among them #ui[System], which follows the desktop's light or dark mode,
   and your own (@own-themes). #key("↑") and #key("↓") or a click in the list change the theme at once. Zoom goes

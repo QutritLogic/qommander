@@ -1323,6 +1323,34 @@ pre.numbered .ln::before {
 .theme-item[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
 .theme-item[aria-selected="true"] .muted { color: inherit; }
 .theme-group { padding: 8px 8px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.theme-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* The preview panel (themePreview in app.js): the real list's colours, in miniature. */
+.theme-preview { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 6px; font-size: 12px; overflow: hidden; }
+.tp-tabs { display: flex; gap: 2px; }
+.tp-tab { padding: 2px 10px; border-radius: 4px 4px 0 0; color: var(--muted); }
+.tp-tab.on { background: var(--bg-pane); color: var(--text); }
+.tp-path { background: var(--bg-pane); border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; margin: 0 0 4px; }
+.tp-head, .tp-row { display: grid; grid-template-columns: 1fr 44px 64px 84px; gap: 6px; padding: 0 8px; align-items: center; }
+.tp-head { color: var(--muted); background: var(--bg-alt); border-radius: 3px; line-height: 20px; }
+.tp-head span:first-child { color: var(--accent); }
+.tp-row { line-height: 21px; background: var(--bg-pane); }
+.tp-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-row .tp-name { display: flex; align-items: center; gap: 6px; }
+.tp-row .tp-name span { overflow: hidden; text-overflow: ellipsis; }
+.tp-row .tp-ext, .tp-row .tp-date { color: var(--muted); }
+.tp-row .tp-size, .tp-head span:nth-child(3) { text-align: right; }
+.tp-row.dir .tp-name { font-weight: 500; }
+.tp-row.cursor { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); border-radius: 3px; }
+.tp-row.selected .tp-name, .tp-row.selected .tp-ext, .tp-row.selected .tp-size { color: var(--selected); font-weight: 600; }
+.tp-row.colored .tp-name, .tp-row.colored .tp-ext, .tp-row.colored .icon.file { color: var(--fc); }
+.tp-row.link .tp-name span { color: var(--link); font-style: italic; }
+.tp-status { color: var(--muted); padding: 3px 8px; border-top: 1px solid var(--border); background: var(--bg-pane); }
+pre.tp-code { margin: 6px 0 0; padding: 6px 8px; background: var(--bg-pane); border: 1px solid var(--border); border-radius: 4px; font: 11.5px/1.45 ui-monospace, "Ubuntu Mono", monospace; white-space: pre; overflow: hidden; }
+.tp-foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.tp-btn { padding: 2px 12px; border-radius: 4px; background: var(--bg-elev); border: 1px solid var(--border); }
+.tp-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.tp-ok { color: var(--ok); margin-left: auto; }
+.tp-err { color: var(--danger); }
 .theme-info { font-size: 12px; overflow-wrap: anywhere; }
 .theme-info > div + div { margin-top: 6px; }
 .theme-info .err { color: var(--danger); }

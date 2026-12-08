@@ -5121,6 +5121,35 @@ function setShowHidden(on) {
   refreshAll();
 }
 
+/** A small panel in the theme's colours, for Preferences → Appearance: the dialog covers the
+ *  real panels, so this shows what a theme changes. It uses the page's colours, so it follows the
+ *  theme as it changes. */
+function themePreview() {
+  const row = (cls, icon, name, ext, size, date, style = '') =>
+    `<div class="tp-row ${cls}"${style}><span class="tp-name">${icon}<span>${name}</span></span><span class="tp-ext">${ext}</span><span class="tp-size">${size}</span><span class="tp-date">${date}</span></div>`;
+  const fc = (c) => ` style="--fc: var(--fc-${c})"`;
+  return `<div class="theme-preview" aria-hidden="true">
+    <div class="tp-tabs"><span class="tp-tab on">Projects</span><span class="tp-tab">Music</span></div>
+    <div class="tp-path">~/Projects</div>
+    <div class="tp-head"><span>Name ▲</span><span>Ext</span><span>Size</span><span>Modified</span></div>
+    ${row('dir', ICON_UP, '..', '', '', '')}
+    ${row('dir', ICON_DIR, 'website', '', '&lt;DIR&gt;', '2026-12-01')}
+    ${row('dir cursor', ICON_DIR, 'sample-tools', '', '&lt;DIR&gt;', '2026-12-08')}
+    ${row('selected', ICON_FILE, 'mix-final', 'wav', '48 MB', '2026-12-06')}
+    ${row('selected', ICON_FILE, 'mix-draft', 'wav', '47 MB', '2026-12-05')}
+    ${row('colored', ICON_FILE, 'mint-22.3', 'iso', '2.9 GB', '2026-11-20', fc('orange'))}
+    ${row('colored', ICON_FILE, 'cover', 'jpg', '1.2 MB', '2026-11-18', fc('purple'))}
+    ${row('colored', ICON_FILE, 'backup', 'zip', '310 MB', '2026-11-02', fc('red'))}
+    ${row('link', ICON_FILE, 'latest → v0.38.0', '', 'link', '2026-12-08')}
+    ${row('', ICON_FILE, 'notes', 'md', '6 KB', '2026-10-30')}
+    <div class="tp-status">95 MB in 2 / 9 files selected</div>
+    <pre class="code tp-code"><span class="hl-k">def </span><span class="hl-f">loudness</span>(<span class="hl-a">path</span>: <span class="hl-t">str</span>) -&gt; <span class="hl-t">float</span>:
+    <span class="hl-c"># integrated, EBU R128</span>
+    <span class="hl-k">return </span>measure(path, <span class="hl-s">"lufs"</span>, gate=<span class="hl-n">-70.0</span>)</pre>
+    <div class="tp-foot"><span class="tp-btn primary">Copy</span><span class="tp-btn">Cancel</span><span class="tp-ok">✓ Verified</span><span class="tp-err">1 failed</span></div>
+  </div>`;
+}
+
 /** Changes apply at once; Cancel puts back what was there when the dialog opened. */
 function showPreferences(section = prefSection) {
   const original = {
@@ -5137,7 +5166,7 @@ function showPreferences(section = prefSection) {
         <button data-z="1" title="Zoom in (Ctrl++)">+</button><button data-z="0" title="Actual size (Ctrl+0)">Reset</button></div>
       <div class="theme-pick">
         <div class="theme-list" role="listbox" tabindex="0" aria-label="Themes"></div>
-        <div class="theme-info" aria-live="polite"></div>
+        <div class="theme-side">${themePreview()}<div class="theme-info" aria-live="polite"></div></div>
       </div>
       <div class="theme-actions"><button class="theme-save">Save current theme as…</button><button class="theme-folder">Open themes folder</button></div>
       <div class="hint">↑ ↓ or a click changes the theme at once. Your own themes are TOML files, or kitty terminal themes (.conf),
