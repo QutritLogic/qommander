@@ -175,6 +175,9 @@ pub struct Highlighted {
 
 /// Colours `text` from the file named `name`, or None when its language isn't known.
 pub fn to_html(name: &str, text: &str) -> Option<Highlighted> {
+    // Windows line ends: the CR would end up in a colour span apart from its LF, and the page
+    // then breaks the line at each of them (an empty line after every line).
+    let text = &*if text.contains('\r') { std::borrow::Cow::Owned(text.replace("\r\n", "\n")) } else { std::borrow::Cow::Borrowed(text) };
     let set = syntaxes();
     let syntax = find(set, name, text)?;
     let highlighter = Highlighter::new(theme());
@@ -312,6 +315,14 @@ mod tests {
         // Names in data lines (sets, surfaces) have their own colour.
         let h = to_html("a.inp", "*Surface, type=ELEMENT, name=Load-Surf\n_Surf_S2, S2\n").unwrap();
         assert!(h.html.ends_with("<span class=\"hl-t\">_Surf_S2</span>, <span class=\"hl-t\">S2</span>\n"), "{}", h.html);
+    }
+
+    #[test]
+    fn windows_line_ends() {
+        let h = to_html("a.incl", "** c\r\n*Step, name=Load\r\n*Static\r\n").unwrap();
+        assert!(!h.html.contains('\r'), "{:?}", h.html);
+        assert_eq!(h.html.lines().count(), 3);
+        assert!(h.html.ends_with("<span class=\"hl-k\">*Static</span>\n"), "{:?}", h.html);
     }
 
     #[test]
