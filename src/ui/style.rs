@@ -21,6 +21,8 @@ use eframe::egui::{
 };
 
 pub const PRIMARY: &str = "q::primary";
+/// Filled with the danger colour: the button that deletes.
+pub const DANGER: &str = "q::danger";
 pub const BOXED: &str = "q::boxed";
 /// A toggle that is on but not filled: accent text and border (the ".*" hidden-files button).
 pub const ON: &str = "q::on";
@@ -49,7 +51,9 @@ impl StyleProvider<ButtonStyle> for Look {
         let frame = &mut s.atom_layout.frame;
         let hovered = matches!(args.state, WidgetState::Hovered | WidgetState::Active);
         let selected = args.classes.has_class(egui::Button::CLASS_SELECTED.as_str());
-        let (fill, stroke, text) = if args.has_class(PRIMARY) || selected {
+        let (fill, stroke, text) = if args.has_class(DANGER) {
+            (if hovered { mix(t.danger, Color32::WHITE, 0.1) } else { t.danger }, t.danger, t.on_accent)
+        } else if args.has_class(PRIMARY) || selected {
             let fill = if hovered { mix(t.accent, Color32::WHITE, 0.1) } else { t.accent };
             (fill, t.accent, if selected { t.bg } else { t.on_accent })
         } else if args.has_class(ON) {

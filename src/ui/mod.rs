@@ -536,7 +536,8 @@ impl App {
     fn panel_keys(&mut self, ctx: &egui::Context) -> Vec<Cmd> {
         let mut cmds = Vec::new();
         let typing = ctx.memory(|m| m.focused().is_some()) && ctx.egui_wants_keyboard_input();
-        if typing || !self.dialogs.is_empty() || self.viewer.is_some() {
+        // An open menu takes the keys (Esc closes it).
+        if typing || !self.dialogs.is_empty() || self.viewer.is_some() || egui::Popup::is_any_open(ctx) {
             return cmds;
         }
         let events = ctx.input(|i| i.events.clone());

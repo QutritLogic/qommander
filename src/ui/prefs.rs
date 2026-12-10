@@ -19,14 +19,14 @@ const SECTIONS: [&str; 6] = ["Appearance", "Effects", "File list", "File colours
 /// The section shown last, opened again next time.
 static SECTION: AtomicUsize = AtomicUsize::new(0);
 
-const CONFLICTS: [(&str, &str); 5] = [
+pub(super) const CONFLICTS: [(&str, &str); 5] = [
     ("older", "Overwrite older"),
     ("skip", "Skip existing"),
     ("overwrite", "Overwrite all"),
     ("rename", "Keep both (rename new)"),
     ("resume", "Resume (skip complete files, continue partial ones)"),
 ];
-const VERIFY: [(&str, &str); 4] = [("", "Off"), ("xxh3", "xxHash3 (fast)"), ("sha256", "SHA-256"), ("blake3", "BLAKE3")];
+pub(super) const VERIFY: [(&str, &str); 4] = [("", "Off"), ("xxh3", "xxHash3 (fast)"), ("sha256", "SHA-256"), ("blake3", "BLAKE3")];
 const PACK_INTO: [(&str, &str); 2] = [("other", "The other panel"), ("same", "This panel (next to the files)")];
 const CURSOR_WIDTHS: [(&str, &str); 4] = [("1", "1 px"), ("1.5", "1.5 px"), ("2", "2 px"), ("3", "3 px")];
 const PROTON_MISSING: &str = "Proton Drive needs Proton’s proton-drive program. Download it from Proton, put it in ~/.local/bin (or choose it in Preferences → Programs), and sign in with “proton-drive auth login”.";

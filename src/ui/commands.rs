@@ -681,7 +681,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             let enter = app.settings.mkdir_enter;
             app.dialogs.push(Dialog::ask(
                 if folder { "New folder" } else { "New file" },
-                if folder { "Name of the new folder (a/b/c makes all three):" } else { "Name of the new file:" },
+                if folder { "Folder name (a/b/c creates nested folders):" } else { "File name:" },
                 "",
                 move |app, name| {
                     let name = name.trim().to_string();

@@ -198,10 +198,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
                 ui.set_width(size.x - 38.0);
                 ui.set_height(size.y - 34.0);
             }
-            None => ui.set_width(if wide { 620.0 } else { 440.0 }),
+            None if matches!(d.kind, Kind::Transfer { .. }) => ui.set_width(710.0),
+            // The web window's dialog: at least 440 px with its padding and border.
+            None => ui.set_width(if wide { 620.0 } else { 402.0 }),
         }
-        ui.label(title);
-        ui.add_space(10.0);
+        // The heading's line is 21 px (15 px text at 1.4), then 10 px to the body.
+        ui.add_sized(egui::vec2(ui.available_width(), 21.0), egui::Label::new(title).halign(egui::Align::Min));
+        ui.add_space(6.0);
         outcome = body(app, ui, &mut d.kind, cmds);
     });
     // Find files takes Esc itself while it searches (it stops the search).
@@ -216,20 +219,28 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     }
 }
 
-fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, theme: &super::theme::Theme) -> (bool, bool) {
+/// Cancel and the dialog's own button (accent, or red when it deletes), on the right.
+fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, _theme: &super::theme::Theme) -> (bool, bool) {
+    use egui::class::HasClasses;
     let mut res = (false, false);
-    ui.add_space(10.0);
+    ui.add_space(10.0 - ui.spacing().item_spacing.y);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let text = RichText::new(ok).color(theme.on_accent).strong();
-        let fill = if danger { theme.danger } else { theme.accent };
-        if ui.add(egui::Button::new(text).fill(fill).min_size(egui::vec2(90.0, 26.0))).clicked() {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let class = if danger { super::style::DANGER } else { super::style::PRIMARY };
+        if ui.add(egui::Button::new(ok).with_class(class)).clicked() {
             res.0 = true;
         }
-        if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(80.0, 26.0))).clicked() {
+        if ui.button("Cancel").clicked() {
             res.1 = true;
         }
     });
     res
+}
+
+/// A field's label: small and muted, 3 px above the field.
+fn field_label(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {
+    let label = egui::Label::new(RichText::new(text).size(12.0).color(theme.muted)).halign(egui::Align::Min);
+    ui.add_sized(egui::vec2(ui.available_width(), 17.0), label);
 }
 
 fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) -> Outcome {
@@ -237,8 +248,10 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     match kind {
         Kind::Ask { label, text, select, first, on_ok } => {
-            ui.label(label.as_str());
-            let out = egui::TextEdit::singleline(text).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).show(ui);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            field_label(ui, label.as_str(), &theme);
+            let out = egui::TextEdit::singleline(text).desired_width(f32::INFINITY).show(ui);
+            ui.spacing_mut().item_spacing.y = 8.0;
             if *first {
                 out.response.request_focus();
                 let end = select.unwrap_or(text.chars().count());
@@ -281,30 +294,42 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             }
         }
         Kind::Transfer { op, sources, dest, conflict, verify, first, src_dir } => {
-            let to = if op == "move" { "Move to:" } else { "Copy to:" };
-            ui.label(to);
-            let r = ui.add(egui::TextEdit::singleline(dest).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+            let verb = if op == "move" { "Move" } else { "Copy" };
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                field_label(ui, &format!("{verb} to folder (or new name):"), &theme);
+            });
+            ui.add_space(-5.0);
+            let out = egui::TextEdit::singleline(dest).desired_width(f32::INFINITY).show(ui);
+            let r = out.response.clone();
             if *first {
+                // All of it selected, so typing replaces it.
                 r.request_focus();
+                let mut state = out.state.clone();
+                let end = egui::text::CCursor::new(dest.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+                state.store(ui.ctx(), r.id);
                 *first = false;
             }
-            ui.add_space(6.0);
-            egui::Grid::new("transfer-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("If a file exists:");
-                let conflicts = [
-                    ("older", "Overwrite older"),
-                    ("skip", "Skip existing"),
-                    ("overwrite", "Overwrite all"),
-                    ("rename", "Keep both (rename the copy)"),
-                    ("resume", "Resume (continue partial files)"),
-                ];
-                combo(ui, "conflict", conflict, &conflicts);
-                ui.end_row();
-                ui.label("Verify:");
-                let verifies = [("", "Off"), ("xxh3", "xxHash3 (fast)"), ("sha256", "SHA-256"), ("blake3", "BLAKE3")];
-                combo(ui, "verify", verify, &verifies);
-                ui.end_row();
+            let w = (ui.available_width() - 8.0) / 2.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 3.0);
+                for (label, value, options, id) in [
+                    ("When a file already exists:", &mut *conflict, &super::prefs::CONFLICTS[..], "conflict"),
+                    ("Verify after copying:", &mut *verify, &super::prefs::VERIFY[..], "verify"),
+                ] {
+                    ui.allocate_ui_with_layout(egui::vec2(w, 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.label(RichText::new(label).size(12.0).color(theme.muted));
+                        super::widgets::select(ui, id, value, options, w);
+                    });
+                }
             });
+            ui.label(
+                RichText::new("Jobs that use the same disk are queued and run one at a time. Verification re-reads each copy from disk and compares checksums.")
+                    .size(12.0)
+                    .color(theme.muted),
+            );
             let (ok, cancel) = buttons(ui, if op == "move" { "Move" } else { "Copy" }, false, &theme);
             if ok || (enter && r.lost_focus()) {
                 let dest = fmt::resolve(src_dir, dest.trim());
