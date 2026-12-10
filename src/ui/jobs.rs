@@ -85,9 +85,7 @@ pub fn draw_failures(app: &mut super::App, ui: &mut eframe::egui::Ui, f: &mut Fa
     let mut out = Outcome::Keep;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if retryable {
-            let b = egui::Button::new(RichText::new("Retry selected").color(theme.on_accent).strong())
-                .fill(theme.accent)
-                .min_size(egui::vec2(110.0, 26.0));
+            let b = egui::class::HasClasses::with_class(egui::Button::new("Retry selected"), super::style::PRIMARY);
             if ui.add(b).clicked() {
                 let pairs: Vec<Value> =
                     f.rows.iter().filter(|r| r.3 && !r.0.is_empty()).map(|r| serde_json::json!({ "src": r.0, "dst": r.1 })).collect();
@@ -95,7 +93,7 @@ pub fn draw_failures(app: &mut super::App, ui: &mut eframe::egui::Ui, f: &mut Fa
                 out = Outcome::Then(Box::new(move |app| retry(app, &op, verify, pairs)));
             }
         }
-        if ui.add(egui::Button::new("Close").min_size(egui::vec2(80.0, 26.0))).clicked() {
+        if ui.button("Close").clicked() {
             out = Outcome::Close;
         }
     });

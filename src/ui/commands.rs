@@ -615,8 +615,9 @@ pub fn run(app: &mut App, cmd: Cmd) {
             let p = app.pane_mut();
             if p.quick_view {
                 p.quick_view = false;
-            } else if !p.tab().filter.is_empty() || p.filter_open {
+            } else if !p.tab().filter.is_empty() || p.filter_open || p.filter_editing {
                 p.filter_open = false;
+                p.filter_editing = false;
                 p.tab_mut().filter.clear();
                 p.tab_mut().resort();
             } else {
@@ -750,7 +751,16 @@ pub fn run(app: &mut App, cmd: Cmd) {
         Filter | FilterName => {
             let p = app.pane_mut();
             p.filter_open = true;
-            p.tab_mut().filter_mode = if cmd == Filter { FilterMode::Types } else { FilterMode::Name };
+            p.filter_editing = true;
+            let mode = if cmd == Filter { FilterMode::Types } else { FilterMode::Name };
+            // As in 0.39.0: switching between types and names starts afresh.
+            if p.tab().filter_mode != mode {
+                p.tab_mut().filter_mode = mode;
+                if !p.tab().filter.is_empty() {
+                    p.tab_mut().filter.clear();
+                    p.tab_mut().resort();
+                }
+            }
         }
         QuickView => {
             let o = app.other();
@@ -798,7 +808,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         SetJumpPoint => {
             let p = app.tab().path.clone();
-            app.toast(format!("Jump-back point: {}", fmt::tilde(&p)));
+            app.toast(format!("Jump-back point set: Ctrl+J returns to {}", fmt::tilde(&p)));
             app.tab_mut().jump = p;
             app.save_soon();
         }

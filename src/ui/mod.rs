@@ -200,7 +200,7 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
-        self.toasts.push(Toast { text: text.into(), error: false, until: Instant::now() + Duration::from_millis(2600) });
+        self.toasts.push(Toast { text: text.into(), error: false, until: Instant::now() + Duration::from_millis(3000) });
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
@@ -630,6 +630,7 @@ impl App {
             self.quick.stale = true;
         }
         self.pane_mut().qs = Some(text);
+        self.pane_mut().qs_miss = found.is_none();
     }
 
     // ── layout ─────────────────────────────────────────────────────────
@@ -754,24 +755,30 @@ impl App {
         }
         let soonest = self.toasts.iter().map(|t| t.until).min().unwrap();
         ctx.request_repaint_after(soonest - now);
+        // The stylesheet's #toasts: centred, 84 px above the window's bottom, 6 px apart; each
+        // padded 7 × 14 px, at most 70 % of the window wide, a red border for an error.
+        let max_w = ctx.content_rect().width() * 0.7 - 30.0;
         egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -90.0])
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -84.0])
             .order(egui::Order::Tooltip)
             .interactable(false)
             .show(ctx, |ui| {
-                for t in &self.toasts {
-                    let (fill, text) = if t.error { (self.theme.danger, Color32::WHITE) } else { (self.theme.elev, self.theme.text) };
-                    egui::Frame::new()
-                        .fill(fill)
-                        .stroke(egui::Stroke::new(1.0, self.theme.border))
-                        .corner_radius(6)
-                        .inner_margin(egui::Margin::symmetric(14, 8))
-                        .show(ui, |ui| {
-                            ui.set_max_width(640.0);
-                            ui.label(egui::RichText::new(&t.text).color(text));
-                        });
-                    ui.add_space(4.0);
-                }
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    for t in &self.toasts {
+                        egui::Frame::new()
+                            .fill(self.theme.elev)
+                            .stroke(egui::Stroke::new(1.0, if t.error { self.theme.danger } else { self.theme.border }))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin { left: 14, right: 14, top: 9, bottom: 9 })
+                            .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(89) })
+                            .show(ui, |ui| {
+                                let natural = ui.painter().layout_no_wrap(t.text.clone(), egui::FontId::proportional(13.0), Color32::WHITE).size().x;
+                                ui.set_max_width(natural.min(max_w) + 1.0);
+                                ui.add(egui::Label::new(egui::RichText::new(&t.text).color(self.theme.text)).wrap());
+                            });
+                    }
+                });
             });
     }
 

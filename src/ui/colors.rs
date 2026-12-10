@@ -188,7 +188,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, c: &mut Colors) -> Outcome {
             c.rules.clear();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let save = egui::Button::new(RichText::new("Save").color(theme.on_accent).strong()).fill(theme.accent).min_size(egui::vec2(90.0, 26.0));
+            let save = egui::class::HasClasses::with_class(egui::Button::new("Save"), super::style::PRIMARY);
             if ui.add(save).clicked() {
                 if let Some(i) = c.rules.iter().position(|r| r.mask.trim().is_empty()) {
                     c.focus = Some(i);

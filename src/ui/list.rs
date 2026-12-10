@@ -9,6 +9,7 @@ use super::pane::{FilterMode, Row};
 use super::theme::{Theme, mix};
 use super::{App, LoadOpts, fmt};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, class::HasClasses, pos2, vec2};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const ROW_H: f32 = 22.0;
@@ -64,7 +65,7 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
 
     tab_bar(app, &mut ui, pi, &theme);
     path_bar(app, &mut ui, pi, &theme);
-    if app.panes[pi].filter_open || !app.panes[pi].tab().filter.is_empty() {
+    if app.panes[pi].filter_open || app.panes[pi].filter_editing || !app.panes[pi].tab().filter.is_empty() {
         filter_bar(app, &mut ui, pi, &theme);
     }
     // Status line at the bottom, list in between.
@@ -87,11 +88,30 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
         if s[6] > 0 {
             text.push_str(&format!(" · {} hidden by the filter", s[6]));
         }
-        if let Some(qs) = &app.panes[pi].qs {
-            text = format!("Quick search: {qs}▏  (↑↓ next match, Esc ends)");
-        }
         status_line(&ui, status_rect, &theme, &text);
     }
+    if let Some(qs) = &app.panes[pi].qs {
+        quick_search_box(&ui, rect, qs, app.panes[pi].qs_miss, &theme);
+    }
+}
+
+/// The quick search box, as 0.39.0 draws it: at the panel's lower left, framed in the accent,
+/// "Find:" and what was typed (red when nothing matches).
+fn quick_search_box(ui: &egui::Ui, pane: Rect, text: &str, miss: bool, theme: &Theme) {
+    let p = ui.painter();
+    let font = FontId::proportional(13.0);
+    let g1 = p.layout_no_wrap("Find:".into(), font.clone(), theme.muted);
+    let g2 = p.layout_no_wrap(text.to_string(), font, if miss { theme.danger } else { theme.text });
+    let w = 8.0 + g1.size().x + 6.0 + g2.size().x + 8.0 + 2.0;
+    let h = 18.0 + 8.0 + 2.0;
+    let r = Rect::from_min_size(pos2(pane.min.x + 11.0, pane.max.y - 31.0 - h), vec2(w, h));
+    let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(89) };
+    p.add(shadow.as_shape(r, 6.0));
+    p.rect(r, 6.0, theme.elev, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
+    let y = r.center().y - g1.size().y / 2.0;
+    let x2 = r.min.x + 9.0 + g1.size().x + 6.0;
+    p.galley(pos2(r.min.x + 9.0, y), g1, theme.muted);
+    p.galley(pos2(x2, y), g2, theme.text);
 }
 
 fn status_line(ui: &egui::Ui, rect: Rect, theme: &Theme, text: &str) {
@@ -271,65 +291,133 @@ fn path_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     }
 }
 
+/// The filter bar under the path, as 0.39.0 draws it: on the soft accent, the mode (Types or
+/// Name, a click switches), the field and ✕; for types, a chip for each file type in the folder
+/// (most common first) that adds or removes it.
 fn filter_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
-    let r = ui.available_rect_before_wrap();
-    let h = 30.0;
-    let bg = Rect::from_min_size(r.min, vec2(r.width(), h));
-    ui.painter().rect_filled(bg, 0.0, mix(theme.accent, theme.pane, 0.82));
+    let tab = app.panes[pi].tab();
+    let types = tab.filter_mode == FilterMode::Types;
+    // Chips: the folder's file types, most common first, 16 at most.
+    let mut chips: Vec<(String, usize)> = vec![];
+    if types {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for r in tab.raw.iter().filter(|r| !r.is_dir && !r.up) {
+            if let Some((_, ext)) = r.name.rsplit_once('.').filter(|(stem, e)| !stem.is_empty() && !e.is_empty()) {
+                *counts.entry(ext.to_lowercase()).or_default() += 1;
+            }
+        }
+        chips = counts.into_iter().collect();
+        chips.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        chips.truncate(16);
+    }
+    let token_ext = |t: &str| t.trim_start_matches('*').trim_start_matches('.').to_lowercase();
+    let tokens = |f: &str| f.split([' ', ',', ';']).filter(|t| !t.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let on: Vec<String> = tokens(&tab.filter).iter().map(|t| token_ext(t)).collect();
+    let soft = super::style::accent_soft(theme);
+    let full = ui.available_rect_before_wrap();
     let mut changed = false;
-    let mut close = false;
-    egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+    let mut close: Option<bool> = None;
+    let mut chip_hit: Option<String> = None;
+    let resp = egui::Frame::new().fill(soft).inner_margin(egui::Margin { left: 4, right: 4, top: 3, bottom: 4 }).show(ui, |ui| {
+        ui.set_width(full.width() - 8.0);
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         ui.horizontal(|ui| {
             let pane = &mut app.panes[pi];
-            let opening = pane.filter_open;
+            let opening = std::mem::take(&mut pane.filter_open);
             let tab = pane.tab_mut();
+            // The mode: accent text, 12 px semibold, framed in the accent on hover.
             let label = if tab.filter_mode == FilterMode::Types { "Types" } else { "Name" };
-            if ui
-                .add(egui::Button::new(egui::RichText::new(label).color(theme.accent).strong()).frame(false))
-                .on_hover_text("Switch between filtering by file type (Ctrl+F) and by name (Ctrl+I)")
-                .clicked()
-            {
-                tab.filter_mode = if tab.filter_mode == FilterMode::Types { FilterMode::Name } else { FilterMode::Types };
-                changed = true;
+            let g = ui.painter().layout_no_wrap(label.to_string(), super::fonts::semibold_at(12.0), theme.accent);
+            let (r, lr) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 28.0), Sense::click());
+            if lr.hovered() {
+                ui.painter().rect_stroke(Rect::from_center_size(r.center(), vec2(r.width(), 20.0)), 5.0, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
             }
-            let hint =
-                if tab.filter_mode == FilterMode::Types { "File types, e.g. jpg png  or  *.iso" } else { "Part of the name; * and ? are wildcards" };
+            ui.painter().galley(pos2(r.min.x + 7.0, r.center().y - g.size().y / 2.0), g, theme.accent);
+            let lr = lr.on_hover_text("Switch between filtering by file type (Ctrl+F) and by name (Ctrl+I)");
+            if lr.clicked() {
+                tab.filter_mode = if tab.filter_mode == FilterMode::Types { FilterMode::Name } else { FilterMode::Types };
+                if !tab.filter.is_empty() {
+                    tab.filter.clear();
+                    changed = true;
+                }
+            }
+            let hint = if tab.filter_mode == FilterMode::Types { "File types, e.g. iso deb" } else { "Part of the name; * and ? are wildcards, e.g. mix*final" };
             let id = ui.scope_id().with(("filter", pi));
+            let clear_w = 26.0;
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut tab.filter)
                     .id(id)
-                    .hint_text(hint)
+                    .hint_text(egui::RichText::new(hint).monospace())
                     .font(egui::TextStyle::Monospace)
-                    .desired_width(ui.available_width() - 34.0),
+                    .desired_width(ui.available_width() - clear_w - 4.0),
             );
-            if opening {
+            if opening || lr.clicked() {
                 resp.request_focus();
             }
             if resp.changed() {
                 changed = true;
             }
             if resp.lost_focus() {
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    tab.filter.clear();
-                    changed = true;
-                    close = true;
-                }
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                close = Some(esc);
             }
-            if ui.button("✕").on_hover_text("Clear filter (Esc)").clicked() {
-                tab.filter.clear();
-                changed = true;
-                close = true;
+            let x = ui.add(egui::Button::new("✕").min_size(vec2(clear_w, 24.0)).with_class(super::style::SLIM));
+            if x.on_hover_text("Clear filter (Esc)").clicked() {
+                close = Some(true);
             }
-            pane.filter_open = false;
         });
+        if !chips.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for (ext, n) in &chips {
+                    let lit = on.contains(ext);
+                    let font = FontId::proportional(11.5);
+                    let (fg, sub) = if lit { (theme.bg, theme.bg.gamma_multiply(0.75)) } else { (theme.text, theme.muted) };
+                    let g1 = ui.painter().layout_no_wrap(format!("{ext} "), font.clone(), fg);
+                    let g2 = ui.painter().layout_no_wrap(n.to_string(), font, sub);
+                    let w = g1.size().x + g2.size().x + 18.0;
+                    let (r, cr) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+                    let fill = if lit {
+                        theme.accent
+                    } else if cr.hovered() {
+                        theme.hover
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect(r, 10.0, fill, Stroke::new(1.0, if lit { theme.accent } else { theme.border }), egui::StrokeKind::Inside);
+                    let y = r.center().y - g1.size().y / 2.0;
+                    let x2 = r.min.x + 9.0 + g1.size().x;
+                    ui.painter().galley(pos2(r.min.x + 9.0, y), g1, fg);
+                    ui.painter().galley(pos2(x2, y), g2, sub);
+                    if cr.clicked() {
+                        chip_hit = Some(ext.clone());
+                    }
+                }
+            });
+        }
     });
-    let tab = app.panes[pi].tab_mut();
-    if changed {
-        tab.resort();
-        app.quick.stale = true;
+    let r = resp.response.rect;
+    ui.painter().hline(r.x_range(), r.max.y - 0.5, Stroke::new(1.0, theme.border));
+    ui.add_space(-2.0);
+    let pane = &mut app.panes[pi];
+    if let Some(ext) = chip_hit {
+        let t = tokens(&pane.tab().filter);
+        let kept: Vec<String> = t.iter().filter(|x| token_ext(x) != ext).cloned().collect();
+        let next = if kept.len() < t.len() { kept } else { t.into_iter().chain([ext]).collect() };
+        pane.tab_mut().filter = next.join(" ");
+        pane.filter_open = true;
+        changed = true;
+    } else if let Some(clear) = close {
+        // Enter, ↓ or Tab keep the filter; Esc and ✕ clear it.
+        pane.filter_editing = false;
+        if clear {
+            pane.tab_mut().filter.clear();
+            changed = true;
+        }
     }
-    if close {
-        app.panes[pi].filter_open = false;
+    if changed {
+        pane.tab_mut().resort();
+        app.quick.stale = true;
     }
 }
 
@@ -576,32 +664,31 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
     app.panes[pi].page_rows = ((out.inner / ROW_H).floor() as usize).saturating_sub(1).max(1);
     app.panes[pi].phase = (key, since);
 
-    // Reading indicator over the list while a folder loads.
+    // Reading a folder that takes a while: after 0.15 s a sweep along the top of the list and the
+    // rows dimmed, after 0.7 s a card (0.39.0's .reading-ind and .reading-card).
     if let Some((since, _, count, ref path)) = app.panes[pi].tab().reading {
         let el = since.elapsed().as_secs_f32();
+        ui.ctx().request_repaint();
         if el > 0.15 {
+            let p = ui.painter().with_clip_rect(body);
+            p.rect_filled(body, 0.0, theme.pane.gamma_multiply(0.55));
             let bar = Rect::from_min_size(body.min, vec2(body.width(), 2.0));
-            let phase = (el * 0.8).fract();
-            let w = body.width() * 0.3;
-            let x = body.min.x - w + (body.width() + w) * phase;
-            ui.painter().with_clip_rect(bar).rect_filled(Rect::from_min_size(pos2(x, bar.min.y), vec2(w, 2.0)), 1.0, theme.accent);
+            p.rect_filled(bar, 0.0, super::style::accent_soft(&theme));
+            // Eased like cubic-bezier(0.45, 0, 0.55, 1), 1.15 s a sweep, 35 % of the width.
+            let t = ((el - 0.15) / 1.15).fract();
+            let e = t * t * (3.0 - 2.0 * t);
+            let w = body.width() * 0.35;
+            let x = body.min.x - w + e * 4.0 * w;
+            let steps = 24;
+            for k in 0..steps {
+                let f = k as f32 / steps as f32;
+                let a = 1.0 - (f * 2.0 - 1.0).abs();
+                let r = Rect::from_min_size(pos2(x + f * w, bar.min.y), vec2(w / steps as f32 + 0.5, 2.0));
+                p.rect_filled(r, 0.0, theme.accent.gamma_multiply(a));
+            }
         }
         if el > 0.7 {
-            let card = Rect::from_center_size(body.center(), vec2(body.width().min(340.0), 70.0));
-            ui.painter().rect(card, 8.0, theme.elev, Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
-            let name = fmt::base_name(path);
-            let g = galley(
-                ui,
-                &format!("Reading {}", if name.is_empty() { path.as_str() } else { name }),
-                FontId::proportional(13.0),
-                theme.text,
-                card.width() - 24.0,
-            );
-            ui.painter().galley(card.min + vec2(12.0, 10.0), g, theme.text);
-            let meta =
-                format!("{}{:.0} s · Esc stops waiting", if count > 0 { format!("{} names · ", fmt::thousands(count)) } else { String::new() }, el);
-            let g = galley(ui, &meta, FontId::proportional(11.5), theme.muted, card.width() - 24.0);
-            ui.painter().galley(card.min + vec2(12.0, 40.0), g, theme.muted);
+            reading_card(ui, body, path, count, el, &theme);
         }
     }
 
@@ -733,4 +820,81 @@ pub(super) fn paint_kind(p: &egui::Painter, r: Rect, up: bool, is_dir: bool, col
         p.add(egui::Shape::line(vec![at(9.0, 1.6), at(9.0, 5.0), at(12.4, 5.0)], st));
     }
     let _ = Align2::LEFT_TOP;
+}
+
+/// 0.8 s, 12 s, 1:05.
+fn wait_text(s: f32) -> String {
+    if s < 10.0 {
+        format!("{s:.1} s")
+    } else if s < 60.0 {
+        format!("{} s", s.floor())
+    } else {
+        format!("{}:{:02}", (s / 60.0).floor(), (s % 60.0).floor())
+    }
+}
+
+/// The card while a slow folder is read: three levels lighting up in turn, what is read and
+/// where, how many entries so far and how long, and "Esc stops waiting".
+fn reading_card(ui: &egui::Ui, body: Rect, path: &str, count: u64, el: f32, theme: &Theme) {
+    let p = ui.painter();
+    let w = (body.width() - 32.0).min(340.0);
+    let text_w = w - 36.0 - 30.0 - 16.0;
+    let name = fmt::base_name(path);
+    let name = if name.is_empty() { path } else { name };
+    let where_ = if fmt::is_proton(path) {
+        "on Proton Drive, through Proton’s program, which takes a second or more per folder".to_string()
+    } else if fmt::is_server(path) {
+        let rest = path.split("://").nth(1).unwrap_or(path);
+        let host = rest.split('/').next().unwrap_or("").rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
+        format!("on {}", if host.is_empty() { "the server" } else { host })
+    } else {
+        fmt::tilde(&fmt::parent(path))
+    };
+    let mut what = egui::text::LayoutJob::default();
+    let tf = |font: FontId, color: Color32| egui::TextFormat { font_id: font, color, ..Default::default() };
+    what.append("Reading ", 0.0, tf(FontId::proportional(13.0), theme.text));
+    what.append(name, 0.0, tf(super::fonts::bold_at(13.0), theme.text));
+    what.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+    let g_what = p.layout_job(what);
+    let mut wj = egui::text::LayoutJob::simple(where_, FontId::proportional(11.05), theme.muted, text_w);
+    wj.wrap.max_rows = 2;
+    let g_where = p.layout_job(wj);
+    let small = FontId::proportional(11.7);
+    let g_count = p.layout_no_wrap(if count > 0 { format!("{} entries", fmt::thousands(count)) } else { String::new() }, small.clone(), theme.accent);
+    let g_time = p.layout_no_wrap(wait_text(el), small, theme.muted);
+    let g_hint = p.layout_no_wrap("Esc stops waiting".into(), FontId::proportional(10.4), theme.muted);
+    let text_h = g_what.size().y + g_where.size().y + 4.0 + g_count.size().y.max(g_time.size().y);
+    let h = 16.0 + text_h + 4.0 + 6.0 + 1.0 + 8.0 + g_hint.size().y + 12.0;
+    let r = Rect::from_center_size(body.center(), vec2(w, h));
+    let shadow = egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(71) };
+    p.add(shadow.as_shape(r, 12.0));
+    p.rect_stroke(r.expand(1.0), 13.0, Stroke::new(1.0, theme.accent.gamma_multiply(0.18)), egui::StrokeKind::Inside);
+    p.rect(r, 12.0, theme.elev.gamma_multiply(0.92), Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+    // The levels: 30 px wide, 4 px high, 5 px apart, each lit in turn (1.2 s, 0.2 s apart).
+    let lx = r.min.x + 18.0;
+    let ly = r.min.y + 16.0 + text_h / 2.0 - 11.0;
+    for k in 0..3 {
+        let t = ((el + 1.2 - k as f32 * 0.2) / 1.2).fract();
+        let up = if t < 0.45 { t / 0.45 } else { (1.0 - t) / 0.55 };
+        let up = up * up * (3.0 - 2.0 * up);
+        let scale = 0.45 + 0.55 * up;
+        let alpha = 0.25 + 0.75 * up;
+        let bar = Rect::from_min_size(pos2(lx, ly + k as f32 * 9.0), vec2(30.0 * scale, 4.0));
+        p.rect_filled(bar, 2.0, theme.accent.gamma_multiply(alpha));
+    }
+    let tx = lx + 30.0 + 16.0;
+    let mut y = r.min.y + 16.0;
+    let line_h = g_what.size().y;
+    p.galley(pos2(tx, y), g_what, theme.text);
+    y += line_h;
+    let wh = g_where.size().y;
+    p.galley(pos2(tx, y), g_where, theme.muted);
+    y += wh + 4.0;
+    p.galley(pos2(tx, y), g_count, theme.accent);
+    let tw = g_time.size().x;
+    p.galley(pos2(r.max.x - 18.0 - tw, y), g_time, theme.muted);
+    let hy = r.max.y - 12.0 - g_hint.size().y - 8.0;
+    p.hline((r.min.x + 18.0)..=(r.max.x - 18.0), hy, Stroke::new(1.0, theme.border));
+    let hw = g_hint.size().x;
+    p.galley(pos2(r.center().x - hw / 2.0, hy + 8.0), g_hint, theme.muted);
 }

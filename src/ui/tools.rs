@@ -345,19 +345,7 @@ fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str
 }
 
 fn ok_cancel(ui: &mut egui::Ui, app: &App, ok: &str) -> (bool, bool) {
-    let theme = &app.theme;
-    let mut res = (false, false);
-    ui.add_space(10.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.add(egui::Button::new(RichText::new(ok).color(theme.on_accent).strong()).fill(theme.accent).min_size(egui::vec2(90.0, 26.0))).clicked()
-        {
-            res.0 = true;
-        }
-        if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(80.0, 26.0))).clicked() {
-            res.1 = true;
-        }
-    });
-    res
+    super::dialogs::buttons(ui, ok, false, &app.theme)
 }
 
 pub fn draw(app: &mut App, ui: &mut egui::Ui, t: &mut Tool) -> Outcome {

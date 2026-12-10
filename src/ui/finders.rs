@@ -95,7 +95,7 @@ pub fn find_dialog(app: &mut App) {
         hits: Vec::new(),
         cur: 0,
         running: None,
-        status: "Enter starts the search · ↑↓ choose · Enter goes to the file · Esc stops, then closes".into(),
+        status: String::new(),
         first: true,
         scroll: false,
     };
@@ -157,29 +157,32 @@ fn start_search(app: &mut App, f: &mut Find) {
 pub fn draw_find(app: &mut App, ui: &mut egui::Ui, f: &mut Find) -> Outcome {
     let theme = app.theme.clone();
     let mut enter_field = false;
-    egui::Grid::new("find-fields").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-        ui.label("Search in");
-        let r = ui.add(egui::TextEdit::singleline(&mut f.root).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
-        enter_field |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        ui.end_row();
-        ui.label("File names");
-        let r = ui.add(egui::TextEdit::singleline(&mut f.pattern).hint_text("*.rs;*.toml — a bare word means *word*").desired_width(f32::INFINITY));
-        if f.first {
-            r.request_focus();
-            f.first = false;
-        }
-        enter_field |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        ui.end_row();
-        ui.label("Containing text");
-        let r = ui.add(egui::TextEdit::singleline(&mut f.content).desired_width(f32::INFINITY));
-        enter_field |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        ui.end_row();
-        ui.label("");
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut f.case_sensitive, "Case sensitive");
-            ui.checkbox(&mut f.hidden, "Include hidden");
+    ui.spacing_mut().item_spacing.y = 8.0;
+    // Four columns, 8 px apart: the three fields with their labels, then the two check boxes.
+    let col_w = (ui.available_width() - 24.0) / 4.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 3.0);
+        let field = |ui: &mut egui::Ui, label: &str, value: &mut String, focus: bool| {
+            ui.allocate_ui_with_layout(egui::vec2(col_w, 48.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(col_w);
+                super::dialogs::field_label(ui, label, &theme);
+                let r = ui.add(egui::TextEdit::singleline(value).desired_width(col_w));
+                if focus {
+                    r.request_focus();
+                }
+                r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+            })
+            .inner
+        };
+        enter_field |= field(ui, "Search in", &mut f.root, false);
+        let first = std::mem::take(&mut f.first);
+        enter_field |= field(ui, "File name(s) — *.rs;*.toml", &mut f.pattern, first);
+        enter_field |= field(ui, "Containing text", &mut f.content, false);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            super::widgets::check(ui, &mut f.case_sensitive, "Case sensitive", &theme);
+            super::widgets::check(ui, &mut f.hidden, "Include hidden", &theme);
         });
-        ui.end_row();
     });
     if enter_field {
         start_search(app, f);
@@ -194,84 +197,98 @@ pub fn draw_find(app: &mut App, ui: &mut egui::Ui, f: &mut Find) -> Outcome {
         f.cur = (f.cur as isize + if down { 1 } else { -1 }).clamp(0, shown as isize - 1) as usize;
         f.scroll = true;
     }
-    ui.add_space(6.0);
     let mut go = false;
-    let row_h = 20.0;
-    egui::Frame::new().fill(theme.pane).stroke(egui::Stroke::new(1.0, theme.border)).corner_radius(4).show(ui, |ui| {
-        egui::ScrollArea::vertical().max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).show_rows(
-            ui,
-            row_h,
-            shown,
-            |ui, range| {
-                for i in range {
-                    let h = &f.hits[i];
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
-                    if i == f.cur {
-                        ui.painter().rect_filled(rect, 3.0, super::theme::mix(theme.accent, theme.pane, 0.78));
-                        if f.scroll {
-                            ui.scroll_to_rect(rect, None);
-                        }
-                    }
-                    let p = ui.painter_at(rect);
-                    let prefix = format!("{}/", f.root.trim_end_matches('/'));
-                    let shown = h.path.strip_prefix(&prefix).map_or_else(|| fmt::tilde(&h.path), str::to_string);
-                    let name = format!("{shown}{}", if h.is_dir { "/" } else { "" });
-                    let w = rect.width();
-                    let g = super::list::galley(ui, &name, egui::FontId::proportional(12.5), theme.text, w - 230.0);
-                    p.galley(rect.min + egui::vec2(6.0, (row_h - g.size().y) / 2.0), g, theme.text);
-                    let size = if h.is_dir { String::new() } else { fmt::size(h.size) };
-                    p.text(
-                        egui::pos2(rect.max.x - 140.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        size,
-                        egui::FontId::proportional(12.0),
-                        theme.muted,
-                    );
-                    p.text(
-                        egui::pos2(rect.max.x - 6.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        fmt::date(h.mtime),
-                        egui::FontId::proportional(12.0),
-                        theme.muted,
-                    );
-                    if resp.clicked() {
-                        f.cur = i;
-                    }
-                    if resp.double_clicked() {
-                        f.cur = i;
-                        go = true;
-                    }
+    // The results: a table on the panel colour with a header row (Path, Size, Modified); the
+    // path takes what the other two leave and loses its start when it doesn't fit.
+    let row_h = 22.0;
+    let font = egui::FontId::proportional(13.0);
+    let measure = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme.text).size().x;
+    let mut size_w = measure("Size");
+    let mut date_w = measure("Modified");
+    for h in f.hits.iter().take(shown) {
+        if !h.is_dir {
+            size_w = size_w.max(measure(&fmt::size(h.size)));
+        }
+        date_w = date_w.max(measure(&fmt::date(h.mtime)));
+    }
+    let (size_w, date_w) = (size_w + 16.0, date_w + 16.0);
+    ui.add_space(-2.0);
+    let table_h = (ui.available_height() - 17.0 - 8.0 - 10.0 - 28.0).max(120.0);
+    let (outer, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), table_h), egui::Sense::hover());
+    ui.painter().rect(outer, 6.0, theme.bg, egui::Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+    let inner = outer.shrink(1.0);
+    let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+    tui.set_clip_rect(inner);
+    let cols = |r: egui::Rect| {
+        let date_x = r.max.x - date_w;
+        let size_x = date_x - size_w;
+        (r.min.x, size_x, date_x)
+    };
+    // Header.
+    let head = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), row_h));
+    tui.painter().rect_filled(head, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, theme.alt);
+    let (px, sx, dx) = cols(head);
+    for (x, t) in [(px, "Path"), (sx, "Size"), (dx, "Modified")] {
+        tui.painter().text(egui::pos2(x + 8.0, head.center().y), egui::Align2::LEFT_CENTER, t, font.clone(), theme.muted);
+    }
+    tui.spacing_mut().item_spacing.y = 0.0;
+    tui.advance_cursor_after_rect(head);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(&mut tui, row_h, shown, |ui, range| {
+        for i in range {
+            let h = &f.hits[i];
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
+            if i == f.cur {
+                ui.painter().rect_filled(rect, 0.0, super::style::accent_soft(&theme));
+                if f.scroll {
+                    ui.scroll_to_rect(rect, None);
                 }
-            },
-        );
+            }
+            let (px, sx, dx) = cols(rect);
+            let p = ui.painter_at(rect);
+            let name = format!("{}{}", h.path, if h.is_dir { "/" } else { "" });
+            let g = start_ellipsis(ui, &name, font.clone(), theme.text, sx - px - 16.0);
+            p.galley(egui::pos2(px + 8.0, rect.center().y - g.size().y / 2.0), g, theme.text);
+            if !h.is_dir {
+                p.text(egui::pos2(sx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::size(h.size), font.clone(), theme.text);
+            }
+            p.text(egui::pos2(dx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::date(h.mtime), font.clone(), theme.text);
+            if resp.clicked() {
+                f.cur = i;
+            }
+            if resp.double_clicked() {
+                f.cur = i;
+                go = true;
+            }
+        }
     });
     f.scroll = false;
-    ui.add_space(4.0);
-    ui.add(egui::Label::new(RichText::new(&f.status).size(11.5).color(theme.muted)).truncate());
-    ui.add_space(8.0);
+    let status = if f.status.is_empty() { "Enter starts the search · ↑↓ choose · Enter go to file · F3 view · Esc stop/close" } else { f.status.as_str() };
+    ui.add(egui::Label::new(RichText::new(status).size(12.0).color(theme.muted)).truncate());
     let mut out = Outcome::Keep;
     let mut to_panel = false;
     let mut view = f3;
-    ui.horizontal(|ui| {
-        if ui.button("Start").clicked() {
-            start_search(app, f);
+    ui.add_space(10.0 - 8.0);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if ui.button("Close").clicked() {
+            out = Outcome::Close;
         }
-        if ui.add_enabled(f.running.is_some(), egui::Button::new("Stop")).clicked()
+        if ui.button("Results to panel").clicked() && !f.hits.is_empty() {
+            to_panel = true;
+        }
+        if ui.button("Go to file").clicked() {
+            go = true;
+        }
+        if ui.button("View").clicked() {
+            view = true;
+        }
+        if ui.button("Stop").clicked()
             && let Some(id) = f.running
         {
             crate::jobs::cancel_job(id, app.handle.state::<crate::jobs::Jobs>());
         }
-        if ui.add_enabled(shown > 0, egui::Button::new("View")).clicked() {
-            view = true;
-        }
-        if ui.add_enabled(shown > 0, egui::Button::new("Go to file")).clicked() {
-            go = true;
-        }
-        if ui.add_enabled(!f.hits.is_empty(), egui::Button::new("Results to panel")).clicked() {
-            to_panel = true;
-        }
-        if ui.button("Close").clicked() {
-            out = Outcome::Close;
+        if ui.button("Start").clicked() {
+            start_search(app, f);
         }
     });
     if enter && !typing && shown > 0 {
@@ -649,4 +666,25 @@ mod tests {
         assert_eq!(common_dir(&["/a/x".into(), "/b/y".into()]), "/");
         assert_eq!(common_dir(&["/a/b/c.txt".into()]), "/a/b");
     }
+}
+
+/// `text` in one line; when it is too wide, its start gives way to "…" (a path keeps its name).
+fn start_ellipsis(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+    if g.size().x <= width {
+        return g;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let t: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
+        if ui.painter().layout_no_wrap(t, font.clone(), color).size().x <= width {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let t: String = std::iter::once('…').chain(chars[lo..].iter().copied()).collect();
+    ui.painter().layout_no_wrap(t, font, color)
 }

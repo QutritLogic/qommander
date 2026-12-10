@@ -376,11 +376,16 @@ pub struct Pane {
     pub quick_view: bool,
     /// Quick search text while typing a name.
     pub qs: Option<String>,
+    /// The quick search text matches no name.
+    pub qs_miss: bool,
     /// The path bar's text while it is being edited.
     pub path_edit: Option<String>,
     /// Put the keyboard in the path bar on the next frame (Ctrl+L).
     pub path_focus: bool,
+    /// Focus the filter field on the next frame (Ctrl+F, Ctrl+I).
     pub filter_open: bool,
+    /// The filter field is being edited: the bar shows even with no filter.
+    pub filter_editing: bool,
     pub watched: Option<String>,
     /// Rows that fit in the list, from the last frame (for PgUp/PgDn).
     pub page_rows: usize,
@@ -402,6 +407,8 @@ impl Pane {
             path_edit: None,
             path_focus: false,
             filter_open: false,
+            qs_miss: false,
+            filter_editing: false,
             watched: None,
             page_rows: 20,
             phase: ((0, usize::MAX, false), std::time::Instant::now()),

@@ -224,7 +224,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         .inner_margin(egui::Margin::symmetric(18, 16))
         .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 50, spread: 0, color: egui::Color32::from_black_alpha(128) });
     let title = RichText::new(&d.title).font(super::fonts::semibold_at(15.0)).color(t.text);
-    let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_)).then(|| super::prefs::size(ctx));
+    let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_)).then(|| super::prefs::size(ctx));
     // Esc on an open drop-down list closes the list, not the dialog.
     let popup_open = egui::Popup::is_any_open(ctx);
     // Dialogs opened while this one draws go on top of it.
@@ -259,7 +259,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
 }
 
 /// Cancel and the dialog's own button (accent, or red when it deletes), on the right.
-fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, _theme: &super::theme::Theme) -> (bool, bool) {
+pub(super) fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, _theme: &super::theme::Theme) -> (bool, bool) {
     use egui::class::HasClasses;
     let mut res = (false, false);
     ui.add_space(10.0 - ui.spacing().item_spacing.y);
@@ -277,9 +277,10 @@ fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, _theme: &super::theme::The
 }
 
 /// A field's label: small and muted, 3 px above the field.
-fn field_label(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {
-    let label = egui::Label::new(RichText::new(text).size(12.0).color(theme.muted)).halign(egui::Align::Min);
-    ui.add_sized(egui::vec2(ui.available_width(), 17.0), label);
+pub(super) fn field_label(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.0), egui::Sense::hover());
+    let g = ui.painter().layout(text.to_string(), egui::FontId::proportional(12.0), theme.muted, r.width());
+    ui.painter().galley(egui::pos2(r.min.x, r.center().y - g.size().y / 2.0), g, theme.muted);
 }
 
 fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) -> Outcome {

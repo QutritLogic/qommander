@@ -247,19 +247,7 @@ fn secret(ui: &mut egui::Ui, label: &str, value: &mut String, focus: bool) {
 }
 
 fn buttons(ui: &mut egui::Ui, app: &App, ok: &str, danger: bool) -> (bool, bool) {
-    let theme = &app.theme;
-    let mut res = (false, false);
-    ui.add_space(10.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let fill = if danger { theme.danger } else { theme.accent };
-        if ui.add(egui::Button::new(RichText::new(ok).color(theme.on_accent).strong()).fill(fill).min_size(egui::vec2(90.0, 26.0))).clicked() {
-            res.0 = true;
-        }
-        if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(80.0, 26.0))).clicked() {
-            res.1 = true;
-        }
-    });
-    res
+    super::dialogs::buttons(ui, ok, danger, &app.theme)
 }
 
 pub fn draw(app: &mut App, ui: &mut egui::Ui, s: &mut Server) -> Outcome {
