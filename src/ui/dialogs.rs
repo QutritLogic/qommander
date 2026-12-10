@@ -94,6 +94,7 @@ pub enum Kind {
     Server(Box<super::servers::Server>),
     Colors(Box<super::colors::Colors>),
     Failures(Box<super::jobs::Failures>),
+    JobFiles(Box<super::jobs::JobFiles>),
     Preferences(Box<super::prefs::Prefs>),
     About,
 }
@@ -224,7 +225,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         .inner_margin(egui::Margin::symmetric(18, 16))
         .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 50, spread: 0, color: egui::Color32::from_black_alpha(128) });
     let title = RichText::new(&d.title).font(super::fonts::semibold_at(15.0)).color(t.text);
-    let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_)).then(|| super::prefs::size(ctx));
+    let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_) | Kind::JobFiles(_)).then(|| super::prefs::size(ctx));
     // Esc on an open drop-down list closes the list, not the dialog.
     let popup_open = egui::Popup::is_any_open(ctx);
     // Dialogs opened while this one draws go on top of it.
@@ -400,6 +401,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         Kind::Server(s) => return super::servers::draw(app, ui, s),
         Kind::Colors(c) => return super::colors::draw(app, ui, c),
         Kind::Failures(f) => return super::jobs::draw_failures(app, ui, f),
+        Kind::JobFiles(f) => return super::jobs::draw_files(app, ui, f),
         Kind::Fuzzy(f) => return super::finders::draw_fuzzy(app, ui, f),
         Kind::Pick(p) => return super::picklist::draw(app, ui, p, cmds),
         Kind::Preferences(p) => return super::prefs::show(app, ui, p),
