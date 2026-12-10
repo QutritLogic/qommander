@@ -36,6 +36,7 @@ pub enum Kind {
     Pick { hint: String, items: Vec<Item>, query: String, cur: usize, first: bool, removable: bool },
     Find(Box<super::finders::Find>),
     Fuzzy(Box<super::finders::Fuzzy>),
+    Tool(Box<super::tools::Tool>),
     Preferences { section: usize },
     About,
 }
@@ -162,7 +163,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         outcome = body(app, ui, &mut d.kind, cmds);
     });
     // Find files takes Esc itself while it searches (it stops the search).
-    let busy = matches!(&d.kind, Kind::Find(f) if f.busy());
+    let busy = matches!(&d.kind, Kind::Find(f) if f.busy()) || matches!(&d.kind, Kind::Tool(t) if t.busy());
     if matches!(outcome, Outcome::Keep) && !busy && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
         outcome = Outcome::Close;
     }
@@ -281,6 +282,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             }
         }
         Kind::Find(f) => return super::finders::draw_find(app, ui, f),
+        Kind::Tool(t) => return super::tools::draw(app, ui, t),
         Kind::Fuzzy(f) => return super::finders::draw_fuzzy(app, ui, f),
         Kind::Pick { hint, items, query, cur, first, removable } => {
             let r = ui.add(egui::TextEdit::singleline(query).hint_text("Type to filter").desired_width(f32::INFINITY));

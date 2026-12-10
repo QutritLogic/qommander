@@ -14,6 +14,7 @@ mod list;
 pub mod pane;
 pub mod settings;
 pub mod theme;
+mod tools;
 mod viewer;
 
 use crate::bus::{AppHandle, Event, Manager};
@@ -450,6 +451,7 @@ impl App {
             }
             "themes-changed" => self.reload_themes(),
             "search-result" | "search-done" => finders::search_event(self, &e.name, &e.payload),
+            "checksum-progress" | "checksum-done" => tools::checksum_event(self, &e.name, &e.payload),
             "open-path" => {
                 let dir = e.payload["dir"].as_str().unwrap_or("~").to_string();
                 let focus = e.payload["focus"].as_str().map(str::to_string);

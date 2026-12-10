@@ -92,6 +92,10 @@ pub enum Cmd {
     UserGuide,
     About,
     GoToFile,
+    Pack,
+    Unpack,
+    ChecksumCreate,
+    ChecksumVerify,
     GoToFolder,
     Popular,
 }
@@ -140,6 +144,10 @@ pub const PALETTE: &[(&str, &[(Cmd, &str)])] = &[
         "Files",
         &[
             (Cmd::Rename, "Rename"),
+            (Cmd::Pack, "Pack into archive…"),
+            (Cmd::Unpack, "Unpack to the other panel"),
+            (Cmd::ChecksumCreate, "Create checksum file"),
+            (Cmd::ChecksumVerify, "Check checksums, or a file against a hash"),
             (Cmd::View, "View (lister)"),
             (Cmd::Edit, "Edit"),
             (Cmd::NewFile, "New file"),
@@ -293,6 +301,12 @@ fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
         (K::F6, C, SortSize),
         (K::Enter, Modifiers { alt: true, shift: true, ..Default::default() }, CalcAllSizes),
         (K::G, C, GoToFile),
+        (K::F5, A, Pack),
+        (K::P, A, Pack),
+        (K::F9, A, Unpack),
+        (K::U, A, Unpack),
+        (K::K, C, ChecksumCreate),
+        (K::K, cs(), ChecksumVerify),
         (K::C, A, GoToFolder),
         (K::ArrowDown, A, Popular),
     ]
@@ -452,6 +466,10 @@ fn open_cursor(app: &mut App) {
     }
     if crate::archive::kind_of(&r.name).is_some() && !fmt::is_proton(&path) {
         app.load_dir(a, path, LoadOpts::default());
+        return;
+    }
+    if super::tools::sum_of_name(&r.name).is_some() && app.tab().archive.is_none() && !fmt::is_remote(&path) {
+        super::tools::verify_file(app, path, r.name);
         return;
     }
     if app.tab().archive.is_some() || fmt::is_remote(&path) {
@@ -687,6 +705,10 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         Quit => app.quit = true,
         Search => super::finders::find_dialog(app),
+        Pack => super::tools::pack_dialog(app),
+        Unpack => super::tools::unpack_cursor(app),
+        ChecksumCreate => super::tools::create_checksums(app),
+        ChecksumVerify => super::tools::verify_cursor(app),
         GoToFile => super::finders::fuzzy_dialog(app, false),
         GoToFolder => super::finders::fuzzy_dialog(app, true),
         Popular => super::finders::popular_dialog(app),
