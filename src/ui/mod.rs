@@ -435,6 +435,21 @@ impl App {
         style.spacing.button_padding = egui::vec2(8.0, 3.0);
         style.spacing.interact_size.y = 22.0;
         style.interaction.selectable_labels = false;
+        // Scrollbars as 0.39.0's overlay ones: a 3 px thumb (8 px under the pointer) 3 px in
+        // from the edge, over the content, no trough and no fade at the ends.
+        style.spacing.scroll = egui::style::ScrollStyle {
+            floating_width: 3.0,
+            bar_width: 8.0,
+            bar_outer_margin: 3.0,
+            bar_inner_margin: 3.0,
+            handle_min_length: 28.0,
+            active_handle_opacity: 0.14,
+            interact_handle_opacity: 0.3,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            fade: egui::style::ScrollFadeStyle { strength: 0.0, size: 0.0 },
+            ..egui::style::ScrollStyle::floating()
+        };
         use egui::{FontFamily, FontId, TextStyle};
         style.text_styles = [
             (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
@@ -747,6 +762,14 @@ impl App {
         });
     }
 
+    /// The window's opacity when Effects ▸ Transparent window is on.
+    fn glass(&self) -> Option<f32> {
+        let rest = &self.settings.rest;
+        rest.get("translucent").and_then(serde_json::Value::as_bool).unwrap_or(false).then(|| {
+            rest.get("opacity").and_then(serde_json::Value::as_f64).map_or(0.85, |v| v.clamp(0.4, 0.95) as f32)
+        })
+    }
+
     fn draw_toasts(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.toasts.retain(|t| t.until > now);
@@ -834,6 +857,16 @@ impl eframe::App for App {
         menu::handle_keys(self, &ctx);
         cmds.extend(self.panel_keys(&ctx));
 
+        // Effects ▸ Transparent window: as 0.39.0's html.translucent, the toolbar, panels,
+        // command line and keys use their colours at 25–35 % (hover 70 %) over the window's
+        // background at the chosen opacity. Dialogs, menus, jobs and toasts stay solid.
+        let solid = self.glass().map(|_| {
+            let solid = self.theme.clone();
+            let t = &mut self.theme;
+            (t.bg, t.pane, t.alt, t.hover) = (t.bg.gamma_multiply(0.25), t.pane.gamma_multiply(0.30), t.alt.gamma_multiply(0.35), t.hover.gamma_multiply(0.70));
+            style::install(&ctx, &self.theme);
+            solid
+        });
         // The stylesheet's #toolbar (padding 4 × 8, a border below), #fkeys (0 6 6), #cmdline
         // (0 8 4) and #panes (padding 6).
         let bg = self.theme.bg;
@@ -854,6 +887,10 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(bar(egui::Margin::same(6))).show(ui, |ui| {
             list::draw_panes(self, ui, &mut cmds);
         });
+        if let Some(solid) = solid {
+            self.theme = solid;
+            style::install(&ctx, &self.theme);
+        }
         viewer::draw_viewer(self, &ctx);
 
         jobs::draw(self, &ctx);
@@ -910,7 +947,9 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::from(self.theme.bg).to_array()
+        // Gamma-space values, premultiplied, as eframe paints them.
+        let bg = self.theme.bg;
+        self.glass().map_or(bg, |opacity| bg.gamma_multiply(opacity)).to_normalized_gamma_f32()
     }
 }
 

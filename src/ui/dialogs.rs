@@ -227,7 +227,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     let title = RichText::new(&d.title).font(super::fonts::semibold_at(15.0)).color(t.text);
     let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_) | Kind::JobFiles(_)).then(|| super::prefs::size(ctx));
     // Esc on an open drop-down list closes the list, not the dialog.
-    let popup_open = egui::Popup::is_any_open(ctx);
+    let popup_open = egui::Popup::is_any_open(ctx) || app.menu.is_some();
     // Dialogs opened while this one draws go on top of it.
     let below = app.dialogs.len();
     let modal = egui::Modal::new(id).frame(frame).backdrop_color(egui::Color32::from_black_alpha(115)).show(ctx, |ui| {
@@ -237,6 +237,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
                 ui.set_height(size.y - 34.0);
             }
             None if matches!(d.kind, Kind::Transfer { .. }) => ui.set_width(710.0),
+            None if matches!(d.kind, Kind::Colors(_)) => ui.set_width(560.0),
             // The web window's dialog: at least 440 px with its padding and border.
             None => ui.set_width(if wide { 620.0 } else { 402.0 }),
         }

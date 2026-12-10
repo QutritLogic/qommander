@@ -31,6 +31,8 @@ pub struct Entry {
     pub tip: String,
     pub action: Act,
     pub delete: Option<Act>,
+    /// A colour dot before the label (the file colour menu).
+    pub swatch: Option<Color32>,
 }
 
 pub enum Line {
@@ -66,6 +68,7 @@ impl Menu {
             tip: String::new(),
             action: Rc::new(action),
             delete: None,
+            swatch: None,
         }));
         let Some(Line::Entry(e)) = self.lines.last_mut() else { unreachable!() };
         e
@@ -311,7 +314,8 @@ fn entry_width(ui: &egui::Ui, e: &Entry) -> f32 {
     } else {
         0.0
     };
-    pad + lw + if rw > 0.0 { 18.0 + rw } else { 0.0 } + 10.0
+    let dot = if e.swatch.is_some() { 20.0 } else { 0.0 };
+    pad + dot + lw + if rw > 0.0 { 18.0 + rw } else { 0.0 } + 10.0
 }
 
 fn paint_entry(ui: &egui::Ui, r: Rect, e: &Entry, hot: bool, theme: &super::theme::Theme) {
@@ -324,6 +328,14 @@ fn paint_entry(ui: &egui::Ui, r: Rect, e: &Entry, hot: bool, theme: &super::them
         Class::Sub => (FontId::proportional(12.0), r.min.x + 28.0, if hot { theme.text } else { theme.muted }),
         Class::Off => (FontId::proportional(13.0), r.min.x + 10.0, theme.muted),
         Class::Normal => (FontId::proportional(13.0), r.min.x + 10.0, theme.text),
+    };
+    // A 12 px dot, 8 px before the label.
+    let x = match e.swatch {
+        Some(c) => {
+            p.circle_filled(pos2(x + 6.0, cy), 6.0, c);
+            x + 20.0
+        }
+        None => x,
     };
     let g = p.layout_no_wrap(e.label.clone(), font, color);
     p.galley(pos2(x, cy - g.size().y / 2.0), g, color);
