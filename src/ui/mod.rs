@@ -4,6 +4,8 @@
 //! The native window (egui). It talks to the backend modules directly; their events arrive
 //! through `crate::bus`.
 
+mod analyzer;
+mod audio;
 mod builtin_themes;
 mod colors;
 mod commands;
@@ -69,6 +71,7 @@ pub struct App {
     pub dialogs: Vec<Dialog>,
     pub viewer: Option<viewer::Viewer>,
     pub quick: viewer::Quick,
+    pub audio: Option<audio::AudioView>,
     pub jobs: jobs::JobList,
     cmdline: String,
     cmd_focus: bool,
@@ -125,6 +128,7 @@ impl App {
             dialogs: Vec::new(),
             viewer: None,
             quick: viewer::Quick::default(),
+            audio: None,
             jobs: jobs::JobList::default(),
             cmdline: String::new(),
             cmd_focus: false,

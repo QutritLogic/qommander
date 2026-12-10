@@ -11,6 +11,7 @@ mod audioinfo;
 mod audiolevels;
 mod spectrum;
 mod checksum;
+mod clip;
 mod fsops;
 mod fuzzy;
 mod hash;
@@ -73,6 +74,7 @@ fn main() -> eframe::Result {
     app.manage(remote_edit::Edits::default());
     app.manage(recorder::Recorder::default());
     app.manage(player::Player::default());
+    app.manage(clip::Clip::default());
     app.manage(mpris::Mpris::default());
     app.manage(themes::ThemeWatch::default());
 

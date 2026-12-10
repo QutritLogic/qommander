@@ -332,6 +332,9 @@ pub fn update_quick(app: &mut App) {
     app.quick.stale = false;
     let o = app.other();
     if !app.panes[o].quick_view {
+        super::audio::close(app);
+        app.quick.content = None;
+        app.quick.path.clear();
         return;
     }
     let Some(r) = app.tab().cursor_row().cloned() else {
@@ -344,6 +347,12 @@ pub fn update_quick(app: &mut App) {
     app.quick.path = path.clone();
     app.quick.seq += 1;
     let seq = app.quick.seq;
+    if !r.is_dir && !r.up && super::audio::is_audio(&r.name) {
+        app.quick.content = Some(Content::Note(String::new()));
+        super::audio::open(app, path, r.name.clone(), r.size);
+        return;
+    }
+    super::audio::close(app);
     if r.is_dir {
         app.quick.content = Some(Content::Folder { path: path.clone(), size: None });
         let epoch = seq;
@@ -375,6 +384,9 @@ pub fn update_quick(app: &mut App) {
 pub fn draw_quick(app: &mut App, ui: &mut egui::Ui) {
     let theme = app.theme.clone();
     let path = app.quick.path.clone();
+    if super::audio::showing(app) {
+        return super::audio::draw(app, ui);
+    }
     match &app.quick.content {
         Some(c) => {
             let d = describe(c);

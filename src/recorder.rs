@@ -370,6 +370,38 @@ impl Meters {
     }
 }
 
+/// Third-octave levels in dBFS of the last `FFT` samples of `mono` (fewer are padded with
+/// silence), for an analyser of sound already in memory (the audio quick view).
+pub fn bands_of(mono: &[f32], rate: u32) -> Vec<f32> {
+    thread_local! {
+        static FFT_PLAN: (Arc<dyn realfft::RealToComplex<f32>>, Vec<f32>, f64) = {
+            let fft = realfft::RealFftPlanner::<f32>::new().plan_fft_forward(FFT);
+            let window: Vec<f32> = (0..FFT).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / FFT as f64).cos()) as f32).collect();
+            let power = window.iter().map(|&w| (w as f64) * (w as f64)).sum();
+            (fft, window, power)
+        };
+    }
+    FFT_PLAN.with(|(fft, window, power)| {
+        let tail = &mono[mono.len().saturating_sub(FFT)..];
+        let mut input = vec![0f32; FFT];
+        for (i, v) in tail.iter().enumerate() {
+            let k = FFT - tail.len() + i;
+            input[k] = v * window[k];
+        }
+        let mut spectrum = fft.make_output_vec();
+        if fft.process(&mut input, &mut spectrum).is_err() {
+            return Vec::new();
+        }
+        band_levels(&spectrum, rate, *power)
+    })
+}
+
+/// The ISO names of the bands `bands_of` measures, lowest first.
+pub const BAND_NAMES: [&str; 29] = [
+    "31.5", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315", "400", "500", "630", "800", "1k", "1.25k", "1.6k", "2k", "2.5k", "3.15k",
+    "4k", "5k", "6.3k", "8k", "10k", "12.5k", "16k", "20k",
+];
+
 /// Third-octave band levels from a one-sided spectrum of a window with power `window_power`
 /// (the sum of its squares): a full-scale sine reads 0 dB.
 fn band_levels(spectrum: &[realfft::num_complex::Complex<f32>], rate: u32, window_power: f64) -> Vec<f32> {
@@ -809,6 +841,8 @@ Sink #57
         m.feed(&x, false, |_| {});
         let bands = m.bands();
         assert_eq!(bands.len(), 29);
+        let direct = bands_of(&x, 48000);
+        assert!(direct[15].abs() < 0.5, "1 kHz band {}", direct[15]);
         assert!(bands[15].abs() < 0.5, "1 kHz band {}", bands[15]);
         assert!(bands[10] < -60.0 && bands[20] < -60.0);
     }

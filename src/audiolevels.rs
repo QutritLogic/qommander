@@ -638,6 +638,41 @@ pub fn audio_levels(path: String, full: bool, columns: usize, group: Group, epoc
     levels(pcm, full, columns, &ticket, Some(&shown))
 }
 
+/// Decodes a whole audio file (on this computer, in an archive or on a server) into memory,
+/// for the native quick view's waveform and playback. Files over `STREAMED` are refused.
+pub fn decode_path(path: &str, stop: &dyn Fn() -> bool) -> Result<Pcm, String> {
+    if let Some(remote) = crate::sftp::open(path) {
+        let shown = std::path::PathBuf::from(path);
+        let ext = shown.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let bytes = crate::viewer::audio_bytes_remote(remote.map_err(err)?, &shown)?;
+        return decode(Box::new(Cursor::new(bytes)), &ext, stop);
+    }
+    let path = expand(path);
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let source: Box<dyn MediaSource> = match crate::archive::split(&path).filter(|_| !path.exists()) {
+        Some((arch, inner)) => Box::new(Cursor::new(crate::archive::read_entry(&arch, &inner, crate::viewer::AUDIO_LIMIT).map_err(err)?)),
+        None if !crate::viewer::is_regular(&path) => return Err(crate::viewer::not_regular(&path)),
+        None if std::fs::metadata(&path).is_ok_and(|m| m.len() > STREAMED) => {
+            return Err(format!("too big to play here (over {} MB): play it in the music player", STREAMED >> 20));
+        }
+        None => Box::new(File::open(&path).map_err(err)?),
+    };
+    decode(source, &ext, stop)
+}
+
+/// Measures decoded samples the way `audio_levels` does (`full`: everything, not only loudness).
+pub fn measure(pcm: &Pcm, full: bool) -> Levels {
+    let fs = pcm.rate;
+    Levels {
+        sample_rate: fs,
+        channel_count: pcm.channels.len(),
+        frames: pcm.channels.first().map_or(0, Vec::len) as u64,
+        overview: Vec::new(),
+        loudness: loudness(&pcm.channels, fs),
+        analysis: full.then(|| analyse(pcm)),
+    }
+}
+
 /// The same for audio the page decoded itself: the body holds each channel's 32-bit float
 /// samples one channel after the other; the headers say how they're laid out.
 pub fn audio_levels_pcm(request: crate::bus::RawRequest) -> Result<Levels, String> {
