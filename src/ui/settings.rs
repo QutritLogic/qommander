@@ -22,7 +22,7 @@ pub struct Settings {
     pub zoom: f32,
     pub ext_in_name: bool,
     pub split: f32,
-    pub favourites: Vec<String>,
+    pub favourites: Vec<Favourite>,
     pub terminal: String,
     pub visits: Map<String, Value>,
     pub file_colors: Vec<FileColor>,
@@ -63,6 +63,34 @@ impl Default for Settings {
             checksum_sum: "sha256".into(),
             space_plays: true,
             rest: Map::new(),
+        }
+    }
+}
+
+/// A favourite folder and the name it shows under in Places. 0.39.0 keeps `{name, path}`;
+/// early native test builds kept the bare path, which is still read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(from = "FavouriteRepr")]
+pub struct Favourite {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FavouriteRepr {
+    Full { name: String, path: String },
+    Path(String),
+}
+
+impl From<FavouriteRepr> for Favourite {
+    fn from(r: FavouriteRepr) -> Self {
+        match r {
+            FavouriteRepr::Full { name, path } => Favourite { name, path },
+            FavouriteRepr::Path(path) => {
+                let name = path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("/").to_string();
+                Favourite { name, path }
+            }
         }
     }
 }
@@ -125,7 +153,30 @@ pub fn state_file() -> PathBuf {
 
 pub fn load() -> Stored {
     let text = std::fs::read_to_string(state_file()).ok().or_else(migrate);
-    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    text.map(|t| parse(&t)).unwrap_or_default()
+}
+
+/// Reads the state. A setting whose value this version can't read is left out (and logged),
+/// rather than losing every other setting with it.
+fn parse(text: &str) -> Stored {
+    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
+        return Stored::default();
+    };
+    if let Some(Value::Object(settings)) = v.get_mut("settings") {
+        let bad: Vec<String> = settings
+            .iter()
+            .filter(|(k, val)| {
+                let one = Value::Object(Map::from_iter([((*k).clone(), (*val).clone())]));
+                serde_json::from_value::<Settings>(one).is_err()
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in bad {
+            eprintln!("qommander: setting {k} not understood, left out");
+            settings.remove(&k);
+        }
+    }
+    serde_json::from_value(v).unwrap_or_default()
 }
 
 /// Writes atomically: a crash mid-write never leaves half a file.
@@ -157,6 +208,17 @@ fn migrate() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_favourites_of_both_kinds_and_skips_bad_settings() {
+        let s = parse(r#"{"settings":{"favourites":[{"name":"Music","path":"/home/u/Music"},"/srv/data/"],"zoom":"big","showHidden":true}}"#);
+        assert_eq!(s.settings.favourites[0], Favourite { name: "Music".into(), path: "/home/u/Music".into() });
+        assert_eq!(s.settings.favourites[1], Favourite { name: "data".into(), path: "/srv/data/".into() });
+        assert!(s.settings.show_hidden, "a bad setting must not lose the others");
+        assert_eq!(s.settings.zoom, 1.0);
+        let out = serde_json::to_value(&s.settings).unwrap();
+        assert_eq!(out["favourites"][0], serde_json::json!({"name": "Music", "path": "/home/u/Music"}));
+    }
 
     #[test]
     fn keeps_unknown_keys() {

@@ -435,67 +435,77 @@ fn run(f: impl Fn(&mut App) + 'static) -> ItemAction {
     ItemAction::Run(Rc::new(f))
 }
 
-/// The Servers and Proton Drive groups of Places.
-pub fn place_items(app: &App) -> Vec<Item> {
+/// The Servers and Proton Drive groups of Places, opening in panel `pi`.
+pub fn place_lines(app: &App, m: &mut super::menu::Menu, pi: usize) {
+    let go = move |path: String| {
+        move |app: &mut App| {
+            app.set_active(pi);
+            app.load_dir(pi, path.clone(), LoadOpts::default());
+        }
+    };
     let open = crate::sftp::sftp_connected();
     let is_open = |url: &str| open.iter().any(|o| same_server(url, o));
-    let mut items = Vec::new();
     let all = sites(app);
-    let mut edits = Vec::new();
+    m.sep();
+    m.header("Servers");
     for site in &all {
         let url = site.url();
-        let on = is_open(&url);
         let port = if site.port == 22 { String::new() } else { format!(":{}", site.port) };
         let user = if site.user.is_empty() { String::new() } else { format!("{}@", site.user) };
         // Found by its details, not its place: the list may change while Places is open.
         let me = site.clone();
-        let delete: Rc<dyn Fn(&mut App)> = Rc::new(move |app: &mut App| {
+        let e = m.item(&format!("{} {}", if is_open(&url) { "●" } else { "○" }, site.name), "", go(url.clone()));
+        e.kind = format!("{user}{}{port}", site.host);
+        e.tip = "Enter opens it; Delete removes it from Places".into();
+        e.delete = Some(Rc::new(move |app: &mut App| {
             let mut all = sites(app);
             if let Some(i) = all.iter().position(|s| *s == me) {
                 all.remove(i);
                 set_sites(app, &all);
             }
-        });
-        let me = site.clone();
-        edits.push(Item {
-            delete: Some(delete.clone()),
-            ..Item::new(
-                "Servers",
-                &format!("Edit {}…", site.name),
-                &site.host,
-                run(move |app| {
-                    let i = sites(app).iter().position(|s| *s == me);
-                    connect_dialog(app, i);
-                }),
-            )
-        });
-        items.push(Item {
-            group: "Servers".into(),
-            label: format!("{} {}", if on { "●" } else { "○" }, site.name),
-            detail: format!("{user}{}{port}", site.host),
-            keys: vec![],
-            action: ItemAction::Go(url.clone()),
-            delete: Some(delete),
-        });
-        if on {
+        }));
+        if is_open(&url) {
             let u = url.clone();
-            items.push(Item::new("Servers", "    ⏏ Disconnect", "", run(move |app| disconnect(app, u.clone()))));
+            m.item("⏏ Disconnect", "", move |app| disconnect(app, u.clone())).class = super::menu::Class::Sub;
         }
     }
     for url in open.iter().filter(|u| !all.iter().any(|s| same_server(&s.url(), u))) {
         let label = format!("● {}", url.trim_start_matches("sftp://").trim_end_matches('/'));
-        items.push(Item::new("Servers", &label, "connected", ItemAction::Go(format!("{url}~"))));
+        m.item(&label, "", go(format!("{url}~"))).kind = "connected".into();
         let u = url.clone();
-        items.push(Item::new("Servers", "    ⏏ Disconnect", "", run(move |app| disconnect(app, u.clone()))));
+        m.item("⏏ Disconnect", "", move |app| disconnect(app, u.clone())).class = super::menu::Class::Sub;
     }
-    items.push(Item::new("Servers", "Connect to server…", "Ctrl+N", run(|app| connect_dialog(app, None))));
-    items.extend(edits);
+    m.item("Connect to server…", "Ctrl+N", |app| connect_dialog(app, None));
+    if !all.is_empty() {
+        m.item("Edit a saved server…", "", pick_site);
+    }
+    m.sep();
+    m.header("Proton Drive");
     let cli = app.settings.rest.get("protonCli").and_then(Value::as_str).map(str::to_string);
     if crate::proton::proton_status(cli, false).installed {
-        items.push(Item::new("Proton Drive", "My files", "Proton Drive", ItemAction::Go("proton:/my-files".into())));
-        items.push(Item::new("Proton Drive", "Shared with me", "Proton Drive", ItemAction::Go("proton:/shared-with-me".into())));
+        m.item("My files", "", go("proton:/my-files".into())).kind = "Proton Drive".into();
+        m.item("Shared with me", "", go("proton:/shared-with-me".into())).kind = "Proton Drive".into();
+    } else {
+        let e = m.item("Proton Drive", "", |app| app.error(super::prefs::PROTON_MISSING));
+        e.kind = "needs proton-drive".into();
+        e.class = super::menu::Class::Off;
+        e.tip = super::prefs::PROTON_MISSING.into();
     }
-    items
+}
+
+/// Picks a saved server to change its details.
+fn pick_site(app: &mut App) {
+    let all = sites(app);
+    if all.len() == 1 {
+        return connect_dialog(app, Some(0));
+    }
+    let items = all
+        .iter()
+        .enumerate()
+        .map(|(i, s)| Item::new("", &s.name, &s.host, run(move |app| connect_dialog(app, Some(i)))))
+        .collect();
+    let d = Dialog::pick("Edit a saved server", "Type part of a name", "Enter edits the server.", items);
+    app.dialogs.push(d);
 }
 
 /// F4 (or Enter, `open`) on a server's file: downloads it, opens it, and uploads every save.

@@ -107,115 +107,123 @@ pub enum Cmd {
     Popular,
 }
 
-/// Commands, grouped, with their description, for the palette (F1).
-pub const PALETTE: &[(&str, &[(Cmd, &str)])] = &[
+/// One palette row: the command (None for a shortcut that only works in the panels, shown grey),
+/// its description and keys beyond those in the key table.
+pub type PaletteRow = (Option<Cmd>, &'static str, &'static [&'static str]);
+
+/// Commands, grouped, with their description, for the palette (F1), in 0.39.0's order and words.
+/// Features not in the native version yet are left out.
+pub const PALETTE: &[(&str, &[PaletteRow])] = &[
     (
         "Navigation",
         &[
-            (Cmd::Open, "Open folder / file"),
-            (Cmd::Parent, "Parent folder"),
-            (Cmd::Back, "History back"),
-            (Cmd::Forward, "History forward"),
-            (Cmd::Home, "Home folder"),
-            (Cmd::Root, "Root folder"),
-            (Cmd::SwitchPane, "Switch panel"),
-            (Cmd::Swap, "Swap panels"),
-            (Cmd::OpenInLeft, "Open in left panel"),
-            (Cmd::OpenInRight, "Open in right panel"),
-            (Cmd::OpenInOther, "Open folder under the cursor in the other panel"),
-            (Cmd::SyncOther, "Show this folder in the other panel"),
-            (Cmd::FolderHistory, "Folder history of this tab"),
-            (Cmd::Places, "Places & favourites"),
-            (Cmd::FileColors, "File colours: colour files by name"),
-            (Cmd::AudioPlay, "Play / pause the audio in quick view"),
-            (Cmd::AudioLoop, "Loop the audio in quick view on or off"),
-            (Cmd::Connect, "Connect to server (SSH)…"),
-            (Cmd::Popular, "Popular folders (most visited, also from zoxide)"),
-            (Cmd::GoToFile, "Go to file: fuzzy search of every name below this folder"),
-            (Cmd::GoToFolder, "Go to folder: fuzzy, the ones you visit often first"),
-            (Cmd::Favourite, "Add or remove favourite folder"),
-            (Cmd::FocusPath, "Edit path"),
-            (Cmd::Refresh, "Refresh"),
+            (Some(Cmd::Open), "Open folder / file", &[]),
+            (Some(Cmd::Parent), "Parent folder", &[]),
+            (Some(Cmd::Back), "History back", &[]),
+            (Some(Cmd::Forward), "History forward", &[]),
+            (Some(Cmd::Home), "Home folder", &[]),
+            (Some(Cmd::Root), "Root folder", &[]),
+            (Some(Cmd::SwitchPane), "Switch panel", &[]),
+            (Some(Cmd::Swap), "Swap panels", &[]),
+            (Some(Cmd::OpenInLeft), "Open in left panel", &[]),
+            (Some(Cmd::OpenInRight), "Open in right panel", &[]),
+            (Some(Cmd::OpenInOther), "Open folder under the cursor in the other panel", &[]),
+            (Some(Cmd::SyncOther), "Show this folder in the other panel", &[]),
+            (Some(Cmd::FolderHistory), "Folder history of this tab", &[]),
+            (Some(Cmd::Places), "Places, favourites & mounts", &[]),
+            (Some(Cmd::Favourite), "Add or remove favourite folder", &[]),
+            (Some(Cmd::Popular), "Popular folders (most visited, also from zoxide)", &[]),
+            (Some(Cmd::GoToFile), "Go to file: fuzzy search of every name below this folder, like fzf", &[]),
+            (Some(Cmd::GoToFolder), "Go to folder: fuzzy, the ones you visit often first", &[]),
+            (Some(Cmd::FocusPath), "Edit path", &[]),
+            (Some(Cmd::Refresh), "Refresh", &[]),
+            (None, "Quick search (↑↓ next match)", &["Typing"]),
         ],
     ),
     (
         "Selection",
         &[
-            (Cmd::ToggleSel, "Select and move down"),
-            (Cmd::ToggleSelSize, "Select (+ folder size)"),
-            (Cmd::SelectAll, "Select all"),
-            (Cmd::SelectPattern, "Select by mask"),
-            (Cmd::DeselectPattern, "Deselect by mask"),
-            (Cmd::InvertSel, "Invert selection"),
-            (Cmd::Escape, "Clear selection"),
-            (Cmd::CopyPaths, "Copy full paths"),
+            (Some(Cmd::ToggleSel), "Select and move down", &[]),
+            (Some(Cmd::ToggleSelSize), "Select (+ folder size); plays audio in quick view", &[]),
+            (None, "Extend selection", &["Shift+↑↓"]),
+            (Some(Cmd::SelectAll), "Select all", &[]),
+            (Some(Cmd::SelectPattern), "Select by mask", &[]),
+            (Some(Cmd::DeselectPattern), "Deselect by mask", &[]),
+            (Some(Cmd::InvertSel), "Invert selection", &[]),
+            (Some(Cmd::Escape), "Clear selection", &[]),
+            (Some(Cmd::CopyPaths), "Copy full paths", &[]),
         ],
     ),
     (
         "Files",
         &[
-            (Cmd::Rename, "Rename"),
-            (Cmd::Pack, "Pack into archive…"),
-            (Cmd::Unpack, "Unpack to the other panel"),
-            (Cmd::ChecksumCreate, "Create checksum file"),
-            (Cmd::ChecksumVerify, "Check checksums, or a file against a hash"),
-            (Cmd::View, "View (lister)"),
-            (Cmd::Edit, "Edit"),
-            (Cmd::NewFile, "New file"),
-            (Cmd::Copy, "Copy to other panel"),
-            (Cmd::CopySame, "Copy in same folder"),
-            (Cmd::Move, "Move / rename"),
-            (Cmd::MkDir, "New folder"),
-            (Cmd::Delete, "Move to Trash"),
-            (Cmd::DeletePerm, "Delete permanently"),
-            (Cmd::CalcAllSizes, "Calculate all folder sizes"),
+            (Some(Cmd::Rename), "Rename", &[]),
+            (Some(Cmd::View), "View (lister)", &[]),
+            (Some(Cmd::Edit), "Edit", &[]),
+            (Some(Cmd::NewFile), "New file", &[]),
+            (Some(Cmd::Copy), "Copy to other panel", &[]),
+            (Some(Cmd::CopySame), "Copy in same folder", &[]),
+            (Some(Cmd::Move), "Move / rename", &[]),
+            (Some(Cmd::MkDir), "New folder", &[]),
+            (Some(Cmd::Delete), "Move to Trash", &[]),
+            (Some(Cmd::DeletePerm), "Delete permanently", &[]),
+            (Some(Cmd::CalcAllSizes), "Calculate all folder sizes", &[]),
+            (Some(Cmd::ChecksumCreate), "Create checksum file (SHA-256, MD5, BLAKE3, SFV…)", &[]),
+            (Some(Cmd::ChecksumVerify), "Verify a checksum file, or a file against a pasted hash", &["Enter on a checksum file"]),
+            (Some(Cmd::Pack), "Pack into an archive (zip, tar.gz, tar.xz, tar.zst, 7z)", &[]),
+            (Some(Cmd::Unpack), "Unpack the archive under the cursor into the other panel", &[]),
+            (None, "Open an archive as a folder (zip, tar.*, 7z, rar, iso)", &["Enter"]),
         ],
     ),
     (
         "Tools",
         &[
-            (Cmd::Terminal, "Terminal here"),
-            (Cmd::Search, "Find files"),
-            (Cmd::Filter, "Filter by file type"),
-            (Cmd::FilterName, "Filter by name (* and ? wildcards)"),
-            (Cmd::QuickView, "Quick view"),
-            (Cmd::FocusCmd, "Command line"),
-            (Cmd::NameToCmd, "Name to command line"),
-            (Cmd::PathToCmd, "Full path to command line"),
+            (Some(Cmd::Terminal), "Terminal here", &[]),
+            (Some(Cmd::Search), "Find files", &[]),
+            (Some(Cmd::Filter), "Filter by file type", &[]),
+            (Some(Cmd::FilterName), "Filter by name (* and ? wildcards)", &[]),
+            (Some(Cmd::Connect), "Connect to a server (SFTP)", &[]),
+            (Some(Cmd::QuickView), "Quick view (plays audio files)", &[]),
+            (Some(Cmd::AudioPlay), "Play or pause audio in quick view", &["Space"]),
+            (Some(Cmd::AudioLoop), "Loop audio in quick view", &[]),
+            (Some(Cmd::FocusCmd), "Command line", &[]),
+            (Some(Cmd::NameToCmd), "Name to command line", &[]),
+            (Some(Cmd::PathToCmd), "Full path to command line", &[]),
         ],
     ),
     (
         "Tabs",
         &[
-            (Cmd::NewTab, "New tab (copy of this one)"),
-            (Cmd::CloseTab, "Close tab"),
-            (Cmd::ReopenTab, "Reopen closed tab"),
-            (Cmd::CloseOtherTabs, "Close other tabs"),
-            (Cmd::TogglePin, "Pin or unpin tab (a pinned tab opens other folders in a new tab)"),
-            (Cmd::NextTab, "Next tab"),
-            (Cmd::PrevTab, "Previous tab"),
-            (Cmd::MoveTabLeft, "Move tab left"),
-            (Cmd::MoveTabRight, "Move tab right"),
-            (Cmd::JumpBack, "Jump back to the tab’s home base"),
-            (Cmd::SetJumpPoint, "Set the jump-back point here"),
+            (Some(Cmd::NewTab), "New tab (copy of this one; or double-click a tab)", &[]),
+            (Some(Cmd::CloseTab), "Close tab", &["Middle-click"]),
+            (Some(Cmd::ReopenTab), "Reopen closed tab", &[]),
+            (Some(Cmd::CloseOtherTabs), "Close other tabs", &[]),
+            (Some(Cmd::TogglePin), "Pin or unpin tab (a pinned tab opens other folders in a new tab)", &[]),
+            (Some(Cmd::NextTab), "Next tab", &[]),
+            (Some(Cmd::PrevTab), "Previous tab", &[]),
+            (Some(Cmd::MoveTabLeft), "Move tab left", &[]),
+            (Some(Cmd::MoveTabRight), "Move tab right", &[]),
+            (Some(Cmd::JumpBack), "Jump back to the tab’s home base", &[]),
+            (Some(Cmd::SetJumpPoint), "Set the jump-back point here", &[]),
         ],
     ),
     (
         "View",
         &[
-            (Cmd::ToggleHidden, "Toggle hidden files"),
-            (Cmd::SortName, "Sort by name"),
-            (Cmd::SortExt, "Sort by extension"),
-            (Cmd::SortDate, "Sort by date"),
-            (Cmd::SortSize, "Sort by size"),
-            (Cmd::ZoomIn, "Zoom in"),
-            (Cmd::ZoomOut, "Zoom out"),
-            (Cmd::ZoomReset, "Reset zoom"),
-            (Cmd::Preferences, "Preferences (themes, zoom, file list)"),
-            (Cmd::Help, "Command palette"),
-            (Cmd::UserGuide, "User guide (PDF)"),
-            (Cmd::About, "About Qommander"),
-            (Cmd::Quit, "Exit"),
+            (Some(Cmd::ToggleHidden), "Toggle hidden files", &[]),
+            (Some(Cmd::SortName), "Sort by name", &[]),
+            (Some(Cmd::SortExt), "Sort by extension", &[]),
+            (Some(Cmd::SortDate), "Sort by date", &[]),
+            (Some(Cmd::SortSize), "Sort by size", &[]),
+            (Some(Cmd::ZoomIn), "Zoom in", &["Ctrl+wheel"]),
+            (Some(Cmd::ZoomOut), "Zoom out", &[]),
+            (Some(Cmd::ZoomReset), "Reset zoom", &[]),
+            (Some(Cmd::Preferences), "Preferences (themes, zoom, file list, file colours, copy defaults)", &[]),
+            (Some(Cmd::FileColors), "File colours", &[]),
+            (Some(Cmd::Help), "Command palette", &[]),
+            (Some(Cmd::UserGuide), "User guide (PDF)", &[]),
+            (Some(Cmd::About), "About Qommander", &[]),
+            (Some(Cmd::Quit), "Exit", &[]),
         ],
     ),
 ];
@@ -828,17 +836,29 @@ pub fn run(app: &mut App, cmd: Cmd) {
             app.load_dir(o, p, LoadOpts::default());
         }
         FolderHistory => app.dialogs.push(Dialog::folder_history(app)),
-        Places => app.dialogs.push(Dialog::places(app)),
+        Places => {
+            let a = app.active;
+            let at = app.menu_anchor(a, true);
+            super::menu::places(app, a, at, true);
+        }
         Favourite => {
             let p = app.tab().path.clone();
-            if let Some(i) = app.settings.favourites.iter().position(|f| *f == p) {
+            if let Some(i) = app.settings.favourites.iter().position(|f| f.path == p) {
                 app.settings.favourites.remove(i);
-                app.toast(format!("Removed from favourites: {}", fmt::tilde(&p)));
+                app.toast(format!("Removed {} from favourites", fmt::tilde(&p)));
+                app.save_soon();
             } else {
-                app.settings.favourites.push(p.clone());
-                app.toast(format!("Added to favourites: {}", fmt::tilde(&p)));
+                // As in 0.39.0: asks for the name it shows under in Places.
+                let name = fmt::base_name(&p).to_string();
+                let name = if name.is_empty() { "/".to_string() } else { name };
+                let d = Dialog::ask("Add to favourites", &format!("Name for {}", fmt::tilde(&p)), &name, move |app, name| {
+                    let name = if name.trim().is_empty() { p.clone() } else { name.trim().to_string() };
+                    app.settings.favourites.push(super::settings::Favourite { name, path: p.clone() });
+                    app.toast(format!("Added {} to favourites (Ctrl+D)", fmt::tilde(&p)));
+                    app.save_soon();
+                });
+                app.dialogs.push(d);
             }
-            app.save_soon();
         }
         FocusPath => {
             let p = app.tab().path.clone();

@@ -363,21 +363,25 @@ pub fn frequent_folders(app: &App) -> Vec<(String, f64)> {
 }
 
 pub fn popular_dialog(app: &mut App) {
-    let items: Vec<Item> = frequent_folders(app)
+    let folders = frequent_folders(app);
+    let top = folders.first().map_or(1.0, |f| f.1.max(1e-9));
+    let items: Vec<Item> = folders
         .into_iter()
         .take(100)
-        .map(|(p, _)| Item {
-            group: String::new(),
-            label: fmt::base_name(&p).to_string(),
-            detail: fmt::tilde(&fmt::parent(&p)),
-            keys: vec![],
-            action: ItemAction::Go(p.clone()),
-            delete: Some(std::rc::Rc::new(move |app: &mut App| hide_popular(app, &p))),
+        .map(|(p, score)| Item {
+            bar: Some((score / top) as f32),
+            look: super::dialogs::Look::Path,
+            delete: Some(std::rc::Rc::new({
+                let p = p.clone();
+                move |app: &mut App| hide_popular(app, &p)
+            })),
+            ..Item::new("", fmt::base_name(&p), &fmt::tilde(&fmt::parent(&p)), ItemAction::Go(p.clone()))
         })
         .collect();
     let d = Dialog::pick(
         "Popular folders",
-        "Ranked by how often and how recently you go there, in Qommander and (through zoxide) in the shell. Enter opens, Delete hides a folder from this list.",
+        "Type part of a path, e.g. “dev lib”",
+        "Ranked by how often and how recently you go there, in Qommander and (through zoxide) in the shell. Enter opens, Ctrl+Enter opens in a new tab, Delete hides a folder from this list.",
         items,
     );
     app.dialogs.push(d);

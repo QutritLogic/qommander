@@ -30,6 +30,8 @@ pub const ON: &str = "q::on";
 pub const SLIM: &str = "q::slim";
 /// Always framed with the border, but not filled until hovered (the zoom buttons).
 pub const FRAMED: &str = "q::framed";
+/// The big search field of a pick list: 14 px text, padded 7 × 10 px.
+pub const SEARCH: &str = "q::search";
 
 /// The look of buttons and fields in `theme`; registered again whenever the theme changes.
 pub fn install(ctx: &egui::Context, theme: &Theme) {
@@ -103,6 +105,10 @@ impl StyleProvider<TextEditStyle> for Look {
         s.atom_layout.text_style.color = t.text;
         // 13 px text at line height 1.4, padded 4 px, with its border: 28 px.
         s.atom_layout.min_size.y = 28.0;
+        if args.has_class(SEARCH) {
+            s.atom_layout.frame.inner_margin = Margin::symmetric(9, 7);
+            s.atom_layout.min_size.y = 36.0;
+        }
         s.hint_text_color = t.muted;
         s
     }

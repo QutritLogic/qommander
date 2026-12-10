@@ -123,6 +123,7 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     let font = FontId::proportional(13.0);
     let mut x = rect.min.x + 4.0;
     let mut action: Option<(usize, &str)> = None;
+    let mut menu_for: Option<(usize, Pos2, bool)> = None;
     let n = app.panes[pi].tabs.len();
     for i in 0..n {
         let t = &app.panes[pi].tabs[i];
@@ -159,34 +160,35 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
             action = Some((i, "close"));
         }
         let pinned = app.panes[pi].tabs[i].pinned;
-        super::widgets::context_menu(&resp, theme, |ui| {
-            use super::widgets::{menu_item, menu_sep};
-            if menu_item(ui, "New tab", "Ctrl+T", theme).clicked() {
-                action = Some((i, "dup"));
-            }
-            if menu_item(ui, if pinned { "Unpin tab" } else { "Pin tab" }, "", theme).clicked() {
-                action = Some((i, "pin"));
-            }
-            if menu_item(ui, "Set jump-back point here", "Ctrl+Shift+J", theme).clicked() {
-                action = Some((i, "jump"));
-            }
-            menu_sep(ui, theme);
-            if menu_item(ui, "Close tab", "Ctrl+W", theme).clicked() {
-                action = Some((i, "close"));
-            }
-            if menu_item(ui, "Close other tabs", "", theme).clicked() {
-                action = Some((i, "others"));
-            }
-            if menu_item(ui, "Reopen closed tab", "Ctrl+Shift+T", theme).clicked() {
-                action = Some((i, "reopen"));
-            }
-        });
+        if resp.secondary_clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            menu_for = Some((i, p, pinned));
+        }
         x += w + 2.0;
     }
     if bar.double_clicked() {
         action = Some((app.panes[pi].cur, "dup"));
     }
-    let Some((i, what)) = action else { return };
+    if let Some((i, at, pinned)) = menu_for {
+        let mut m = super::menu::Menu::new(at);
+        let act = move |what: &'static str| move |app: &mut App| tab_action(app, pi, i, what);
+        m.item("New tab", "Ctrl+T", act("dup"));
+        m.item(if pinned { "Unpin tab" } else { "Pin tab" }, "", act("pin"));
+        m.item("Set jump-back point here", "Ctrl+Shift+J", act("jump"));
+        m.sep();
+        m.item("Close tab", "Ctrl+W", act("close"));
+        m.item("Close other tabs", "", act("others"));
+        m.item("Reopen closed tab", "Ctrl+Shift+T", act("reopen"));
+        app.menu = Some(m);
+    }
+    if let Some((i, what)) = action {
+        tab_action(app, pi, i, what);
+    }
+}
+
+/// What a click or the tab menu does to tab `i` of panel `pi`.
+fn tab_action(app: &mut App, pi: usize, i: usize, what: &str) {
     app.set_active(pi);
     match what {
         "close" => commands::close_tab(app, pi, i),
@@ -227,7 +229,9 @@ fn path_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if ui.add(egui::Button::new("☰").with_class(super::style::SLIM)).on_hover_text("Places, favourites & mounts (Ctrl+D)").clicked() {
+            let b = ui.add(egui::Button::new("☰").with_class(super::style::SLIM)).on_hover_text("Places, favourites & mounts (Ctrl+D)");
+            app.anchors[pi][0] = b.rect.left_bottom() + egui::vec2(0.0, 2.0);
+            if b.clicked() {
                 places = true;
             }
             let free_w = if free.is_empty() { 0.0 } else { galley(ui, &free, FontId::proportional(11.0), theme.muted, 300.0).size().x + 8.0 };
@@ -236,6 +240,7 @@ fn path_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
             let mut text = pane.path_edit.clone().unwrap_or_else(|| pane.tab().path.clone());
             let edit = egui::TextEdit::singleline(&mut text).id(id).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - free_w);
             let r = ui.add(edit);
+            app.anchors[pi][1] = r.rect.left_bottom() + egui::vec2(0.0, 2.0);
             if pane.path_edit.is_some() && !r.has_focus() && !r.lost_focus() && pane.path_focus {
                 r.request_focus();
                 pane.path_focus = false;
@@ -257,7 +262,8 @@ fn path_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     });
     if places {
         app.set_active(pi);
-        commands::run(app, Cmd::Places);
+        let at = app.menu_anchor(pi, false);
+        super::menu::places(app, pi, at, true);
     }
     if let Some(p) = go {
         app.set_active(pi);
@@ -412,9 +418,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
     let mut clicked: Option<(usize, egui::Modifiers, bool)> = None;
     let mut double: Option<usize> = None;
     let mut middle: Option<usize> = None;
-    let mut menu_at: Option<usize> = None;
-    let mut new_tab_at: Option<usize> = None;
-    let menu_info = MenuInfo::of(app.panes[pi].tab());
+    let mut menu_at: Option<(usize, Pos2)> = None;
     // The cursor's outline: --cursor-w wide; in the active panel it phases (fades out and in,
     // ease-in-out, phaseSpeed seconds each way) after 0.5 s, and starts solid again on a move.
     let setting = |k: &str| app.settings.rest.get(k);
@@ -564,14 +568,9 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
             } else if resp.middle_clicked() {
                 middle = row_at(p);
             } else if resp.secondary_clicked() {
-                menu_at = row_at(p);
+                menu_at = row_at(p).map(|i| (i, p));
             }
         }
-        super::widgets::context_menu(&resp, theme, |ui| {
-            if context_menu(ui, &menu_info, theme, cmds) {
-                new_tab_at = Some(app.panes[pi].tab().cursor);
-            }
-        });
         viewport.height()
     });
     app.panes[pi].page_rows = ((out.inner / ROW_H).floor() as usize).saturating_sub(1).max(1);
@@ -621,17 +620,18 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
         app.panes[pi].qs = None;
         app.quick.stale = true;
     }
-    if let Some(i) = menu_at {
+    if let Some((i, at)) = menu_at {
         app.set_active(pi);
         app.panes[pi].tab_mut().cursor = i;
         app.quick.stale = true;
+        app.menu = Some(row_menu(&MenuInfo::of(app.panes[pi].tab()), pi, at));
     }
     if let Some(i) = double {
         app.set_active(pi);
         app.panes[pi].tab_mut().cursor = i;
         cmds.push(Cmd::Open);
     }
-    if let Some(i) = middle.or(new_tab_at) {
+    if let Some(i) = middle {
         let t = app.panes[pi].tab();
         let r = t.row(i).clone();
         if r.is_dir {
@@ -666,47 +666,46 @@ impl MenuInfo {
     }
 }
 
-/// The row menu, as in 0.39.0. Returns true for "Open in new tab".
-fn context_menu(ui: &mut egui::Ui, m: &MenuInfo, theme: &Theme, cmds: &mut Vec<Cmd>) -> bool {
-    use super::widgets::{menu_item, menu_sep};
-    let mut new_tab = false;
-    let mut item = |ui: &mut egui::Ui, label: &str, key: &str, cmd: Cmd| {
-        if menu_item(ui, label, key, theme).clicked() {
-            cmds.push(cmd);
-        }
-    };
-    item(ui, "Open", "Enter", Cmd::Open);
+/// The row menu, as in 0.39.0, at `at`.
+fn row_menu(m: &MenuInfo, pi: usize, at: Pos2) -> super::menu::Menu {
+    let mut menu = super::menu::Menu::new(at);
+    menu.cmd("Open", "Enter", Cmd::Open);
     if m.one == Some(true) {
-        if menu_item(ui, "Open in new tab", "Middle-click", theme).clicked() {
-            new_tab = true;
-        }
-        item(ui, "Open in other panel", "", Cmd::OpenInOther);
+        menu.item("Open in new tab", "Middle-click", move |app| {
+            let t = app.panes[pi].tab();
+            let Some(r) = t.cursor_row().cloned() else { return };
+            let path = if r.up { fmt::parent(&t.path) } else { t.full(&r.name) };
+            app.set_active(pi);
+            commands::add_tab(app);
+            app.load_dir(pi, path, LoadOpts::default());
+        });
+        menu.cmd("Open in other panel", "", Cmd::OpenInOther);
     }
-    item(ui, "View", "F3", Cmd::View);
-    item(ui, "Edit", "F4", Cmd::Edit);
-    menu_sep(ui, theme);
-    item(ui, "Copy to other panel…", "F5", Cmd::Copy);
-    item(ui, "Move to other panel…", "F6", Cmd::Move);
+    menu.cmd("View", "F3", Cmd::View);
+    menu.cmd("Edit", "F4", Cmd::Edit);
+    menu.sep();
+    menu.cmd("Copy to other panel…", "F5", Cmd::Copy);
+    menu.cmd("Move to other panel…", "F6", Cmd::Move);
     if m.archive {
-        item(ui, "Unpack to other panel", "Alt+F9", Cmd::Unpack);
+        menu.cmd("Unpack to other panel", "Alt+F9", Cmd::Unpack);
     }
-    item(ui, "Pack into archive…", "Alt+P", Cmd::Pack);
+    menu.cmd("Pack into archive…", "Alt+P", Cmd::Pack);
     if m.one.is_some() {
-        item(ui, "Rename…", "F2", Cmd::Rename);
+        menu.cmd("Rename…", "F2", Cmd::Rename);
     }
-    item(ui, "Move to Trash", "F8", Cmd::Delete);
-    menu_sep(ui, theme);
-    item(ui, "Copy full path", "Ctrl+Shift+C", Cmd::CopyPaths);
-    menu_sep(ui, theme);
-    item(ui, "Calculate folder sizes", "Alt+Shift+Enter", Cmd::CalcAllSizes);
-    item(ui, "Create checksum file…", "Ctrl+K", Cmd::ChecksumCreate);
+    menu.cmd("Move to Trash", "F8", Cmd::Delete);
+    menu.sep();
+    menu.cmd("Copy full path", "Ctrl+Shift+C", Cmd::CopyPaths);
+    menu.sep();
+    menu.cmd("Calculate folder sizes", "Alt+Shift+Enter", Cmd::CalcAllSizes);
+    menu.cmd("Create checksum file…", "Ctrl+K", Cmd::ChecksumCreate);
     if m.one == Some(false) {
-        item(ui, if m.sum_file { "Verify checksums" } else { "Check against a hash…" }, "Ctrl+Shift+K", Cmd::ChecksumVerify);
+        menu.cmd(if m.sum_file { "Verify checksums" } else { "Check against a hash…" }, "Ctrl+Shift+K", Cmd::ChecksumVerify);
     }
-    item(ui, "New folder…", "F7", Cmd::MkDir);
-    item(ui, "New file…", "Shift+F4", Cmd::NewFile);
-    item(ui, "Open terminal here", "F9", Cmd::Terminal);
-    new_tab
+    menu.cmd("New folder…", "F7", Cmd::MkDir);
+    menu.cmd("New file…", "Shift+F4", Cmd::NewFile);
+    menu.cmd("Open terminal here", "F9", Cmd::Terminal);
+    menu
 }
 
 /// Folder, file or "up" icon, drawn as shapes (no image files needed).

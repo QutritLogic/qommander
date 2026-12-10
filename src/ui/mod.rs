@@ -24,6 +24,8 @@ mod tools;
 mod viewer;
 mod prefs;
 mod widgets;
+mod picklist;
+mod menu;
 
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;
@@ -73,6 +75,10 @@ pub struct App {
     system_dark: bool,
     toasts: Vec<Toast>,
     pub dialogs: Vec<Dialog>,
+    /// The open pop-up menu (row, tab, Places).
+    pub menu: Option<menu::Menu>,
+    /// Where Places opens for each panel: under its ☰ button, under its path.
+    pub anchors: [[egui::Pos2; 2]; 2],
     pub viewer: Option<viewer::Viewer>,
     pub quick: viewer::Quick,
     /// The desktop wants animations (the phasing cursor).
@@ -137,6 +143,8 @@ impl App {
             system_dark,
             toasts: Vec::new(),
             dialogs: Vec::new(),
+            menu: None,
+            anchors: [[egui::Pos2::ZERO; 2]; 2],
             viewer: None,
             quick: viewer::Quick::default(),
             animations: theme::animations_enabled(),
@@ -224,6 +232,11 @@ impl App {
 
     pub fn pane_mut(&mut self) -> &mut Pane {
         &mut self.panes[self.active]
+    }
+
+    /// Where a pop-up for panel `pi` opens: under its path (from the keyboard) or its ☰ button.
+    pub fn menu_anchor(&self, pi: usize, from_keys: bool) -> egui::Pos2 {
+        self.anchors[pi][if from_keys { 1 } else { 0 }]
     }
 
     pub fn tab(&self) -> &Tab {
@@ -537,7 +550,7 @@ impl App {
         let mut cmds = Vec::new();
         let typing = ctx.memory(|m| m.focused().is_some()) && ctx.egui_wants_keyboard_input();
         // An open menu takes the keys (Esc closes it).
-        if typing || !self.dialogs.is_empty() || self.viewer.is_some() || egui::Popup::is_any_open(ctx) {
+        if typing || !self.dialogs.is_empty() || self.viewer.is_some() || self.menu.is_some() || egui::Popup::is_any_open(ctx) {
             return cmds;
         }
         let events = ctx.input(|i| i.events.clone());
@@ -811,6 +824,7 @@ impl eframe::App for App {
         }
 
         let mut cmds = std::mem::take(&mut self.pending);
+        menu::handle_keys(self, &ctx);
         cmds.extend(self.panel_keys(&ctx));
 
         // The stylesheet's #toolbar (padding 4 × 8, a border below), #fkeys (0 6 6), #cmdline
@@ -839,6 +853,7 @@ impl eframe::App for App {
         });
 
         jobs::draw(self, &ctx);
+        menu::draw(self, &ctx);
         dialogs::draw(self, &ctx, &mut cmds);
         self.draw_toasts(&ctx);
 
