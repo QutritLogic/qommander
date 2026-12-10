@@ -6,6 +6,7 @@
 
 mod analyzer;
 mod audio;
+mod audio_multi;
 mod builtin_themes;
 mod colors;
 mod commands;
@@ -72,6 +73,11 @@ pub struct App {
     pub viewer: Option<viewer::Viewer>,
     pub quick: viewer::Quick,
     pub audio: Option<audio::AudioView>,
+    pub multi: Option<audio_multi::Multi>,
+    /// The selected file shown in full instead of the stacked view: (the selection's key, path).
+    pub audio_focus: Option<(String, String)>,
+    /// Where to carry on playing in that full view.
+    pub audio_resume: Option<f64>,
     pub jobs: jobs::JobList,
     cmdline: String,
     cmd_focus: bool,
@@ -129,6 +135,9 @@ impl App {
             viewer: None,
             quick: viewer::Quick::default(),
             audio: None,
+            multi: None,
+            audio_focus: None,
+            audio_resume: None,
             jobs: jobs::JobList::default(),
             cmdline: String::new(),
             cmd_focus: false,

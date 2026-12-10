@@ -333,6 +333,7 @@ pub fn update_quick(app: &mut App) {
     let o = app.other();
     if !app.panes[o].quick_view {
         super::audio::close(app);
+        super::audio_multi::close(app);
         app.quick.content = None;
         app.quick.path.clear();
         return;
@@ -341,15 +342,44 @@ pub fn update_quick(app: &mut App) {
         return;
     };
     let path = if r.up { fmt::parent(&app.tab().path) } else { app.tab().full(&r.name) };
+    // Several selected audio files: stacked, unless one was opened in full; that one then
+    // follows the cursor through the selected files until "back" or the selection changes.
+    let several = super::audio_multi::selected(app);
+    if several.len() > 1 {
+        let base = app.tab().path.clone();
+        let key = super::audio_multi::key_of(&base, &several);
+        let on_selected = several.iter().any(|(n, _)| *n == r.name);
+        let focus = app.audio_focus.as_ref().filter(|(k, _)| *k == key).map(|(_, p)| p.clone());
+        if let Some(fp) = focus {
+            let shown = if on_selected { path.clone() } else { fp };
+            app.audio_focus = Some((key, shown.clone()));
+            if app.audio.as_ref().is_none_or(|v| v.path != shown) {
+                let name = fmt::base_name(&shown).to_string();
+                let size = several.iter().find(|(n, _)| *n == name).map_or(0, |(_, s)| *s);
+                app.quick.path = shown.clone();
+                app.quick.content = Some(Content::Note(String::new()));
+                let resume = app.audio_resume.take();
+                super::audio::open(app, shown, name, size, several.len(), resume);
+            }
+            return;
+        }
+        app.audio_focus = None;
+        app.quick.path = base.clone();
+        app.quick.content = Some(Content::Note(String::new()));
+        super::audio_multi::show(app, &base, several, on_selected.then_some(path));
+        return;
+    }
+    app.audio_focus = None;
+    super::audio_multi::close(app);
     if path == app.quick.path && app.quick.content.is_some() {
         return;
     }
     app.quick.path = path.clone();
     app.quick.seq += 1;
     let seq = app.quick.seq;
-    if !r.is_dir && !r.up && super::audio::is_audio(&r.name) {
+    if !r.is_dir && !r.up && super::audio::is_audio(&r.name) && !fmt::is_proton(&path) {
         app.quick.content = Some(Content::Note(String::new()));
-        super::audio::open(app, path, r.name.clone(), r.size);
+        super::audio::open(app, path, r.name.clone(), r.size, 0, None);
         return;
     }
     super::audio::close(app);

@@ -51,7 +51,8 @@ pub struct AudioView {
     /// The part of the file shown (seconds), None for all of it.
     view: Option<(f64, f64)>,
     region: Option<(f64, f64)>,
-    looping: bool,
+    /// Shown from the stacked view of this many selected files (a way back to it), or 0.
+    back: usize,
     /// Where playback stopped, to continue from there.
     paused_at: f64,
     drag: Option<f64>,
@@ -100,8 +101,9 @@ pub fn close(app: &mut App) {
 }
 
 /// Starts showing `path` (an audio file) in quick view.
-pub fn open(app: &mut App, path: String, name: String, size: u64) {
+pub fn open(app: &mut App, path: String, name: String, size: u64, back: usize, resume: Option<f64>) {
     close(app);
+    super::audio_multi::close(app);
     let cancel = Arc::new(AtomicBool::new(false));
     app.audio = Some(AudioView {
         path: path.clone(),
@@ -113,7 +115,7 @@ pub fn open(app: &mut App, path: String, name: String, size: u64) {
         levels: None,
         view: None,
         region: None,
-        looping: false,
+        back,
         paused_at: 0.0,
         drag: None,
         peaks: None,
@@ -159,7 +161,9 @@ pub fn open(app: &mut App, path: String, name: String, size: u64) {
                             }
                         },
                     );
-                    if app.settings.rest.get("audioAutoplay").and_then(Value::as_bool).unwrap_or(false) {
+                    if let Some(t) = resume {
+                        play(app, t);
+                    } else if setting(app, "audioAutoplay") {
                         play(app, 0.0);
                     }
                 }
@@ -188,6 +192,16 @@ fn markers(info: Option<&Value>) -> Vec<Marker> {
         .collect()
 }
 
+/// A yes/no setting of the audio views (audioAutoplay, audioLoop, audioSpectrogram).
+pub(super) fn setting(app: &App, key: &str) -> bool {
+    app.settings.rest.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub(super) fn set_setting(app: &mut App, key: &str, on: bool) {
+    app.settings.rest.insert(key.into(), on.into());
+    app.save_soon();
+}
+
 fn playing_at(app: &App) -> Option<f64> {
     let rate = app.audio.as_ref()?.rate();
     app.handle.state::<Clip>().position().map(|f| f as f64 / rate)
@@ -195,13 +209,14 @@ fn playing_at(app: &App) -> Option<f64> {
 
 /// Plays from `t` seconds, keeping to the selection when there is one.
 fn play(app: &mut App, t: f64) {
+    let looping = setting(app, "audioLoop");
     let Some(v) = app.audio.as_mut() else { return };
     let Some(pcm) = v.pcm.clone() else { return };
     let rate = v.rate();
     let frames = v.frames();
     let (start, end) = v.region.map_or((0, frames), |(a, b)| ((a * rate) as u64, ((b * rate) as u64).min(frames)));
     let from = ((t * rate) as u64).clamp(start, end.saturating_sub(1).max(start));
-    let span = Span { from, start, end, looping: v.looping };
+    let span = Span { from, start, end, looping };
     v.paused_at = from as f64 / rate;
     if let Err(e) = app.handle.state::<Clip>().play(pcm, span) {
         app.error(e);
@@ -210,6 +225,9 @@ fn play(app: &mut App, t: f64) {
 
 /// Ctrl+P: plays or pauses.
 pub fn toggle_play(app: &mut App) {
+    if app.multi.is_some() {
+        return super::audio_multi::toggle_play(app);
+    }
     let Some(v) = app.audio.as_ref() else { return };
     if let Some(t) = playing_at(app) {
         app.handle.state::<Clip>().stop();
@@ -228,20 +246,22 @@ pub fn toggle_play(app: &mut App) {
 
 /// Ctrl+Shift+P: loop on or off; what plays carries on from where it is.
 pub fn toggle_loop(app: &mut App) {
-    let at = playing_at(app);
-    let Some(v) = app.audio.as_mut() else { return };
-    v.looping = !v.looping;
-    if let Some(t) = at {
+    let on = !setting(app, "audioLoop");
+    set_setting(app, "audioLoop", on);
+    if app.multi.is_some() {
+        return super::audio_multi::loop_changed(app);
+    }
+    if let Some(t) = playing_at(app) {
         play(app, t);
     }
 }
 
 pub fn showing(app: &App) -> bool {
-    app.audio.is_some()
+    app.audio.is_some() || app.multi.is_some()
 }
 
 /// Minimum and maximum per column of `frames` s0..s1, for each of the first two channels.
-fn peaks(pcm: &Pcm, s0: f64, s1: f64, columns: usize) -> Vec<Vec<(f32, f32)>> {
+pub(super) fn peaks(pcm: &Pcm, s0: f64, s1: f64, columns: usize) -> Vec<Vec<(f32, f32)>> {
     let len = pcm.channels.first().map_or(0, Vec::len);
     pcm.channels
         .iter()
@@ -254,34 +274,35 @@ fn peaks(pcm: &Pcm, s0: f64, s1: f64, columns: usize) -> Vec<Vec<(f32, f32)>> {
                     if a >= len {
                         return (0.0, 0.0);
                     }
-                    ch[a..b].iter().fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)))
+                    // From the sample before: zoomed in, the columns join up into a line.
+                    ch[a.saturating_sub(1)..b].iter().fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)))
                 })
                 .collect()
         })
         .collect()
 }
 
-fn fmt_time(t: f64) -> String {
+pub(super) fn fmt_time(t: f64) -> String {
     let t = t.max(0.0);
     let m = (t / 60.0).floor();
     format!("{}:{:06.3}", m as u64, t - m * 60.0)
 }
 
-fn fmt_hz(f: f64) -> String {
+pub(super) fn fmt_hz(f: f64) -> String {
     if f >= 1000.0 { format!("{:.*} kHz", if f >= 10_000.0 { 1 } else { 2 }, f / 1000.0) } else { format!("{} Hz", f.round()) }
 }
 
-fn fmt_rate(hz: f64) -> String {
+pub(super) fn fmt_rate(hz: f64) -> String {
     let k = hz / 1000.0;
     let s = format!("{k:.3}");
     format!("{} kHz", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-fn db(x: f64) -> f64 {
+pub(super) fn db(x: f64) -> f64 {
     if x > 0.0 { 20.0 * x.log10() } else { f64::NEG_INFINITY }
 }
 
-fn fmt_db(v: f64, unit: &str) -> String {
+pub(super) fn fmt_db(v: f64, unit: &str) -> String {
     if v == f64::NEG_INFINITY {
         return format!("−∞ {unit}");
     }
@@ -299,7 +320,7 @@ fn fmt_db(v: f64, unit: &str) -> String {
     )
 }
 
-fn channels_name(n: u64) -> String {
+pub(super) fn channels_name(n: u64) -> String {
     match n {
         1 => "mono".into(),
         2 => "stereo".into(),
@@ -307,7 +328,7 @@ fn channels_name(n: u64) -> String {
     }
 }
 
-fn bits_name(m: &Value) -> String {
+pub(super) fn bits_name(m: &Value) -> String {
     match m["bitDepth"].as_u64() {
         Some(b) if m["codec"].as_str().is_some_and(|c| c.contains("float")) => format!("{b}-bit float"),
         Some(b) => format!("{b}-bit"),
@@ -352,13 +373,20 @@ fn ramp(theme: &super::theme::Theme) -> Vec<Color32> {
 }
 
 pub fn draw(app: &mut App, ui: &mut egui::Ui) {
+    if app.multi.is_some() {
+        return super::audio_multi::draw(app, ui);
+    }
     let Some(mut v) = app.audio.take() else { return };
     let theme = app.theme.clone();
     let clip_pos = app.handle.state::<Clip>().position().map(|f| f as f64 / v.rate());
-    let spectro = app.settings.rest.get("audioSpectrogram").and_then(Value::as_bool).unwrap_or(false);
+    let spectro = setting(app, "audioSpectrogram");
     let mut act: Option<Box<dyn FnOnce(&mut App)>> = None;
 
     ui.horizontal(|ui| {
+        if v.back > 0 && ui.button(format!("← All {} files", v.back)).on_hover_text("Back to all the selected files").clicked() {
+            app.audio_focus = None;
+            app.quick.stale = true;
+        }
         ui.label(RichText::new(&v.name).strong());
         ui.add(egui::Label::new(RichText::new(summary(&v)).size(11.5).color(theme.muted)).truncate());
     });
@@ -428,6 +456,26 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
             for (li, lane) in lanes.iter().enumerate() {
                 let mid = rect.top() + lane_h * (li as f32 + 0.5);
                 painter.line_segment([Pos2::new(rect.left(), mid), Pos2::new(rect.right(), mid)], Stroke::new(1.0, theme.border));
+                let started = clip_pos.is_some() || v.paused_at > 0.0;
+                let k = lane_h * 0.47;
+                // Zoomed in to fewer than 1.5 samples a pixel: a line through the samples.
+                if (e - s) * rate < rect.width() as f64 * 1.5 {
+                    let ch = &pcm.channels[li.min(pcm.channels.len() - 1)];
+                    let (i0, i1) = (((s * rate).floor() as usize).saturating_sub(1), ((e * rate).ceil() as usize + 1).min(ch.len()));
+                    let pts: Vec<Pos2> = (i0..i1).map(|i| Pos2::new(x_of(i as f64 / rate), mid - ch[i].clamp(-1.0, 1.0) * k)).collect();
+                    let cut = if started { pts.partition_point(|p| p.x <= px) } else { 0 };
+                    let (done, rest) = pts.split_at(cut);
+                    let muted = theme.fade(theme.text, 0.45);
+                    painter.add(egui::Shape::line(done.iter().chain(rest.first()).copied().collect(), Stroke::new(1.25, theme.accent)));
+                    painter.add(egui::Shape::line(rest.to_vec(), Stroke::new(1.25, muted)));
+                    if rect.width() as f64 / ((e - s) * rate) > 6.0 {
+                        // Far enough in to see each sample: a dot on it.
+                        for p in &pts {
+                            painter.circle_filled(*p, 1.5, if p.x <= px && started { theme.accent } else { muted });
+                        }
+                    }
+                    continue;
+                }
                 for (c, &(lo, hi)) in lane.iter().enumerate() {
                     let x = rect.left() + c as f32 + 0.5;
                     let col = if x <= px && (clip_pos.is_some() || v.paused_at > 0.0) { theme.accent } else { theme.fade(theme.text, 0.45) };
@@ -500,7 +548,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                 (a + d, b + d)
             } else {
                 let k = (-(delta.y as f64) * 0.004).exp();
-                let new = (span * k).clamp((256.0 / v.rate()).min(dur), dur);
+                let new = (span * k).clamp((64.0 / v.rate()).min(dur), dur);
                 let at = t_of(pos.x);
                 let f = (at - a) / span;
                 let na = (at - f * new).clamp(0.0, dur - new);
@@ -577,17 +625,15 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         {
             act = Some(Box::new(toggle_play));
         }
-        if ui.add(egui::Button::new("⟲ Loop").selected(v.looping)).on_hover_text("Loop (Ctrl+Shift+P)").clicked() {
+        if ui.add(egui::Button::new("⟲ Loop").selected(setting(app, "audioLoop"))).on_hover_text("Loop (Ctrl+Shift+P)").clicked() {
             act = Some(Box::new(toggle_loop));
         }
         if ui.add(egui::Button::new("Spectrogram").selected(spectro)).on_hover_text("Show frequency over time instead of the waveform").clicked() {
-            app.settings.rest.insert("audioSpectrogram".into(), (!spectro).into());
-            app.save_soon();
+            set_setting(app, "audioSpectrogram", !spectro);
         }
-        let mut auto = app.settings.rest.get("audioAutoplay").and_then(Value::as_bool).unwrap_or(false);
+        let mut auto = setting(app, "audioAutoplay");
         if ui.checkbox(&mut auto, "Auto-play").on_hover_text("Start playing when the cursor moves to an audio file").changed() {
-            app.settings.rest.insert("audioAutoplay".into(), auto.into());
-            app.save_soon();
+            set_setting(app, "audioAutoplay", auto);
         }
         if let Some((a, b)) = v.view {
             ui.label(RichText::new(format!("{:.0}×", v.duration() / (b - a))).size(11.5).color(theme.muted));
@@ -892,5 +938,6 @@ mod tests {
         assert!(is_audio("Kick.WAV") && !is_audio("notes.txt"));
         let pcm = Pcm { channels: vec![vec![0.0, 0.5, -0.25, 1.0]], rate: 4, bits: 16 };
         assert_eq!(peaks(&pcm, 0.0, 4.0, 2), vec![vec![(0.0, 0.5), (-0.25, 1.0)]]);
+        assert_eq!(peaks(&pcm, 1.0, 3.0, 2), vec![vec![(0.0, 0.5), (-0.25, 0.5)]]);
     }
 }
