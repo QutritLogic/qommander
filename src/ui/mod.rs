@@ -542,7 +542,14 @@ impl App {
                                 consumed.push((*key, *modifiers));
                                 continue;
                             }
-                            _ => self.pane_mut().qs = None,
+                            // A letter comes as a key and as text: only keys that do something
+                            // else (commands, Ctrl/Alt) end the search.
+                            _ => {
+                                let plain = !(modifiers.ctrl || modifiers.alt || modifiers.command);
+                                if !plain || commands::for_key(*key, *modifiers).is_some() {
+                                    self.pane_mut().qs = None;
+                                }
+                            }
                         }
                     }
                     if let Some(cmd) = commands::for_key(*key, *modifiers) {
