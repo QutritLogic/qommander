@@ -33,7 +33,9 @@ pub enum Kind {
     Confirm { text: String, ok: String, danger: bool, on_ok: Option<OnOk> },
     Errors { items: Vec<(String, String)> },
     Transfer { op: String, sources: Vec<String>, dest: String, conflict: String, verify: String, first: bool, src_dir: String },
-    Pick { hint: String, items: Vec<Item>, query: String, cur: usize, first: bool },
+    Pick { hint: String, items: Vec<Item>, query: String, cur: usize, first: bool, removable: bool },
+    Find(Box<super::finders::Find>),
+    Fuzzy(Box<super::finders::Fuzzy>),
     Preferences { section: usize },
     About,
 }
@@ -43,7 +45,7 @@ pub struct Dialog {
     pub kind: Kind,
 }
 
-enum Outcome {
+pub enum Outcome {
     Keep,
     Close,
     /// Closes and then runs this.
@@ -72,8 +74,8 @@ impl Dialog {
         Dialog { title, kind: Kind::Transfer { op: op.into(), sources, dest, conflict, verify, first: true, src_dir } }
     }
 
-    fn pick(title: &str, hint: &str, items: Vec<Item>) -> Dialog {
-        Dialog { title: title.into(), kind: Kind::Pick { hint: hint.into(), items, query: String::new(), cur: 0, first: true } }
+    pub fn pick(title: &str, hint: &str, items: Vec<Item>) -> Dialog {
+        Dialog { title: title.into(), kind: Kind::Pick { hint: hint.into(), items, query: String::new(), cur: 0, first: true, removable: false } }
     }
 
     pub fn palette() -> Dialog {
@@ -152,14 +154,16 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     };
     let id = egui::Id::unique(("dialog", app.dialogs.len()));
     let mut outcome = Outcome::Keep;
-    let wide = matches!(d.kind, Kind::Pick { .. } | Kind::Preferences { .. } | Kind::Errors { .. });
+    let wide = matches!(d.kind, Kind::Pick { .. } | Kind::Preferences { .. } | Kind::Errors { .. } | Kind::Find(_) | Kind::Fuzzy(_));
     let modal = egui::Modal::new(id).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
         ui.set_width(if wide { 620.0 } else { 440.0 });
         ui.label(RichText::new(&d.title).heading().strong());
         ui.add_space(8.0);
         outcome = body(app, ui, &mut d.kind, cmds);
     });
-    if matches!(outcome, Outcome::Keep) && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
+    // Find files takes Esc itself while it searches (it stops the search).
+    let busy = matches!(&d.kind, Kind::Find(f) if f.busy());
+    if matches!(outcome, Outcome::Keep) && !busy && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
         outcome = Outcome::Close;
     }
     match outcome {
@@ -276,7 +280,9 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
                 return Outcome::Close;
             }
         }
-        Kind::Pick { hint, items, query, cur, first } => {
+        Kind::Find(f) => return super::finders::draw_find(app, ui, f),
+        Kind::Fuzzy(f) => return super::finders::draw_fuzzy(app, ui, f),
+        Kind::Pick { hint, items, query, cur, first, removable } => {
             let r = ui.add(egui::TextEdit::singleline(query).hint_text("Type to filter").desired_width(f32::INFINITY));
             if *first {
                 r.request_focus();
@@ -312,14 +318,17 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             }
             ui.add_space(6.0);
             let mut picked: Option<ItemAction> = None;
+            let grouped = items.iter().any(|it| !it.group.is_empty());
             egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
                 let mut prev_group = "";
                 for (i, it) in shown.iter().enumerate() {
                     let selected = i == *cur;
                     let resp = ui
                         .horizontal(|ui| {
-                            let g = if it.group != prev_group { it.group.as_str() } else { "" };
-                            ui.add_sized([90.0, 20.0], egui::Label::new(RichText::new(g).color(theme.muted).size(11.5)).truncate());
+                            if grouped {
+                                let g = if it.group != prev_group { it.group.as_str() } else { "" };
+                                ui.add_sized([90.0, 20.0], egui::Label::new(RichText::new(g).color(theme.muted).size(11.5)).truncate());
+                            }
                             ui.label(RichText::new(&it.label).color(if selected { theme.accent } else { theme.text }));
                             if !it.detail.is_empty() {
                                 ui.label(RichText::new(&it.detail).color(theme.muted).size(11.5));
@@ -351,6 +360,11 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             ui.label(RichText::new(hint.as_str()).size(11.5).color(theme.muted));
             if enter && let Some(it) = shown.get(*cur) {
                 picked = Some(it.action.clone());
+            }
+            let delete = *removable && ui.input(|i| i.key_pressed(Key::Delete));
+            if delete && let Some(ItemAction::Go(p)) = shown.get(*cur).map(|it| it.action.clone()) {
+                super::finders::hide_popular(app, &p);
+                items.retain(|it| !matches!(&it.action, ItemAction::Go(q) if *q == p));
             }
             if let Some(action) = picked {
                 return match action {

@@ -160,6 +160,12 @@ pub fn open_viewer(app: &mut App) {
     reload_viewer(app);
 }
 
+/// Opens the lister on any file (e.g. a Find files hit).
+pub fn open_path(app: &mut App, path: String) {
+    app.viewer = Some(Viewer { path, hex: false, content: Content::Loading, seq: 0 });
+    reload_viewer(app);
+}
+
 fn reload_viewer(app: &mut App) {
     let Some(v) = app.viewer.as_mut() else { return };
     v.seq += 1;

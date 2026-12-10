@@ -243,21 +243,21 @@ pub struct Fuzzy {
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
-    path: String,
-    text: String,
-    is_dir: bool,
+    pub path: String,
+    pub text: String,
+    pub is_dir: bool,
     /// Matched characters of `text` (char positions), for highlighting.
-    indices: Vec<u32>,
+    pub indices: Vec<u32>,
 }
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
-    hits: Vec<Hit>,
-    matched: u32,
-    total: u32,
-    scanning: bool,
-    capped: bool,
+    pub hits: Vec<Hit>,
+    pub matched: u32,
+    pub total: u32,
+    pub scanning: bool,
+    pub capped: bool,
 }
 
 /// A full path as shown, with ~ for the home folder.

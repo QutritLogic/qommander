@@ -91,6 +91,9 @@ pub enum Cmd {
     ZoomReset,
     UserGuide,
     About,
+    GoToFile,
+    GoToFolder,
+    Popular,
 }
 
 /// Commands, grouped, with their description, for the palette (F1).
@@ -112,6 +115,9 @@ pub const PALETTE: &[(&str, &[(Cmd, &str)])] = &[
             (Cmd::SyncOther, "Show this folder in the other panel"),
             (Cmd::FolderHistory, "Folder history of this tab"),
             (Cmd::Places, "Places & favourites"),
+            (Cmd::Popular, "Popular folders (most visited, also from zoxide)"),
+            (Cmd::GoToFile, "Go to file: fuzzy search of every name below this folder"),
+            (Cmd::GoToFolder, "Go to folder: fuzzy, the ones you visit often first"),
             (Cmd::Favourite, "Add or remove favourite folder"),
             (Cmd::FocusPath, "Edit path"),
             (Cmd::Refresh, "Refresh"),
@@ -286,6 +292,9 @@ fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
         (K::F5, C, SortDate),
         (K::F6, C, SortSize),
         (K::Enter, Modifiers { alt: true, shift: true, ..Default::default() }, CalcAllSizes),
+        (K::G, C, GoToFile),
+        (K::C, A, GoToFolder),
+        (K::ArrowDown, A, Popular),
     ]
 }
 
@@ -677,7 +686,10 @@ pub fn run(app: &mut App, cmd: Cmd) {
             }
         }
         Quit => app.quit = true,
-        Search => app.toast("Find files comes in a later step of the native version"),
+        Search => super::finders::find_dialog(app),
+        GoToFile => super::finders::fuzzy_dialog(app, false),
+        GoToFolder => super::finders::fuzzy_dialog(app, true),
+        Popular => super::finders::popular_dialog(app),
         Filter | FilterName => {
             let p = app.pane_mut();
             p.filter_open = true;

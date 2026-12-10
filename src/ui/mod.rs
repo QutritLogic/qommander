@@ -7,6 +7,7 @@
 mod builtin_themes;
 mod commands;
 mod dialogs;
+mod finders;
 pub mod fmt;
 mod jobs;
 mod list;
@@ -448,6 +449,7 @@ impl App {
                 }
             }
             "themes-changed" => self.reload_themes(),
+            "search-result" | "search-done" => finders::search_event(self, &e.name, &e.payload),
             "open-path" => {
                 let dir = e.payload["dir"].as_str().unwrap_or("~").to_string();
                 let focus = e.payload["focus"].as_str().map(str::to_string);
@@ -682,6 +684,7 @@ impl eframe::App for App {
         while let Ok(done) = self.done_rx.try_recv() {
             done(self);
         }
+        finders::close_finished(self);
         let now = Instant::now();
         for pi in 0..2 {
             if let Some(at) = self.reload_at[pi] {
