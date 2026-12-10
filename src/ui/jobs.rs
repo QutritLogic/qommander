@@ -35,6 +35,86 @@ pub struct Finished {
     pub summary: String,
     pub cancelled: bool,
     pub failed: Vec<(String, String)>,
+    /// For retrying: the job's op and verify, and each failed (src, dst, error).
+    pub op: String,
+    pub verify: Value,
+    pub pairs: Vec<(String, String, String)>,
+}
+
+/// "N items could not be copied": pick which to try again.
+pub struct Failures {
+    op: String,
+    verify: Value,
+    rows: Vec<(String, String, String, bool)>,
+}
+
+pub fn failures_dialog(app: &mut super::App, d: Finished) {
+    let (_, past) = word(&d.op);
+    let title = format!("{} item(s) could not be {}", d.pairs.len(), past.to_lowercase());
+    let rows = d.pairs.into_iter().map(|(s, t, e)| (s, t, e, true)).collect();
+    let f = Failures { op: d.op, verify: d.verify, rows };
+    app.dialogs.push(super::dialogs::Dialog { title, kind: super::dialogs::Kind::Failures(Box::new(f)) });
+}
+
+pub fn draw_failures(app: &mut super::App, ui: &mut eframe::egui::Ui, f: &mut Failures) -> super::dialogs::Outcome {
+    use super::dialogs::Outcome;
+    use eframe::egui::{self, RichText};
+    let theme = app.theme.clone();
+    let mut all = f.rows.iter().all(|r| r.3);
+    if ui.checkbox(&mut all, "All").changed() {
+        f.rows.iter_mut().for_each(|r| r.3 = all);
+    }
+    egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::Grid::new("failures").num_columns(3).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
+            for (src, _, err, on) in &mut f.rows {
+                ui.checkbox(on, "");
+                // The name first (a long path would hide it), the whole path on hover.
+                let name = if src.is_empty() { "Job".to_string() } else { fmt::base_name(src).to_string() };
+                ui.add_sized([260.0, 18.0], egui::Label::new(name).truncate()).on_hover_text(fmt::tilde(src));
+                ui.label(RichText::new(err.as_str()).color(theme.danger).size(12.0));
+                ui.end_row();
+            }
+        });
+    });
+    let retryable = (f.op == "copy" || f.op == "move") && f.rows.iter().any(|r| !r.0.is_empty());
+    ui.add_space(6.0);
+    let moved = if f.op == "move" { "; folders containing failed files were left in place" } else { "" };
+    let again = if retryable { " Retrying replaces any partial output at the destination." } else { "" };
+    ui.label(RichText::new(format!("Everything else finished{moved}.{again}")).size(11.5).color(theme.muted));
+    ui.add_space(10.0);
+    let mut out = Outcome::Keep;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if retryable {
+            let b = egui::Button::new(RichText::new("Retry selected").color(theme.on_accent).strong())
+                .fill(theme.accent)
+                .min_size(egui::vec2(110.0, 26.0));
+            if ui.add(b).clicked() {
+                let pairs: Vec<Value> =
+                    f.rows.iter().filter(|r| r.3 && !r.0.is_empty()).map(|r| serde_json::json!({ "src": r.0, "dst": r.1 })).collect();
+                let (op, verify) = (f.op.clone(), f.verify.clone());
+                out = Outcome::Then(Box::new(move |app| retry(app, &op, verify, pairs)));
+            }
+        }
+        if ui.add(egui::Button::new("Close").min_size(egui::vec2(80.0, 26.0))).clicked() {
+            out = Outcome::Close;
+        }
+    });
+    out
+}
+
+fn retry(app: &mut super::App, op: &str, verify: Value, pairs: Vec<Value>) {
+    use crate::bus::Manager;
+    if pairs.is_empty() {
+        return;
+    }
+    let opv: Result<crate::transfer::Op, _> = serde_json::from_value(op.into());
+    let pv: Result<Vec<crate::jobs::Pair>, _> = serde_json::from_value(Value::Array(pairs.clone()));
+    let (Ok(opv), Ok(pv)) = (opv, pv) else { return };
+    let verify: Option<crate::hash::Algo> = serde_json::from_value(verify).ok().flatten();
+    let jobs = app.handle.state::<crate::jobs::Jobs>();
+    let id =
+        crate::jobs::start_transfer(app.handle.clone(), jobs, opv, Vec::new(), String::new(), crate::transfer::Conflict::Overwrite, verify, Some(pv));
+    app.jobs.track(id, op, pairs.len());
 }
 
 #[derive(Default)]
@@ -135,7 +215,10 @@ impl JobList {
         if verified > 0 {
             summary.push_str(&format!(", {verified} verified"));
         }
-        Some(Finished { title: past.to_string(), summary, cancelled: d["cancelled"].as_bool().unwrap_or(false), failed })
+        let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let pairs = d["failed"].as_array().map(|a| a.iter().map(|f| (s(f, "src"), s(f, "dst"), s(f, "error"))).collect()).unwrap_or_default();
+        let cancelled = d["cancelled"].as_bool().unwrap_or(false);
+        Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d["verify"].clone(), pairs })
     }
 }
 

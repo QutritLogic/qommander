@@ -47,6 +47,8 @@ pub enum Kind {
     Fuzzy(Box<super::finders::Fuzzy>),
     Tool(Box<super::tools::Tool>),
     Server(Box<super::servers::Server>),
+    Colors(Box<super::colors::Colors>),
+    Failures(Box<super::jobs::Failures>),
     Preferences { section: usize },
     About,
 }
@@ -173,7 +175,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     };
     let id = egui::Id::unique(("dialog", app.dialogs.len(), d.title.clone()));
     let mut outcome = Outcome::Keep;
-    let wide = matches!(d.kind, Kind::Pick { .. } | Kind::Preferences { .. } | Kind::Errors { .. } | Kind::Find(_) | Kind::Fuzzy(_));
+    let wide = matches!(
+        d.kind,
+        Kind::Pick { .. } | Kind::Preferences { .. } | Kind::Errors { .. } | Kind::Find(_) | Kind::Fuzzy(_) | Kind::Colors(_) | Kind::Failures(_)
+    );
     let modal = egui::Modal::new(id).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
         ui.set_width(if wide { 620.0 } else { 440.0 });
         ui.label(RichText::new(&d.title).heading().strong());
@@ -288,11 +293,18 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
                     return Outcome::Keep;
                 }
                 let (op, sources, conflict, verify) = (op.clone(), std::mem::take(sources), conflict.clone(), verify.clone());
+                let from = src_dir.clone();
                 return Outcome::Then(Box::new(move |app| {
                     app.settings.conflict = conflict.clone();
                     app.settings.verify = verify.clone();
                     app.save_soon();
                     commands::start_transfer(app, &op, sources, dest, &conflict, &verify);
+                    // The files are on their way: the panel they came from starts afresh.
+                    for p in &mut app.panes {
+                        if p.tab().path == from {
+                            p.tab_mut().selected.clear();
+                        }
+                    }
                 }));
             }
             if cancel {
@@ -302,6 +314,8 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         Kind::Find(f) => return super::finders::draw_find(app, ui, f),
         Kind::Tool(t) => return super::tools::draw(app, ui, t),
         Kind::Server(s) => return super::servers::draw(app, ui, s),
+        Kind::Colors(c) => return super::colors::draw(app, ui, c),
+        Kind::Failures(f) => return super::jobs::draw_failures(app, ui, f),
         Kind::Fuzzy(f) => return super::finders::draw_fuzzy(app, ui, f),
         Kind::Pick { hint, items, query, cur, first } => {
             let before = query.clone();
@@ -526,6 +540,9 @@ fn preferences(app: &mut App, ui: &mut egui::Ui, section: &mut usize) -> Outcome
             changed |= ui.checkbox(&mut s.mkdir_enter, "F7 enters the new folder").changed();
             changed |= ui.checkbox(&mut s.syntax_colors, "Syntax colours in quick view and F3").changed();
             changed |= ui.checkbox(&mut s.line_numbers, "Line numbers in F3").changed();
+            if ui.button("File colours…").clicked() {
+                return Outcome::Then(Box::new(super::colors::dialog));
+            }
             ui.horizontal(|ui| {
                 ui.label("Terminal command (empty: the desktop's default):");
                 changed |= ui.text_edit_singleline(&mut s.terminal).changed();

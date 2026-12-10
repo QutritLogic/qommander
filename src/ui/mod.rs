@@ -5,6 +5,7 @@
 //! through `crate::bus`.
 
 mod builtin_themes;
+mod colors;
 mod commands;
 mod dialogs;
 mod finders;
@@ -61,6 +62,7 @@ pub struct App {
     pub panes: [Pane; 2],
     pub active: usize,
     pub theme: Theme,
+    color_rules: colors::Rules,
     themes: Catalogue,
     system_dark: bool,
     toasts: Vec<Toast>,
@@ -116,6 +118,7 @@ impl App {
             panes,
             active,
             theme,
+            color_rules: colors::Rules::new(&stored.settings.file_colors),
             themes,
             system_dark,
             toasts: Vec::new(),
@@ -435,15 +438,16 @@ impl App {
         if r.is_dir {
             return None;
         }
-        for rule in &self.settings.file_colors {
-            if rule.mask.trim().is_empty() {
-                continue;
-            }
-            if fmt::Masks::types(&rule.mask.replace(';', " ")).matches(&r.name) {
-                return if rule.color == "none" { None } else { self.theme.file_color(&rule.color) };
-            }
+        match self.color_rules.color_of(&r.name) {
+            None | Some("none") => None,
+            Some(c) => self.theme.file_color(c),
         }
-        None
+    }
+
+    /// The file colour rules changed (the editor saved them).
+    pub fn colors_changed(&mut self) {
+        self.color_rules = colors::Rules::new(&self.settings.file_colors);
+        self.save_soon();
     }
 
     // ── events from the backend ────────────────────────────────────────
@@ -497,7 +501,7 @@ impl App {
 
     fn job_finished(&mut self, d: jobs::Finished) {
         if !d.failed.is_empty() {
-            self.dialogs.push(Dialog::errors(&format!("{} — {} failed", d.title, d.failed.len()), d.failed));
+            jobs::failures_dialog(self, d);
         } else if d.cancelled {
             self.toast(format!("{} cancelled", d.title));
         } else {
