@@ -17,13 +17,16 @@ pub enum Content {
     Text { lines: Vec<Vec<Run>>, syntax: String, truncated: bool, size: u64 },
     Hex { lines: Vec<String>, truncated: bool, size: u64 },
     Image { texture: egui::TextureHandle, size: [usize; 2], bytes: u64 },
-    Folder { path: String, size: Option<(u64, u64, u64)> },
+    /// A folder in quick view: its name, size once counted, and "Modified …\nmode".
+    Folder { path: String, size: Option<(u64, u64, u64)>, info: String },
     Note(String),
 }
 
 pub struct Viewer {
     pub path: String,
     pub hex: bool,
+    /// Long lines wrap (W).
+    pub wrap: bool,
     pub content: Content,
     seq: u64,
 }
@@ -156,13 +159,13 @@ pub fn open_viewer(app: &mut App) {
         return;
     }
     let path = app.tab().full(&r.name);
-    app.viewer = Some(Viewer { path, hex: false, content: Content::Loading, seq: 0 });
+    app.viewer = Some(Viewer { path, hex: false, wrap: false, content: Content::Loading, seq: 0 });
     reload_viewer(app);
 }
 
 /// Opens the lister on any file (e.g. a Find files hit).
 pub fn open_path(app: &mut App, path: String) {
-    app.viewer = Some(Viewer { path, hex: false, content: Content::Loading, seq: 0 });
+    app.viewer = Some(Viewer { path, hex: false, wrap: false, content: Content::Loading, seq: 0 });
     reload_viewer(app);
 }
 
@@ -183,67 +186,135 @@ fn reload_viewer(app: &mut App) {
     );
 }
 
-pub fn draw_viewer(app: &mut App, ui: &mut egui::Ui) {
-    let theme = app.theme.clone();
-    let (close, hex, numbers) = ui.input_mut(|i| {
-        let close = i.consume_key(egui::Modifiers::NONE, Key::Escape)
-            || i.consume_key(egui::Modifiers::NONE, Key::F3)
-            || i.consume_key(egui::Modifiers::NONE, Key::F10)
-            || i.consume_key(egui::Modifiers::NONE, Key::Q);
-        (close, i.consume_key(egui::Modifiers::NONE, Key::H), i.consume_key(egui::Modifiers::NONE, Key::L))
-    });
-    if close {
-        app.viewer = None;
+/// The lister, as 0.39.0 shows it: a wide dialog titled with the file's name, the contents in a
+/// framed box, a line of keys and the buttons. T text, H hex, W wrap, L line numbers, N/P the
+/// next or previous file, Esc, F3 or Q close.
+pub fn draw_viewer(app: &mut App, ctx: &egui::Context) {
+    if app.viewer.is_none() {
         return;
     }
-    if hex {
-        if let Some(v) = app.viewer.as_mut() {
-            v.hex = !v.hex;
+    #[derive(PartialEq)]
+    enum Do {
+        Nothing,
+        Close,
+        Hex(bool),
+        Wrap,
+        Numbers,
+        Step(isize),
+        External,
+    }
+    let mut act = ctx.input_mut(|i| {
+        let mut k = |key: Key| i.consume_key(egui::Modifiers::NONE, key);
+        if k(Key::Escape) || k(Key::F3) || k(Key::Q) {
+            Do::Close
+        } else if k(Key::H) {
+            Do::Hex(true)
+        } else if k(Key::T) {
+            Do::Hex(false)
+        } else if k(Key::W) {
+            Do::Wrap
+        } else if k(Key::L) {
+            Do::Numbers
+        } else if k(Key::N) {
+            Do::Step(1)
+        } else if k(Key::P) {
+            Do::Step(-1)
+        } else {
+            Do::Nothing
         }
-        reload_viewer(app);
-    }
-    if numbers {
-        app.settings.line_numbers = !app.settings.line_numbers;
-        app.save_soon();
-    }
-    let Some(v) = app.viewer.as_ref() else { return };
-    let rect = ui.max_rect();
-    ui.painter().rect(rect, 8.0, theme.pane, egui::Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)));
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(fmt::tilde(&v.path)).monospace().strong());
+    });
+    let theme = app.theme.clone();
+    let numbers = app.settings.line_numbers;
+    let size = super::prefs::size(ctx);
+    let frame = egui::Frame::new()
+        .fill(theme.elev)
+        .stroke(egui::Stroke::new(1.0, theme.border))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(18, 16))
+        .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 50, spread: 0, color: Color32::from_black_alpha(128) });
+    let v = app.viewer.as_ref().unwrap();
+    let title = fmt::base_name(&v.path).to_string();
+    egui::Modal::new(egui::Id::unique("viewer")).frame(frame).backdrop_color(Color32::from_black_alpha(115)).show(ctx, |ui| {
+        ui.set_width(size.x - 38.0);
+        ui.set_height(size.y - 34.0);
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 21.0), egui::Sense::hover());
+        let g = galley(ui, &title, super::fonts::semibold_at(15.0), theme.text, r.width());
+        ui.painter().galley(egui::pos2(r.min.x, r.center().y - g.size().y / 2.0), g, theme.text);
+        ui.add_space(2.0);
+        let hint = "T text · H hex · W wrap · L line numbers · N/P next/previous file · ←/→ page, slide or sheet · Esc close";
+        let body_h = ui.available_height() - 17.0 - 8.0 - 10.0 - 28.0;
+        let (outer, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), body_h), egui::Sense::hover());
+        ui.painter().rect(outer, 6.0, theme.bg, egui::Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+        let inner = outer.shrink(1.0);
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+        body.set_clip_rect(inner);
+        show_content(&mut body, &theme, &v.content, numbers, v.wrap, true, ("viewer", v.path.as_str()));
+        ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(theme.muted)).truncate());
+        ui.add_space(2.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new("Esc closes · H hex · L line numbers").size(11.5).color(theme.muted));
-            ui.label(RichText::new(describe(&v.content)).size(11.5).color(theme.muted));
+            use egui::class::HasClasses;
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if ui.add(egui::Button::new("Close").with_class(super::style::PRIMARY)).clicked() {
+                act = Do::Close;
+            }
+            if ui.button("Open externally").clicked() {
+                act = Do::External;
+            }
+            if ui.button("Wrap").clicked() {
+                act = Do::Wrap;
+            }
+            if ui.button("Text / Hex").clicked() {
+                act = Do::Hex(!v.hex);
+            }
         });
     });
-    ui.separator();
-    let numbers = app.settings.line_numbers;
-    show_content(&mut ui, &theme, &v.content, numbers, true, ("viewer", v.path.as_str()));
-}
-
-fn describe(c: &Content) -> String {
-    match c {
-        Content::Text { lines, syntax, truncated, size } => {
-            let n = lines.len() as u64;
-            let mut s = format!("{} line{} · {}", fmt::thousands(n), if n == 1 { "" } else { "s" }, fmt::size(*size));
-            if !syntax.is_empty() {
-                s = format!("{syntax} · {s}");
+    match act {
+        Do::Nothing => {}
+        Do::Close => app.viewer = None,
+        Do::Hex(h) => {
+            if let Some(v) = app.viewer.as_mut().filter(|v| v.hex != h) {
+                v.hex = h;
+                reload_viewer(app);
             }
-            if *truncated {
-                s.push_str(" · showing the start");
+        }
+        Do::Wrap => {
+            if let Some(v) = app.viewer.as_mut() {
+                v.wrap = !v.wrap;
             }
-            s
         }
-        Content::Hex { size, truncated, .. } => format!("hex · {}{}", fmt::size(*size), if *truncated { " · showing the start" } else { "" }),
-        Content::Image { size, bytes, .. } => {
-            format!("{} × {} · {}", size[0], size[1], fmt::size(*bytes))
+        Do::Numbers => {
+            app.settings.line_numbers = !app.settings.line_numbers;
+            app.save_soon();
         }
-        _ => String::new(),
+        Do::Step(d) => {
+            let t = app.tab();
+            let mut i = t.cursor as isize + d;
+            while i >= 0 && (i as usize) < t.len() {
+                let r = t.row(i as usize);
+                if !r.is_dir && !r.up {
+                    let path = t.full(&r.name);
+                    app.tab_mut().set_cursor(i);
+                    app.quick.stale = true;
+                    if let Some(v) = app.viewer.as_mut() {
+                        v.path = path;
+                    }
+                    reload_viewer(app);
+                    break;
+                }
+                i += d;
+            }
+        }
+        Do::External => {
+            let p = app.viewer.as_ref().map(|v| v.path.clone()).unwrap_or_default();
+            if let Err(e) = crate::system::open_path(p) {
+                app.error(e);
+            }
+        }
     }
 }
 
-fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, keys: bool, id: (&str, &str)) {
+fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wrap: bool, keys: bool, id: (&str, &str)) {
     match c {
         Content::Loading => {
             ui.label(RichText::new("Reading…").color(theme.muted));
@@ -251,29 +322,63 @@ fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, ke
         Content::Note(t) => {
             ui.label(RichText::new(t).color(theme.muted));
         }
-        Content::Folder { path, size } => {
-            ui.label(RichText::new(fmt::tilde(path)).strong());
-            match size {
-                Some((b, f, d)) => ui.label(format!("{} in {} files and {} folders", fmt::size(*b), fmt::thousands(*f), fmt::thousands(*d))),
-                None => ui.label(RichText::new("Counting…").color(theme.muted)),
+        Content::Folder { path, size, info } => {
+            // As 0.39.0's pre: the name, then the size, the counts, the date and the mode.
+            let name = fmt::base_name(path);
+            let text = match size {
+                Some((b, f, d)) => format!("{name}/\n\n{} ({} bytes)\n{f} files, {d} folders\n{info}", fmt::size(*b), fmt::thousands(*b)),
+                None => format!("{name}/\n\nCalculating…"),
             };
+            let lines: Vec<String> = text.lines().map(str::to_string).collect();
+            text_rows(ui, theme, lines.len(), false, false, false, ("folder", path.as_str()), |i| vec![(lines[i].clone(), String::new())]);
         }
         Content::Image { texture, size, .. } => {
-            let avail = ui.available_size();
-            let scale = (avail.x / size[0] as f32).min(avail.y / size[1] as f32).min(1.0);
+            // Fitted and centred, 10 px in, over a checkerboard for transparent parts.
+            let room = ui.max_rect().shrink(10.0);
+            let scale = (room.width() / size[0] as f32).min(room.height() / size[1] as f32).min(1.0);
             let s = egui::vec2(size[0] as f32 * scale, size[1] as f32 * scale);
-            ui.centered_and_justified(|ui| ui.add(egui::Image::new(texture).fit_to_exact_size(s)));
+            let r = egui::Rect::from_center_size(room.center(), s);
+            checkerboard(ui.painter(), r);
+            ui.painter().image(texture.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
         }
-        Content::Hex { lines, .. } => text_rows(ui, theme, lines.len(), false, keys, id, |i| vec![(lines[i].clone(), String::new())]),
-        Content::Text { lines, .. } => text_rows(ui, theme, lines.len(), numbers, keys, id, |i| lines[i].clone()),
+        Content::Hex { lines, .. } => text_rows(ui, theme, lines.len(), false, wrap, keys, id, |i| vec![(lines[i].clone(), String::new())]),
+        Content::Text { lines, .. } => text_rows(ui, theme, lines.len(), numbers, wrap, keys, id, |i| lines[i].clone()),
     }
 }
 
-fn text_rows(ui: &mut egui::Ui, theme: &Theme, n: usize, numbers: bool, keys: bool, id: (&str, &str), line: impl Fn(usize) -> Vec<Run>) {
+/// A 16 px checkerboard (#8884 squares), behind pictures with transparent parts.
+fn checkerboard(p: &egui::Painter, r: egui::Rect) {
+    let c = Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x44);
+    let p = p.with_clip_rect(r);
+    let (x0, y0) = (r.center().x - 8.0 * ((r.width() / 16.0).ceil() + 1.0), r.center().y - 8.0 * ((r.height() / 16.0).ceil() + 1.0));
+    let mut y = y0;
+    let mut row = 0;
+    while y < r.max.y {
+        let mut x = x0 + if row % 2 == 0 { 0.0 } else { 8.0 };
+        while x < r.max.x {
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(8.0, 8.0)), 0.0, c);
+            x += 16.0;
+        }
+        y += 8.0;
+        row += 1;
+    }
+}
+
+/// Text as 0.39.0's pre: 12.5 px mono at line height 1.45, padded 10 × 12 px; line numbers in a
+/// gutter on the left, right-aligned and faded.
+#[allow(clippy::too_many_arguments)]
+fn text_rows(ui: &mut egui::Ui, theme: &Theme, n: usize, numbers: bool, wrap: bool, keys: bool, id: (&str, &str), line: impl Fn(usize) -> Vec<Run>) {
     let font = FontId::monospace(12.5);
-    let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 1.0;
+    let row_h = (12.5f32 * 1.45).round();
     let digits = n.max(1).to_string().len();
+    let ch = ui.painter().layout_no_wrap("0".into(), font.clone(), Color32::WHITE).size().x;
+    let ln_w = ch * digits as f32;
+    let left = if numbers { ln_w + 26.0 } else { 12.0 };
     let mut area = egui::ScrollArea::both().id_salt(id).auto_shrink([false, false]);
+    if wrap {
+        area = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
+    }
     if keys {
         let page = (ui.available_height() / row_h).floor().max(1.0) - 1.0;
         let step = ui.input(|i| {
@@ -308,23 +413,62 @@ fn text_rows(ui: &mut egui::Ui, theme: &Theme, n: usize, numbers: bool, keys: bo
             area = area.vertical_scroll_offset(to);
         }
     }
-    let out = area.show_rows(ui, row_h, n, |ui, range| {
-        for i in range {
-            let mut job = LayoutJob::default();
-            if numbers {
-                job.append(&format!("{:>digits$}  ", i + 1), 0.0, egui::TextFormat::simple(font.clone(), theme.fade(theme.muted, 0.35)));
-            }
-            for (text, class) in line(i) {
-                let mut f = egui::TextFormat::simple(font.clone(), class_color(theme, &class));
-                f.italics = class.split_whitespace().any(|c| c == "c" || c == "i");
-                job.append(&text.replace('\t', "    "), 0.0, f);
-            }
-            job.wrap.max_width = f32::INFINITY;
-            ui.add(egui::Label::new(job).extend());
+    let wrap_w = ui.available_width() - left - 12.0;
+    let draw_line = |ui: &mut egui::Ui, i: usize| {
+        let mut job = LayoutJob::default();
+        for (text, class) in line(i) {
+            let mut f = egui::TextFormat::simple(font.clone(), class_color(theme, &class));
+            f.italics = class.split_whitespace().any(|c| c == "c" || c == "i");
+            f.line_height = Some(row_h);
+            job.append(&text.replace('\t', "    "), 0.0, f);
         }
-    });
+        if job.text.is_empty() {
+            job.append(" ", 0.0, egui::TextFormat { font_id: font.clone(), line_height: Some(row_h), ..Default::default() });
+        }
+        job.wrap.max_width = if wrap { wrap_w } else { f32::INFINITY };
+        let g = ui.painter().layout_job(job);
+        let w = if wrap { wrap_w } else { g.size().x };
+        let (r, _) = ui.allocate_exact_size(egui::vec2(left + w + 12.0, g.size().y.max(row_h)), egui::Sense::hover());
+        if numbers {
+            let num = ui.painter().layout_no_wrap((i + 1).to_string(), font.clone(), theme.muted);
+            let nx = r.min.x + 8.0 + ln_w - num.size().x;
+            ui.painter().galley(egui::pos2(nx, r.min.y + (row_h - num.size().y) / 2.0), num, theme.muted.gamma_multiply(0.7));
+        }
+        ui.painter().galley(egui::pos2(r.min.x + left, r.min.y + (row_h - g.rows.first().map_or(row_h, |rw| rw.height())) / 2.0), g, theme.text);
+    };
+    let out = if wrap {
+        area.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(10.0);
+            for i in 0..n {
+                draw_line(ui, i);
+            }
+            ui.add_space(10.0);
+        })
+    } else {
+        area.show_rows(ui, row_h, n, |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if range.start == 0 {
+                ui.add_space(10.0);
+            }
+            for i in range {
+                draw_line(ui, i);
+            }
+        })
+    };
     let sid = ui.scope_id().with(id).with("offset");
     ui.data_mut(|d| d.insert_temp(sid, out.state.clamped_offset().y));
+}
+
+/// Quick view's status line: "Quick view: path", with the syntax when it is coloured code.
+pub fn quick_status(app: &App) -> String {
+    if app.quick.path.is_empty() {
+        return String::new();
+    }
+    match &app.quick.content {
+        Some(Content::Text { syntax, .. }) if !syntax.is_empty() => format!("Quick view: {} · {syntax}", app.quick.path),
+        _ => format!("Quick view: {}", app.quick.path),
+    }
 }
 
 /// Loads what quick view shows: the file under the active panel's cursor.
@@ -384,14 +528,15 @@ pub fn update_quick(app: &mut App) {
     }
     super::audio::close(app);
     if r.is_dir {
-        app.quick.content = Some(Content::Folder { path: path.clone(), size: None });
+        let info = format!("Modified {}\n{}", fmt::date(r.mtime), fmt::mode(r.is_dir, r.is_link, r.mode));
+        app.quick.content = Some(Content::Folder { path: path.clone(), size: None, info: info.clone() });
         let epoch = seq;
         app.spawn(
             move || crate::fsops::dir_size(path, Some(epoch)),
             move |app, s| {
                 if app.quick.seq == seq {
                     let p = app.quick.path.clone();
-                    app.quick.content = Some(Content::Folder { path: p, size: Some((s.bytes, s.files, s.dirs)) });
+                    app.quick.content = Some(Content::Folder { path: p, size: Some((s.bytes, s.files, s.dirs)), info: info.clone() });
                 }
             },
         );
@@ -419,13 +564,8 @@ pub fn draw_quick(app: &mut App, ui: &mut egui::Ui) {
     }
     match &app.quick.content {
         Some(c) => {
-            let d = describe(c);
-            if !d.is_empty() {
-                let g = galley(ui, &d, FontId::proportional(11.5), theme.muted, ui.available_width());
-                ui.label(egui::WidgetText::Galley(g));
-                ui.add_space(4.0);
-            }
-            show_content(ui, &theme, c, false, false, ("quick", path.as_str()));
+            let numbers = app.settings.line_numbers;
+            show_content(ui, &theme, c, numbers, false, false, ("quick", path.as_str()));
         }
         None => {
             ui.label(RichText::new("Move the cursor in the other panel to see its files here.").color(theme.muted));

@@ -852,12 +852,9 @@ impl eframe::App for App {
             self.command_line(ui);
         });
         egui::CentralPanel::default().frame(bar(egui::Margin::same(6))).show(ui, |ui| {
-            if self.viewer.is_some() {
-                viewer::draw_viewer(self, ui);
-            } else {
-                list::draw_panes(self, ui, &mut cmds);
-            }
+            list::draw_panes(self, ui, &mut cmds);
         });
+        viewer::draw_viewer(self, &ctx);
 
         jobs::draw(self, &ctx);
         menu::draw(self, &ctx);

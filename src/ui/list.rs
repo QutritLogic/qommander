@@ -74,11 +74,11 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
     let list_rect = Rect::from_min_max(avail.min, pos2(avail.max.x, avail.max.y - status_h));
     let status_rect = Rect::from_min_max(pos2(avail.min.x, avail.max.y - status_h), avail.max);
     if app.panes[pi].quick_view {
-        let mut q = ui.new_child(egui::UiBuilder::new().max_rect(list_rect.shrink(6.0)));
+        // 0.39.0's .qview: padded 10 px; text inside it is padded again, as its pre is.
+        let mut q = ui.new_child(egui::UiBuilder::new().max_rect(list_rect.shrink(10.0)));
+        q.set_clip_rect(list_rect);
         super::viewer::draw_quick(app, &mut q);
-        let o = 1 - pi;
-        let name = app.panes[o].tab().cursor_row().map(|r| r.name.clone()).unwrap_or_default();
-        status_line(&ui, status_rect, &theme, &format!("Quick view: {name}"));
+        status_line(&ui, status_rect, &theme, &super::viewer::quick_status(app));
     } else {
         let mut l = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
         file_list(app, &mut l, pi, &theme, cmds);
@@ -673,7 +673,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
             let p = ui.painter().with_clip_rect(body);
             p.rect_filled(body, 0.0, theme.pane.gamma_multiply(0.55));
             let bar = Rect::from_min_size(body.min, vec2(body.width(), 2.0));
-            p.rect_filled(bar, 0.0, super::style::accent_soft(&theme));
+            p.rect_filled(bar, 0.0, super::style::accent_soft(theme));
             // Eased like cubic-bezier(0.45, 0, 0.55, 1), 1.15 s a sweep, 35 % of the width.
             let t = ((el - 0.15) / 1.15).fract();
             let e = t * t * (3.0 - 2.0 * t);
@@ -688,7 +688,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
             }
         }
         if el > 0.7 {
-            reading_card(ui, body, path, count, el, &theme);
+            reading_card(ui, body, path, count, el, theme);
         }
     }
 
