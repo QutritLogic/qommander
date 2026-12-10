@@ -22,6 +22,8 @@ mod style;
 pub mod theme;
 mod tools;
 mod viewer;
+mod prefs;
+mod widgets;
 
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;
@@ -921,7 +923,7 @@ fn install_fonts(ctx: &egui::Context) {
     // Ubuntu Mono, with DejaVu and Noto for the symbols they lack.
     let at = |weight: f32| FontTweak { coords: VariationCoords::new([("wght", weight)]), ..Default::default() };
     let sans = find("Ubuntu:style=Regular");
-    for (name, weight) in [("sans", 400.0), ("sans-medium", 500.0), ("sans-bold", 700.0)] {
+    for (name, weight) in [("sans", 400.0), ("sans-medium", 500.0), ("sans-semibold", 600.0), ("sans-bold", 700.0)] {
         if let Some(data) = &sans {
             fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data.clone()).tweak(at(weight))));
         }
@@ -945,12 +947,13 @@ fn install_fonts(ctx: &egui::Context) {
     let rest = ["dejavu", "symbols", "math"];
     fonts.families.insert(egui::FontFamily::Proportional, chain(&[&["sans"][..], &rest].concat(), &defaults_sans));
     fonts.families.insert(fonts::medium(), chain(&[&["sans-medium"][..], &rest].concat(), &defaults_sans));
+    fonts.families.insert(fonts::semibold(), chain(&[&["sans-semibold"][..], &rest].concat(), &defaults_sans));
     fonts.families.insert(fonts::bold(), chain(&[&["sans-bold"][..], &rest].concat(), &defaults_sans));
     fonts.families.insert(egui::FontFamily::Monospace, chain(&["mono", "dejavu-mono", "symbols"], &defaults_mono));
     ctx.set_fonts(fonts);
 }
 
-/// Font families besides the two built in: Ubuntu at weights 500 and 700.
+/// Font families besides the two built in: Ubuntu at weights 500, 600 and 700.
 pub mod fonts {
     use eframe::egui::{FontFamily, FontId};
     pub fn medium() -> FontFamily {
@@ -958,6 +961,13 @@ pub mod fonts {
     }
     pub fn bold() -> FontFamily {
         FontFamily::Name("bold".into())
+    }
+    pub fn semibold() -> FontFamily {
+        FontFamily::Name("semibold".into())
+    }
+    /// Text at `size` in weight 600 (the stylesheet's headings, current items, selected names).
+    pub fn semibold_at(size: f32) -> FontId {
+        FontId::new(size, semibold())
     }
     /// Text at `size` in weight 600–700 (the stylesheet's bold and semibold).
     pub fn bold_at(size: f32) -> FontId {

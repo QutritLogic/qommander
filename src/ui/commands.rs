@@ -865,7 +865,10 @@ pub fn run(app: &mut App, cmd: Cmd) {
                 app.toast(format!("Copied {} path{}", paths.len(), if paths.len() == 1 { "" } else { "s" }));
             }
         }
-        Preferences => app.dialogs.push(Dialog::preferences(app)),
+        Preferences => {
+            let d = Dialog::preferences(app);
+            app.dialogs.push(d);
+        },
         SortName | SortExt | SortDate | SortSize => {
             let key = match cmd {
                 SortExt => "ext",

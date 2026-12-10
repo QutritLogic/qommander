@@ -26,6 +26,8 @@ pub const BOXED: &str = "q::boxed";
 pub const ON: &str = "q::on";
 /// Narrower padding (3 × 7 px): the ☰ places button.
 pub const SLIM: &str = "q::slim";
+/// Always framed with the border, but not filled until hovered (the zoom buttons).
+pub const FRAMED: &str = "q::framed";
 
 /// The look of buttons and fields in `theme`; registered again whenever the theme changes.
 pub fn install(ctx: &egui::Context, theme: &Theme) {
@@ -56,6 +58,8 @@ impl StyleProvider<ButtonStyle> for Look {
             (t.pane, if hovered { t.accent } else { t.border }, t.text)
         } else if hovered {
             (t.hover, t.border, t.text)
+        } else if args.has_class(FRAMED) {
+            (Color32::TRANSPARENT, t.border, t.text)
         } else {
             (Color32::TRANSPARENT, Color32::TRANSPARENT, t.text)
         };

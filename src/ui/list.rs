@@ -103,7 +103,7 @@ fn status_line(ui: &egui::Ui, rect: Rect, theme: &Theme, text: &str) {
 
 /// One line of text, cut with … to fit `max_w`.
 /// Like `galley`, slanted (symbolic links).
-fn galley_italic(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+pub(super) fn galley_italic(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
     let mut job =
         egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat { font_id: font, color, italics: true, ..Default::default() });
     job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
@@ -492,7 +492,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
             let name = if r.up { ".." } else { name.as_str() };
             // Selected: weight 600; folders: 500.
             let name_font = if selected {
-                super::fonts::bold_at(13.0)
+                super::fonts::semibold_at(13.0)
             } else if r.is_dir && !r.up {
                 super::fonts::medium_at(13.0)
             } else {
@@ -655,14 +655,19 @@ fn context_menu(ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
 
 /// Folder, file or "up" icon, drawn as shapes (no image files needed).
 fn paint_icon(p: &egui::Painter, r: Rect, row: &Row, color: Color32) {
+    paint_kind(p, r, row.up, row.is_dir, color);
+}
+
+/// The "up", folder or file icon in `r`.
+pub(super) fn paint_kind(p: &egui::Painter, r: Rect, up: bool, is_dir: bool, color: Color32) {
     let s = r.width() / 16.0;
     let at = |x: f32, y: f32| pos2(r.min.x + x * s, r.min.y + y * s);
-    if row.up {
+    if up {
         let st = Stroke::new(1.6, color);
         p.line_segment([at(8.0, 13.5), at(8.0, 3.0)], st);
         p.line_segment([at(3.5, 7.5), at(8.0, 3.0)], st);
         p.line_segment([at(12.5, 7.5), at(8.0, 3.0)], st);
-    } else if row.is_dir {
+    } else if is_dir {
         let tab = vec![at(1.5, 3.5), at(6.2, 3.5), at(7.8, 5.0), at(7.8, 5.6), at(1.5, 5.6)];
         p.add(egui::Shape::convex_polygon(tab, color, Stroke::NONE));
         p.rect_filled(Rect::from_min_max(at(1.5, 5.0), at(14.5, 13.5)), 1.5 * s, color);

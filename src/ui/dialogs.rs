@@ -49,7 +49,7 @@ pub enum Kind {
     Server(Box<super::servers::Server>),
     Colors(Box<super::colors::Colors>),
     Failures(Box<super::jobs::Failures>),
-    Preferences { section: usize },
+    Preferences(Box<super::prefs::Prefs>),
     About,
 }
 
@@ -160,8 +160,8 @@ impl Dialog {
         )
     }
 
-    pub fn preferences(_app: &App) -> Dialog {
-        Dialog { title: "Preferences".into(), kind: Kind::Preferences { section: 0 } }
+    pub fn preferences(app: &mut App) -> Dialog {
+        super::prefs::dialog(app)
     }
 
     pub fn about() -> Dialog {
@@ -177,21 +177,40 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     let mut outcome = Outcome::Keep;
     let wide = matches!(
         d.kind,
-        Kind::Pick { .. } | Kind::Preferences { .. } | Kind::Errors { .. } | Kind::Find(_) | Kind::Fuzzy(_) | Kind::Colors(_) | Kind::Failures(_)
+        Kind::Pick { .. } | Kind::Errors { .. } | Kind::Find(_) | Kind::Fuzzy(_) | Kind::Colors(_) | Kind::Failures(_)
     );
-    let modal = egui::Modal::new(id).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
-        ui.set_width(if wide { 620.0 } else { 440.0 });
-        ui.label(RichText::new(&d.title).heading().strong());
-        ui.add_space(8.0);
+    let t = &app.theme;
+    let frame = egui::Frame::new()
+        .fill(t.elev)
+        .stroke(egui::Stroke::new(1.0, t.border))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(18, 16))
+        .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 50, spread: 0, color: egui::Color32::from_black_alpha(128) });
+    let title = RichText::new(&d.title).font(super::fonts::semibold_at(15.0)).color(t.text);
+    let prefs_size = matches!(d.kind, Kind::Preferences(_)).then(|| super::prefs::size(ctx));
+    // Esc on an open drop-down list closes the list, not the dialog.
+    let popup_open = egui::Popup::is_any_open(ctx);
+    // Dialogs opened while this one draws go on top of it.
+    let below = app.dialogs.len();
+    let modal = egui::Modal::new(id).frame(frame).backdrop_color(egui::Color32::from_black_alpha(115)).show(ctx, |ui| {
+        match prefs_size {
+            Some(size) => {
+                ui.set_width(size.x - 38.0);
+                ui.set_height(size.y - 34.0);
+            }
+            None => ui.set_width(if wide { 620.0 } else { 440.0 }),
+        }
+        ui.label(title);
+        ui.add_space(10.0);
         outcome = body(app, ui, &mut d.kind, cmds);
     });
     // Find files takes Esc itself while it searches (it stops the search).
     let busy = matches!(&d.kind, Kind::Find(f) if f.busy()) || matches!(&d.kind, Kind::Tool(t) if t.busy());
-    if matches!(outcome, Outcome::Keep) && !busy && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
+    if matches!(outcome, Outcome::Keep) && !busy && !popup_open && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
         outcome = Outcome::Close;
     }
     match outcome {
-        Outcome::Keep => app.dialogs.push(d),
+        Outcome::Keep => app.dialogs.insert(below.min(app.dialogs.len()), d),
         Outcome::Close => {}
         Outcome::Then(f) => f(app),
     }
@@ -433,7 +452,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
                 };
             }
         }
-        Kind::Preferences { section } => return preferences(app, ui, section),
+        Kind::Preferences(p) => return super::prefs::show(app, ui, p),
         Kind::About => {
             ui.label(RichText::new(format!("Qommander {}", env!("CARGO_PKG_VERSION"))).strong());
             ui.label("A two-panel file manager for Linux, by QutritLogic.");
@@ -457,118 +476,4 @@ fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str
             ui.selectable_value(value, v.to_string(), *l);
         }
     });
-}
-
-fn preferences(app: &mut App, ui: &mut egui::Ui, section: &mut usize) -> Outcome {
-    let sections = ["Appearance", "File list", "Copy & move"];
-    ui.horizontal(|ui| {
-        for (i, s) in sections.iter().enumerate() {
-            ui.selectable_value(section, i, *s);
-        }
-    });
-    ui.separator();
-    let theme = app.theme.clone();
-    match *section {
-        0 => {
-            ui.horizontal(|ui| {
-                ui.label("Zoom:");
-                if ui.button("−").clicked() {
-                    commands::step_zoom(app, -1);
-                }
-                ui.label(format!("{}%", (app.settings.zoom * 100.0).round()));
-                if ui.button("+").clicked() {
-                    commands::step_zoom(app, 1);
-                }
-                if ui.button("Reset").clicked() {
-                    commands::step_zoom(app, 0);
-                }
-            });
-            ui.add_space(6.0);
-            ui.label("Theme (↑↓ or click applies at once; ★ marks favourites, listed first):");
-            let mut names = app.theme_names();
-            let favs = app.settings.theme_favs.clone();
-            names.sort_by_key(|(id, _)| !favs.contains(id));
-            let mut pick: Option<String> = None;
-            let mut fav: Option<String> = None;
-            egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-                for (id, name) in &names {
-                    ui.horizontal(|ui| {
-                        let is_fav = favs.contains(id);
-                        if ui.add(egui::Button::new(if is_fav { "★" } else { "☆" }).frame(false)).on_hover_text("Favourite").clicked() {
-                            fav = Some(id.clone());
-                        }
-                        if ui.selectable_label(*id == app.settings.theme, name).clicked() {
-                            pick = Some(id.clone());
-                        }
-                    });
-                }
-            });
-            let (down, up) = ui.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp)));
-            if (down || up) && !names.is_empty() {
-                let i = names.iter().position(|(id, _)| *id == app.settings.theme).unwrap_or(0) as isize;
-                let j = (i + if down { 1 } else { -1 }).clamp(0, names.len() as isize - 1) as usize;
-                pick = Some(names[j].0.clone());
-            }
-            if let Some(id) = pick {
-                app.set_theme(&id);
-            }
-            if let Some(id) = fav {
-                if let Some(i) = app.settings.theme_favs.iter().position(|f| *f == id) {
-                    app.settings.theme_favs.remove(i);
-                } else {
-                    app.settings.theme_favs.push(id);
-                }
-                app.save_soon();
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Open themes folder").clicked() {
-                    match crate::themes::open_themes_folder() {
-                        Ok(dir) => {
-                            let _ = crate::system::open_path(dir);
-                        }
-                        Err(e) => app.error(e),
-                    }
-                }
-                ui.label(RichText::new("Your own themes (.toml or kitty .conf) show up here as you save them.").size(11.5).color(theme.muted));
-            });
-        }
-        1 => {
-            let s = &mut app.settings;
-            let mut changed = false;
-            changed |= ui.checkbox(&mut s.show_hidden, "Show hidden files (Ctrl+H)").changed();
-            changed |= ui.checkbox(&mut s.ext_in_name, "Extension in the name column (no Ext column)").changed();
-            changed |= ui.checkbox(&mut s.mkdir_enter, "F7 enters the new folder").changed();
-            changed |= ui.checkbox(&mut s.syntax_colors, "Syntax colours in quick view and F3").changed();
-            changed |= ui.checkbox(&mut s.line_numbers, "Line numbers in F3").changed();
-            if ui.button("File colours…").clicked() {
-                return Outcome::Then(Box::new(super::colors::dialog));
-            }
-            ui.horizontal(|ui| {
-                ui.label("Terminal command (empty: the desktop's default):");
-                changed |= ui.text_edit_singleline(&mut s.terminal).changed();
-            });
-            if changed {
-                app.save_soon();
-                app.refresh_all();
-            }
-        }
-        _ => {
-            egui::Grid::new("copy-prefs").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("If a file exists:");
-                let conflicts = [("older", "Overwrite older"), ("skip", "Skip existing"), ("overwrite", "Overwrite all"), ("rename", "Keep both")];
-                combo(ui, "pref-conflict", &mut app.settings.conflict, &conflicts);
-                ui.end_row();
-                ui.label("Verify copies:");
-                let verifies = [("", "Off"), ("xxh3", "xxHash3 (fast)"), ("sha256", "SHA-256"), ("blake3", "BLAKE3")];
-                combo(ui, "pref-verify", &mut app.settings.verify, &verifies);
-                ui.end_row();
-            });
-            app.save_soon();
-        }
-    }
-    ui.add_space(10.0);
-    if ui.button("Close").clicked() {
-        return Outcome::Close;
-    }
-    Outcome::Keep
 }
