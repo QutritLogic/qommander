@@ -92,6 +92,7 @@ pub enum Cmd {
     UserGuide,
     About,
     GoToFile,
+    Connect,
     Pack,
     Unpack,
     ChecksumCreate,
@@ -119,6 +120,7 @@ pub const PALETTE: &[(&str, &[(Cmd, &str)])] = &[
             (Cmd::SyncOther, "Show this folder in the other panel"),
             (Cmd::FolderHistory, "Folder history of this tab"),
             (Cmd::Places, "Places & favourites"),
+            (Cmd::Connect, "Connect to server (SSH)…"),
             (Cmd::Popular, "Popular folders (most visited, also from zoxide)"),
             (Cmd::GoToFile, "Go to file: fuzzy search of every name below this folder"),
             (Cmd::GoToFolder, "Go to folder: fuzzy, the ones you visit often first"),
@@ -301,6 +303,7 @@ fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
         (K::F6, C, SortSize),
         (K::Enter, Modifiers { alt: true, shift: true, ..Default::default() }, CalcAllSizes),
         (K::G, C, GoToFile),
+        (K::N, C, Connect),
         (K::F5, A, Pack),
         (K::P, A, Pack),
         (K::F9, A, Unpack),
@@ -472,6 +475,10 @@ fn open_cursor(app: &mut App) {
         super::tools::verify_file(app, path, r.name);
         return;
     }
+    if fmt::is_remote(&path) && app.tab().archive.is_none() {
+        super::servers::edit_remote(app, path, true);
+        return;
+    }
     if app.tab().archive.is_some() || fmt::is_remote(&path) {
         app.toast("Copy the file out first to open it in an app (F5)");
         return;
@@ -626,7 +633,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
                             for i in 0..2 {
                                 if app.panes[i].tab().path == dir2 {
                                     let p = dir2.clone();
-                                    app.load_dir(i, p, LoadOpts { focus: Some(focus.clone()), silent: true, no_history: true });
+                                    app.load_dir(i, p, LoadOpts { focus: Some(focus.clone()), silent: true, no_history: true, ..Default::default() });
                                 }
                             }
                         }
@@ -641,8 +648,12 @@ pub fn run(app: &mut App, cmd: Cmd) {
                 return;
             };
             let path = app.tab().full(&r.name);
-            if fmt::is_remote(&path) || app.tab().archive.is_some() {
-                app.toast("Editing files on servers and in archives comes in a later step of the native version");
+            if app.tab().archive.is_some() {
+                app.toast("Archives open read-only: copy the file out first to edit it (F5)");
+                return;
+            }
+            if fmt::is_remote(&path) {
+                super::servers::edit_remote(app, path, false);
                 return;
             }
             if let Err(e) = crate::system::edit_path(path) {
@@ -681,7 +692,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
                                 if folder && enter {
                                     app.load_dir(a, path, LoadOpts::default());
                                 } else {
-                                    app.load_dir(a, dir2, LoadOpts { focus: Some(first), silent: true, no_history: true });
+                                    app.load_dir(a, dir2, LoadOpts { focus: Some(first), silent: true, no_history: true, ..Default::default() });
                                 }
                                 let o = app.other();
                                 app.refresh(o);
@@ -705,6 +716,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         Quit => app.quit = true,
         Search => super::finders::find_dialog(app),
+        Connect => super::servers::connect_dialog(app, None),
         Pack => super::tools::pack_dialog(app),
         Unpack => super::tools::unpack_cursor(app),
         ChecksumCreate => super::tools::create_checksums(app),

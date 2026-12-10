@@ -248,7 +248,7 @@ pub fn checksum_event(app: &mut App, name: &str, p: &Value) {
             let written = p["written"].as_array().map_or(0, Vec::len);
             app.toast(if each { format!("Wrote {written} checksum files") } else { format!("Wrote {}", focus.clone().unwrap_or_default()) });
             if app.panes[pane].tab().path == dir {
-                app.load_dir(pane, dir, LoadOpts { focus, silent: true, no_history: true });
+                app.load_dir(pane, dir, LoadOpts { focus, silent: true, no_history: true, ..Default::default() });
             }
         }
         After::Verify { name } => {

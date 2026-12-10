@@ -648,9 +648,9 @@ pub fn size(path: &str) -> io::Result<(u64, u64)> {
 
 #[derive(Serialize)]
 pub struct Status {
-    installed: bool,
-    path: Option<String>,
-    version: Option<String>,
+    pub installed: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
 }
 
 /// Whether the program is there (`cli`: the one chosen in Preferences, empty for any), and,

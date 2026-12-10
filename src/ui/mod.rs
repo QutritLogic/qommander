@@ -12,6 +12,7 @@ pub mod fmt;
 mod jobs;
 mod list;
 pub mod pane;
+mod servers;
 pub mod settings;
 pub mod theme;
 mod tools;
@@ -46,6 +47,8 @@ pub struct LoadOpts {
     pub silent: bool,
     /// Don't add to the tab's history (back/forward).
     pub no_history: bool,
+    /// Don't log in when the server isn't connected (already tried).
+    pub no_login: bool,
 }
 
 pub struct App {
@@ -260,6 +263,26 @@ impl App {
                 None => crate::fsops::list_dir(handle, p2, hidden, Some(token)).map(|l| (l, None)),
             },
             move |app, res| {
+                // A server that isn't connected (or Proton wanting a sign-in): log in, then list again.
+                if let Err(e) = &res
+                    && !opts.no_login
+                    && servers::needs_login(e)
+                    && app.panes[pi].tabs.iter().any(|t| t.id == tab_id && t.load_seq == seq)
+                {
+                    if let Some(t) = app.panes[pi].tabs.iter_mut().find(|t| t.id == tab_id) {
+                        t.reading = None;
+                    }
+                    let opts = LoadOpts { no_login: true, ..opts };
+                    let p = path.clone();
+                    servers::login(app, &path, e, move |app, ok| {
+                        if ok {
+                            app.load_dir_then(pi, p, opts, then);
+                        } else {
+                            then(app, false);
+                        }
+                    });
+                    return;
+                }
                 let ok = app.take_listing(pi, tab_id, seq, &path, res, &opts);
                 if let Some(ok) = ok {
                     then(app, ok);
@@ -451,6 +474,7 @@ impl App {
             }
             "themes-changed" => self.reload_themes(),
             "search-result" | "search-done" => finders::search_event(self, &e.name, &e.payload),
+            "remote-edit" => servers::remote_edit_event(self, &e.payload),
             "checksum-progress" | "checksum-done" => tools::checksum_event(self, &e.name, &e.payload),
             "open-path" => {
                 let dir = e.payload["dir"].as_str().unwrap_or("~").to_string();
@@ -687,6 +711,7 @@ impl eframe::App for App {
             done(self);
         }
         finders::close_finished(self);
+        servers::finish_dropped(self);
         let now = Instant::now();
         for pi in 0..2 {
             if let Some(at) = self.reload_at[pi] {

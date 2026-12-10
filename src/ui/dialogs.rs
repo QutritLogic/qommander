@@ -18,6 +18,14 @@ pub struct Item {
     pub detail: String,
     pub keys: Vec<String>,
     pub action: ItemAction,
+    /// Delete on the item: removes it (a saved server, a popular folder).
+    pub delete: Option<std::rc::Rc<dyn Fn(&mut App)>>,
+}
+
+impl Item {
+    pub fn new(group: &str, label: &str, detail: &str, action: ItemAction) -> Item {
+        Item { group: group.into(), label: label.into(), detail: detail.into(), keys: vec![], action, delete: None }
+    }
 }
 
 #[derive(Clone)]
@@ -25,6 +33,7 @@ pub enum ItemAction {
     Cmd(Cmd),
     Go(String),
     Mount(String),
+    Run(std::rc::Rc<dyn Fn(&mut App)>),
     None,
 }
 
@@ -33,10 +42,11 @@ pub enum Kind {
     Confirm { text: String, ok: String, danger: bool, on_ok: Option<OnOk> },
     Errors { items: Vec<(String, String)> },
     Transfer { op: String, sources: Vec<String>, dest: String, conflict: String, verify: String, first: bool, src_dir: String },
-    Pick { hint: String, items: Vec<Item>, query: String, cur: usize, first: bool, removable: bool },
+    Pick { hint: String, items: Vec<Item>, query: String, cur: usize, first: bool },
     Find(Box<super::finders::Find>),
     Fuzzy(Box<super::finders::Fuzzy>),
     Tool(Box<super::tools::Tool>),
+    Server(Box<super::servers::Server>),
     Preferences { section: usize },
     About,
 }
@@ -76,7 +86,7 @@ impl Dialog {
     }
 
     pub fn pick(title: &str, hint: &str, items: Vec<Item>) -> Dialog {
-        Dialog { title: title.into(), kind: Kind::Pick { hint: hint.into(), items, query: String::new(), cur: 0, first: true, removable: false } }
+        Dialog { title: title.into(), kind: Kind::Pick { hint: hint.into(), items, query: String::new(), cur: 0, first: true } }
     }
 
     pub fn palette() -> Dialog {
@@ -89,6 +99,7 @@ impl Dialog {
                     detail: String::new(),
                     keys: commands::keys_for(*cmd),
                     action: ItemAction::Cmd(*cmd),
+                    delete: None,
                 })
             })
             .collect();
@@ -108,6 +119,7 @@ impl Dialog {
                 detail: if i == t.hpos { "here".into() } else { String::new() },
                 keys: vec![],
                 action: ItemAction::Go(p.clone()),
+                delete: None,
             })
             .collect();
         Dialog::pick("Folder history of this tab", "↑↓ choose, Enter goes there", items)
@@ -124,6 +136,7 @@ impl Dialog {
                 detail: String::new(),
                 keys: vec![],
                 action: ItemAction::Go(f.clone()),
+                delete: None,
             })
             .collect();
         for p in crate::system::list_places() {
@@ -135,9 +148,14 @@ impl Dialog {
             let action =
                 if p.path.is_empty() { p.device.clone().map(ItemAction::Mount).unwrap_or(ItemAction::None) } else { ItemAction::Go(p.path.clone()) };
             let detail = if p.path.is_empty() { format!("{} · not mounted", p.detail) } else { p.detail.clone() };
-            items.push(Item { group: group.into(), label: p.name, detail, keys: vec![], action });
+            items.push(Item { group: group.into(), label: p.name, detail, keys: vec![], action, delete: None });
         }
-        Dialog::pick("Places", "↑↓ choose, Enter opens in this panel. Ctrl+B adds the current folder to favourites.", items)
+        items.extend(super::servers::place_items(app));
+        Dialog::pick(
+            "Places",
+            "↑↓ choose, Enter opens in this panel. Ctrl+B adds the current folder to favourites; Delete removes a saved server.",
+            items,
+        )
     }
 
     pub fn preferences(_app: &App) -> Dialog {
@@ -153,7 +171,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     let Some(mut d) = app.dialogs.pop() else {
         return;
     };
-    let id = egui::Id::unique(("dialog", app.dialogs.len()));
+    let id = egui::Id::unique(("dialog", app.dialogs.len(), d.title.clone()));
     let mut outcome = Outcome::Keep;
     let wide = matches!(d.kind, Kind::Pick { .. } | Kind::Preferences { .. } | Kind::Errors { .. } | Kind::Find(_) | Kind::Fuzzy(_));
     let modal = egui::Modal::new(id).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(16))).show(ctx, |ui| {
@@ -283,8 +301,10 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         }
         Kind::Find(f) => return super::finders::draw_find(app, ui, f),
         Kind::Tool(t) => return super::tools::draw(app, ui, t),
+        Kind::Server(s) => return super::servers::draw(app, ui, s),
         Kind::Fuzzy(f) => return super::finders::draw_fuzzy(app, ui, f),
-        Kind::Pick { hint, items, query, cur, first, removable } => {
+        Kind::Pick { hint, items, query, cur, first } => {
+            let before = query.clone();
             let r = ui.add(egui::TextEdit::singleline(query).hint_text("Type to filter").desired_width(f32::INFINITY));
             if *first {
                 r.request_focus();
@@ -298,7 +318,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
                     words.iter().all(|w| text.contains(w))
                 })
                 .collect();
-            if r.changed() {
+            if *query != before {
                 *cur = 0;
             }
             let (down, up, pgdn, pgup) =
@@ -363,10 +383,13 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             if enter && let Some(it) = shown.get(*cur) {
                 picked = Some(it.action.clone());
             }
-            let delete = *removable && ui.input(|i| i.key_pressed(Key::Delete));
-            if delete && let Some(ItemAction::Go(p)) = shown.get(*cur).map(|it| it.action.clone()) {
-                super::finders::hide_popular(app, &p);
-                items.retain(|it| !matches!(&it.action, ItemAction::Go(q) if *q == p));
+            // Delete removes the item unless it is deleting typed text.
+            let delete = ui.input(|i| i.key_pressed(Key::Delete)) && (query.is_empty() || !r.has_focus());
+            if delete && let Some(del) = shown.get(*cur).and_then(|it| it.delete.clone()) {
+                let target = std::rc::Rc::as_ptr(&del) as *const () as usize;
+                del(app);
+                items.retain(|it| it.delete.as_ref().is_none_or(|d| std::rc::Rc::as_ptr(d) as *const () as usize != target));
+                *cur = (*cur).min(items.len().saturating_sub(1));
             }
             if let Some(action) = picked {
                 return match action {
@@ -391,6 +414,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
                             },
                         );
                     })),
+                    ItemAction::Run(f) => Outcome::Then(Box::new(move |app| f(app))),
                     ItemAction::None => Outcome::Keep,
                 };
             }

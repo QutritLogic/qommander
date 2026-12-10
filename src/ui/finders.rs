@@ -371,17 +371,15 @@ pub fn popular_dialog(app: &mut App) {
             label: fmt::base_name(&p).to_string(),
             detail: fmt::tilde(&fmt::parent(&p)),
             keys: vec![],
-            action: ItemAction::Go(p),
+            action: ItemAction::Go(p.clone()),
+            delete: Some(std::rc::Rc::new(move |app: &mut App| hide_popular(app, &p))),
         })
         .collect();
-    let mut d = Dialog::pick(
+    let d = Dialog::pick(
         "Popular folders",
         "Ranked by how often and how recently you go there, in Qommander and (through zoxide) in the shell. Enter opens, Delete hides a folder from this list.",
         items,
     );
-    if let Kind::Pick { removable, .. } = &mut d.kind {
-        *removable = true;
-    }
     app.dialogs.push(d);
 }
 
