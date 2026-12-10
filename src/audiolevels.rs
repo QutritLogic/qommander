@@ -614,7 +614,6 @@ fn levels(pcm: Pcm, full: bool, columns: usize, ticket: &Ticket, path: Option<&s
 
 /// Decodes and measures an audio file (or one inside an archive). `full` adds everything
 /// beyond loudness; `columns` asks for a waveform overview that wide.
-#[tauri::command(async)]
 pub fn audio_levels(path: String, full: bool, columns: usize, group: Group, epoch: u64) -> Result<Levels, String> {
     let ticket = Ticket::new(group, epoch);
     if let Some(remote) = crate::sftp::open(&path) {
@@ -641,12 +640,11 @@ pub fn audio_levels(path: String, full: bool, columns: usize, group: Group, epoc
 
 /// The same for audio the page decoded itself: the body holds each channel's 32-bit float
 /// samples one channel after the other; the headers say how they're laid out.
-#[tauri::command(async)]
-pub fn audio_levels_pcm(request: tauri::ipc::Request) -> Result<Levels, String> {
+pub fn audio_levels_pcm(request: crate::bus::RawRequest) -> Result<Levels, String> {
     let header = |name: &str| -> Result<u64, String> {
-        request.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).ok_or(format!("missing {name}"))
+        request.header(name).and_then(|v| v.parse().ok()).ok_or(format!("missing {name}"))
     };
-    let tauri::ipc::InvokeBody::Raw(body) = request.body() else { return Err("expected raw samples".into()) };
+    let body = &request.body;
     let (rate, count, bits) = (header("x-rate")? as u32, header("x-channels")? as usize, header("x-bits")? as u32);
     let ticket = Ticket::new(if header("x-multi")? == 1 { Group::Multi } else { Group::Single }, header("x-epoch")?);
     if count == 0 || body.len() % (4 * count) != 0 {
@@ -659,7 +657,7 @@ pub fn audio_levels_pcm(request: tauri::ipc::Request) -> Result<Levels, String> 
     let frames = samples.len() / count;
     let channels: Vec<Vec<f32>> = samples.chunks_exact(frames.max(1)).map(<[f32]>::to_vec).collect();
     // x-path (URI-encoded) names the file, for the spectrogram of the single-file view.
-    let path = request.headers().get("x-path").and_then(|v| v.to_str().ok()).map(crate::system::percent_decode);
+    let path = request.header("x-path").map(crate::system::percent_decode);
     levels(Pcm { channels, rate, bits }, header("x-full")? == 1, header("x-columns")? as usize, &ticket, path.as_deref())
 }
 
@@ -734,10 +732,9 @@ pub fn wav_bytes(channels: &[&[f32]], rate: u32, format: WavFormat) -> Vec<u8> {
 /// Writes a part of the audio the page decoded as a new WAV file. The body holds each
 /// channel's 32-bit float samples one after the other; headers: x-rate, x-channels,
 /// x-format (int16, int24, float32) and x-dest (URI-encoded path, which must not exist).
-#[tauri::command(async)]
-pub fn audio_export_wav(request: tauri::ipc::Request) -> Result<(), String> {
-    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string).ok_or(format!("missing {name}"));
-    let tauri::ipc::InvokeBody::Raw(body) = request.body() else { return Err("expected raw samples".into()) };
+pub fn audio_export_wav(request: crate::bus::RawRequest) -> Result<(), String> {
+    let header = |name: &str| request.header(name).map(str::to_string).ok_or(format!("missing {name}"));
+    let body = &request.body;
     let rate: u32 = header("x-rate")?.parse().map_err(err)?;
     let count: usize = header("x-channels")?.parse().map_err(err)?;
     let format = match header("x-format")?.as_str() {
@@ -767,7 +764,6 @@ pub fn audio_export_wav(request: tauri::ipc::Request) -> Result<(), String> {
 }
 
 /// Stops analyses of `group` older than `epoch` (the view moved on or closed).
-#[tauri::command]
 pub fn audio_cancel(group: Group, epoch: u64) {
     if matches!(group, Group::Single) {
         crate::spectrum::forget();

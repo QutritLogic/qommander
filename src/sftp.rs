@@ -791,13 +791,11 @@ pub fn tree_size(c: &Conn, p: &str) -> io::Result<(u64, u64, u64)> {
 
 // ── commands ──────────────────────────────────────────────────────────────────
 
-#[tauri::command(async)]
 pub fn sftp_connect(url: String, login: Login) -> Result<Outcome, String> {
     let (site, _) = parse(&url).ok_or_else(|| format!("not a server address: {url}"))?;
     connect(&site, &login)
 }
 
-#[tauri::command(async)]
 pub fn sftp_disconnect(url: String) {
     if let Some((site, _)) = parse(&url) {
         disconnect(&site);
@@ -805,7 +803,6 @@ pub fn sftp_disconnect(url: String) {
 }
 
 /// Servers with an open connection, as `sftp://user@host/` URLs.
-#[tauri::command]
 pub fn sftp_connected() -> Vec<String> {
     connected().iter().map(|s| s.url("/")).collect()
 }

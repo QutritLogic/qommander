@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::State;
+use crate::bus::State;
 
 /// A walk stops here (a few hundred MB of names), so a search from / can't eat the memory.
 const MAX_ITEMS: u32 = 3_000_000;
@@ -513,24 +513,20 @@ impl Fuzzy {
 
 /// Starts a session: the folder `root` or (`whole_disk`) the whole computer; folders only for `dirs`.
 /// `boosts` are frequent folders (full path, frecency score) to rank higher.
-#[tauri::command]
 pub fn fuzzy_open(fz: State<Fuzzy>, root: String, dirs: bool, hidden: bool, whole_disk: bool, boosts: Vec<(String, f64)>) -> Result<u64, String> {
     fz.open(&root, dirs, hidden, whole_disk, boosts)
 }
 
 /// The best `limit` matches for `query` so far (an empty query lists frequent folders first).
-#[tauri::command(async)]
 pub fn fuzzy_query(fz: State<'_, Fuzzy>, id: u64, query: String, limit: u32) -> Result<Page, String> {
     fz.query(id, &query, limit)
 }
 
-#[tauri::command]
 pub fn fuzzy_close(fz: State<Fuzzy>, id: u64) {
     fz.close(id);
 }
 
 /// Entries for a results panel: each path that still exists, named relative to `root`.
-#[tauri::command(async)]
 pub fn stat_paths(root: String, paths: Vec<String>) -> Result<Vec<Entry>, String> {
     let root = expand(&root);
     Ok(paths

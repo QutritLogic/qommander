@@ -147,8 +147,7 @@ pub fn render(x: &[i16], rate: u32, start: f64, end: f64, columns: usize, rows: 
 /// The spectrogram from `start` to `end` seconds of the file in the single-file quick view,
 /// as `rows` × `columns` bytes. Fails with "not ready" until that file's analysis has run,
 /// and with "too long" for files over MAX_FRAMES.
-#[tauri::command(async)]
-pub fn audio_spectrogram(path: String, start: f64, end: f64, columns: usize, rows: usize) -> Result<tauri::ipc::Response, String> {
+pub fn audio_spectrogram(path: String, start: f64, end: f64, columns: usize, rows: usize) -> Result<Vec<u8>, String> {
     let (rate, samples) = {
         let mix = MIX.lock().unwrap();
         match mix.as_ref() {
@@ -159,7 +158,7 @@ pub fn audio_spectrogram(path: String, start: f64, end: f64, columns: usize, row
     };
     let (columns, rows) = (columns.min(8192), rows.min(2048));
     let r = rate as f64;
-    Ok(tauri::ipc::Response::new(render(&samples, rate, start * r, end * r, columns, rows)))
+    Ok(render(&samples, rate, start * r, end * r, columns, rows))
 }
 
 #[cfg(test)]

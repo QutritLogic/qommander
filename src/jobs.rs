@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Emitter, Manager, State};
 
 /// Cancel and pause flags for one job. The condvar wakes a paused (or retry-sleeping)
 /// worker when it is resumed or cancelled.
@@ -144,7 +144,6 @@ impl Jobs {
     }
 }
 
-#[tauri::command]
 pub fn cancel_job(id: u64, jobs: State<Jobs>) {
     if let Some(ctl) = jobs.control(id) {
         ctl.cancel();
@@ -152,14 +151,12 @@ pub fn cancel_job(id: u64, jobs: State<Jobs>) {
     }
 }
 
-#[tauri::command]
 pub fn pause_job(id: u64, paused: bool, jobs: State<Jobs>) {
     if let Some(ctl) = jobs.control(id) {
         ctl.set_paused(paused);
     }
 }
 
-#[tauri::command]
 pub fn move_job(id: u64, delta: i64, jobs: State<Jobs>) -> Vec<u64> {
     jobs.reorder(id, delta)
 }
@@ -177,7 +174,6 @@ pub struct Pair {
 
 /// Starts a copy/move. Either `sources` + `dest` (a folder or, for one source,
 /// a new name), or explicit `pairs` with exact targets, used to retry failures.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn start_transfer(
     app: AppHandle,
@@ -463,7 +459,6 @@ fn spawn_extract(app: AppHandle, jobs: &Jobs, arch: PathBuf, inners: Vec<String>
 
 /// Unpacks a whole archive into `dest`: straight in when it holds a single folder or file,
 /// otherwise into a new folder named after the archive (like Nemo's "Extract Here").
-#[tauri::command]
 pub fn unpack_archive(app: AppHandle, jobs: State<Jobs>, archive: String, dest: String, conflict: Conflict) -> Result<u64, String> {
     let arch = expand(&archive);
     let top = archive::top_level(&arch).map_err(|e| e.to_string())?;
@@ -476,7 +471,6 @@ pub fn unpack_archive(app: AppHandle, jobs: State<Jobs>, archive: String, dest: 
 }
 
 /// Packs `sources` (from one folder) into the new archive `dest`.
-#[tauri::command]
 pub fn pack_files(app: AppHandle, jobs: State<Jobs>, sources: Vec<String>, dest: String, format: archive::PackFormat) -> u64 {
     let sources: Vec<PathBuf> = sources.iter().map(|s| expand(s)).collect();
     let out = expand(&dest);

@@ -9,7 +9,6 @@ use serde::Serialize;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use tauri::http;
 
 const TEXT_LIMIT: u64 = 2 << 20;
 const HEX_LIMIT: u64 = 256 << 10;
@@ -19,15 +18,15 @@ pub const AUDIO_LIMIT: u64 = 512 << 20;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
-    kind: &'static str,
-    text: String,
-    data_url: String,
-    size: u64,
-    truncated: bool,
+    pub kind: &'static str,
+    pub text: String,
+    pub data_url: String,
+    pub size: u64,
+    pub truncated: bool,
     /// The text with syntax colours, as HTML, when its language is known.
-    html: String,
+    pub html: String,
     /// The language's name, when `html` is set.
-    syntax: String,
+    pub syntax: String,
 }
 
 fn image_mime(p: &Path) -> Option<&'static str> {
@@ -64,7 +63,6 @@ fn hex_dump(data: &[u8]) -> String {
     out
 }
 
-#[tauri::command(async)]
 pub fn read_preview(path: String, hex: bool, highlight: Option<bool>) -> Result<Preview, String> {
     let remote = crate::sftp::open(&path).transpose().map_err(err)?;
     let path = if remote.is_some() { PathBuf::from(&path) } else { expand(&path) };
@@ -205,18 +203,3 @@ pub fn audio_bytes_remote((c, p): (std::sync::Arc<crate::sftp::Conn>, String), s
     c.read_head(&p, AUDIO_LIMIT).map_err(err)
 }
 
-/// The `audio://localhost/<percent-encoded path>` scheme: raw bytes of an audio file for the
-/// quick view player. Command results reach the page as JSON on Linux, which turns bytes into
-/// a huge number array; a URI scheme is fetched as binary. Only audio files are served.
-pub fn serve_audio(request: http::Request<Vec<u8>>, responder: tauri::UriSchemeResponder) {
-    let uri_path = request.uri().path().to_string();
-    std::thread::spawn(move || {
-        let response = match read_audio(&uri_path) {
-            Ok(data) => http::Response::builder().header("Content-Type", "application/octet-stream").body(data),
-            Err(e) => http::Response::builder().status(http::StatusCode::NOT_FOUND).body(e.into_bytes()),
-        };
-        let mut response = response.expect("valid response");
-        response.headers_mut().insert("Access-Control-Allow-Origin", http::HeaderValue::from_static("*"));
-        responder.respond(response);
-    });
-}

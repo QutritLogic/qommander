@@ -31,7 +31,7 @@ use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Tr
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
-use tauri::{AppHandle, Emitter, State};
+use crate::bus::{AppHandle, Emitter, State};
 
 enum Cmd {
     Pause(bool),
@@ -601,7 +601,6 @@ pub fn open_refuses(p: &Path) -> bool {
 }
 
 /// Starts `path` from `start_ms` (stopping what played), with `next` to follow it.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn player_load(app: AppHandle, player: State<Player>, session: u64, path: String, next: Option<String>, start_ms: u64, paused: bool) {
     let (tx, rx) = mpsc::channel();
@@ -618,38 +617,32 @@ pub fn player_load(app: AppHandle, player: State<Player>, session: u64, path: St
 }
 
 /// What follows the current track (None: nothing, it ends there).
-#[tauri::command]
 pub fn player_next(player: State<Player>, next: Option<String>) {
     *player.next.lock().unwrap() = next;
 }
 
-#[tauri::command]
 pub fn player_pause(player: State<Player>, paused: bool) {
     if let Some(tx) = player.tx.lock().unwrap().as_ref() {
         let _ = tx.send(Cmd::Pause(paused));
     }
 }
 
-#[tauri::command]
 pub fn player_seek(player: State<Player>, ms: u64) {
     if let Some(tx) = player.tx.lock().unwrap().as_ref() {
         let _ = tx.send(Cmd::Seek(ms));
     }
 }
 
-#[tauri::command]
 pub fn player_volume(player: State<Player>, volume: f32) {
     player.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
 /// Switches the spectrum and the level meters on or off; it takes effect at the next packet.
-#[tauri::command]
 pub fn player_analysis(player: State<Player>, spectrum: bool, levels: bool) {
     let off = if spectrum { 0 } else { NO_SPECTRUM } | if levels { 0 } else { NO_LEVELS };
     player.analysis_off.store(off, Ordering::Relaxed);
 }
 
-#[tauri::command]
 pub fn player_stop(player: State<Player>) {
     player.tx.lock().unwrap().take();
     player.next.lock().unwrap().take();

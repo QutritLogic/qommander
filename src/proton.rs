@@ -655,7 +655,6 @@ pub struct Status {
 
 /// Whether the program is there (`cli`: the one chosen in Preferences, empty for any), and,
 /// with `version`, which version (that takes a second, so only Preferences asks).
-#[tauri::command(async)]
 pub fn proton_status(cli: Option<String>, version: bool) -> Status {
     *CHOSEN.lock().unwrap() = cli.filter(|c| !c.trim().is_empty()).map(|c| crate::fsops::expand(c.trim()));
     let Some(path) = self::cli() else { return Status { installed: false, path: None, version: None } };
@@ -664,7 +663,6 @@ pub fn proton_status(cli: Option<String>, version: bool) -> Status {
 }
 
 /// Signs in: the program opens the browser and waits until that is done (10 minutes at most).
-#[tauri::command(async)]
 pub fn proton_sign_in() -> Result<(), String> {
     let child = command(&["auth", "login"]).map_err(|e| e.to_string())?.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     finish(child, &mut |_| true, Some(Duration::from_secs(600))).map(|_| ()).map_err(|e| e.to_string())?;

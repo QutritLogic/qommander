@@ -142,14 +142,12 @@ fn json(kind: Kind, cli: &Path, args: &[&std::ffi::OsStr]) -> Result<serde_json:
 }
 
 /// Which kinds can be shown (their programs are on PATH).
-#[tauri::command]
 pub fn doc_available() -> Vec<Kind> {
     [Kind::Pdf, Kind::Word, Kind::Deck, Kind::Sheet].into_iter().filter(|k| k.cli().is_some()).collect()
 }
 
 /// Shows page `page` (1-based, clamped to the document) about `px` pixels wide: a PDF or
 /// Word page, a slide, or a sheet's cells.
-#[tauri::command(async)]
 pub fn doc_page(path: String, kind: Kind, page: u32, px: u32) -> Result<DocPage, String> {
     let cli = kind.cli().ok_or_else(|| format!("{} isn't installed, so this file can't be previewed.", kind.app()))?;
     let file = local_copy(&path)?;
@@ -286,7 +284,6 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
 }
 
 /// Opens the file in its app (a PDF at `page`; the others open at the start).
-#[tauri::command(async)]
 pub fn open_in_app(path: String, kind: Kind, page: u32) -> Result<(), String> {
     let app = find_program(kind.program()).ok_or_else(|| format!("{} isn't installed.", kind.app()))?;
     let file = local_copy(&path)?;

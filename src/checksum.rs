@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Emitter, Manager, State};
 use walkdir::WalkDir;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -469,7 +469,6 @@ fn verify(sum_file: &Path, listed: &[Listed], rep: &mut Reporter, stop: &dyn Fn(
 /// Creates checksum files for `items` (names in `dir`; folders are taken whole): one file
 /// `out` listing them all, or with `each`, one next to every file. Fails before starting if a
 /// file to be written exists and `overwrite` is false ("exists: …").
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn checksum_create(
     app: AppHandle,
@@ -507,7 +506,6 @@ pub fn checksum_create(
 }
 
 /// Checks the files a checksum file lists (relative to its folder).
-#[tauri::command]
 pub fn checksum_verify(app: AppHandle, jobs: State<Jobs>, path: String) -> Result<u64, String> {
     let path = expand(&path);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -522,7 +520,6 @@ pub fn checksum_verify(app: AppHandle, jobs: State<Jobs>, path: String) -> Resul
 }
 
 /// One file's hashes with each of `sums`, read once.
-#[tauri::command]
 pub fn checksum_of(app: AppHandle, jobs: State<Jobs>, path: String, sums: Vec<Sum>) -> Result<u64, String> {
     let path = expand(&path);
     let size = fs::metadata(&path).map_err(err)?.len();

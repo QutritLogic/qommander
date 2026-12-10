@@ -32,28 +32,19 @@ sha1 = "0.11"
 sha2 = "0.11.1"
 symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "flac", "mp3", "aiff", "isomp4", "aac", "alac", "ogg", "vorbis", "adpcm", "id3v1", "id3v2", "ape"] }
 tar = "0.4.46"
-tauri = { version = "2", features = [] }
-tauri-plugin-single-instance = "2"
-tauri-plugin-window-state = "2"
+eframe = { version = "0.38", default-features = false, features = ["glow", "x11", "wayland", "default_fonts", "persistence"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 trash = "5.2.9"
 walkdir = "2.5.0"
 zbus = "5"
+rusqlite = { version = "0.44", features = ["bundled"] }
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 zip = "9.1.0"
 zstd = "0.14.3"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig", "yaml-load"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
-
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
-
-[features]
-# Serve the bundled `ui/` directory instead of a dev server. On by default so a
-# plain `cargo run` works without the Tauri CLI.
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]
 lto = true

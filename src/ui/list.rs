@@ -1,0 +1,642 @@
+// Copyright (C) 2026 Daniel Sandberg
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Drawing the two panels: tab bar, path bar, filter bar, column heads, the file list and the
+//! status line. The list paints only the rows in view, so folders of any size scroll smoothly.
+
+use super::commands::{self, Cmd};
+use super::pane::{FilterMode, Row};
+use super::theme::{Theme, mix};
+use super::{App, LoadOpts, fmt};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use std::sync::Arc;
+
+pub const ROW_H: f32 = 22.0;
+const PAD: f32 = 10.0;
+const GAP: f32 = 8.0;
+
+/// Both panels side by side, with the splitter between them.
+pub fn draw_panes(app: &mut App, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+    let full = ui.available_rect_before_wrap();
+    let split = app.settings.split.clamp(0.15, 0.85);
+    let gap = 6.0;
+    let left_w = ((full.width() - gap) * split).round();
+    let left = Rect::from_min_size(full.min, vec2(left_w, full.height()));
+    let right = Rect::from_min_max(pos2(left.max.x + gap, full.min.y), full.max);
+    let splitter = Rect::from_min_max(pos2(left.max.x, full.min.y), pos2(right.min.x, full.max.y));
+
+    let id = ui.scope_id().with("splitter");
+    let resp = ui.interact(splitter, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    if resp.hovered() || resp.dragged() {
+        ui.painter().rect_filled(splitter.shrink2(vec2(1.0, 0.0)), 2.0, mix(app.theme.accent, app.theme.bg, 0.7));
+    }
+    if resp.dragged()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        app.settings.split = ((p.x - full.min.x) / full.width()).clamp(0.15, 0.85);
+        app.save_soon();
+    }
+    if resp.double_clicked() {
+        app.settings.split = 0.5;
+        app.save_soon();
+    }
+
+    for (pi, rect) in [(0, left), (1, right)] {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("pane", pi)));
+        draw_pane(app, &mut child, pi, cmds);
+    }
+    ui.allocate_rect(full, Sense::hover());
+}
+
+fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
+    let theme = app.theme.clone();
+    let active = app.active == pi;
+    let rect = ui.max_rect();
+    ui.painter().rect(rect, 8.0, theme.pane, Stroke::new(1.0, if active { theme.accent } else { theme.border }), egui::StrokeKind::Inside);
+    // Any click in the panel makes it the active one (quick view excepted: it shows the other's file).
+    if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !app.panes[pi].quick_view {
+        app.set_active(pi);
+    }
+    let inner = rect.shrink(1.0);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+    ui.set_clip_rect(inner);
+    ui.spacing_mut().item_spacing.y = 0.0;
+
+    tab_bar(app, &mut ui, pi, &theme);
+    path_bar(app, &mut ui, pi, &theme);
+    if app.panes[pi].filter_open || !app.panes[pi].tab().filter.is_empty() {
+        filter_bar(app, &mut ui, pi, &theme);
+    }
+    // Status line at the bottom, list in between.
+    let status_h = 22.0;
+    let avail = ui.available_rect_before_wrap();
+    let list_rect = Rect::from_min_max(avail.min, pos2(avail.max.x, avail.max.y - status_h));
+    let status_rect = Rect::from_min_max(pos2(avail.min.x, avail.max.y - status_h), avail.max);
+    if app.panes[pi].quick_view {
+        let mut q = ui.new_child(egui::UiBuilder::new().max_rect(list_rect.shrink(6.0)));
+        super::viewer::draw_quick(app, &mut q);
+        let o = 1 - pi;
+        let name = app.panes[o].tab().cursor_row().map(|r| r.name.clone()).unwrap_or_default();
+        status_line(&ui, status_rect, &theme, &format!("Quick view: {name}"));
+    } else {
+        let mut l = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
+        file_list(app, &mut l, pi, &theme, cmds);
+        let t = app.panes[pi].tab();
+        let s = t.totals();
+        let mut text = format!("{} / {} in {} / {} files, {} / {} folders selected", fmt::size(s[0]), fmt::size(s[1]), s[2], s[3], s[4], s[5]);
+        if s[6] > 0 {
+            text.push_str(&format!(" · {} hidden by the filter", s[6]));
+        }
+        if let Some(qs) = &app.panes[pi].qs {
+            text = format!("Quick search: {qs}▏  (↑↓ next match, Esc ends)");
+        }
+        status_line(&ui, status_rect, &theme, &text);
+    }
+}
+
+fn status_line(ui: &egui::Ui, rect: Rect, theme: &Theme, text: &str) {
+    let p = ui.painter_at(rect);
+    p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, theme.border));
+    let g = galley(ui, text, FontId::proportional(11.5), theme.muted, rect.width() - 2.0 * PAD);
+    p.galley(pos2(rect.min.x + PAD, rect.center().y - g.size().y / 2.0), g, theme.muted);
+}
+
+/// One line of text, cut with … to fit `max_w`.
+pub fn galley(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
+    let h = 26.0;
+    let (rect, bar) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    ui.painter().rect_filled(rect, CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, theme.alt);
+    let font = FontId::proportional(12.5);
+    let mut x = rect.min.x + 4.0;
+    let mut action: Option<(usize, &str)> = None;
+    let n = app.panes[pi].tabs.len();
+    for i in 0..n {
+        let t = &app.panes[pi].tabs[i];
+        let mut label = if let Some(l) = &t.list {
+            format!("Results ({})", l.len())
+        } else {
+            let b = fmt::base_name(&t.path);
+            if b.is_empty() { "/".to_string() } else { b.to_string() }
+        };
+        if t.pinned {
+            label = format!("📌 {label}");
+        }
+        let current = i == app.panes[pi].cur;
+        let color = if current { theme.text } else { theme.muted };
+        let g = galley(ui, &label, font.clone(), color, 160.0);
+        let w = g.size().x + 20.0;
+        let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0), vec2(w, h - 4.0));
+        if r.min.x > rect.max.x {
+            break;
+        }
+        let resp = ui.interact(r, ui.scope_id().with(("tab", pi, t.id)), Sense::click());
+        if current {
+            ui.painter().rect_filled(r, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, theme.pane);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, theme.hover);
+        }
+        ui.painter().galley(pos2(r.min.x + 10.0, r.center().y - g.size().y / 2.0), g, color);
+        let resp = resp.on_hover_text(format!("{}{}", t.path, if t.pinned { " (pinned)" } else { "" }));
+        if resp.double_clicked() {
+            action = Some((i, "dup"));
+        } else if resp.clicked() {
+            action = Some((i, "switch"));
+        } else if resp.middle_clicked() {
+            action = Some((i, "close"));
+        }
+        resp.context_menu(|ui| {
+            if ui.button("New tab (copy of this one)").clicked() {
+                action = Some((i, "dup"));
+            }
+            if ui.button(if app.panes[pi].tabs[i].pinned { "Unpin tab" } else { "Pin tab" }).clicked() {
+                action = Some((i, "pin"));
+            }
+            if ui.button("Close tab").clicked() {
+                action = Some((i, "close"));
+            }
+            if ui.button("Close other tabs").clicked() {
+                action = Some((i, "others"));
+            }
+        });
+        x += w + 2.0;
+    }
+    if bar.double_clicked() {
+        action = Some((app.panes[pi].cur, "dup"));
+    }
+    let Some((i, what)) = action else { return };
+    app.set_active(pi);
+    match what {
+        "close" => commands::close_tab(app, pi, i),
+        _ => {
+            let p = &mut app.panes[pi];
+            if p.cur != i {
+                p.cur = i;
+                p.watched = None;
+                p.qs = None;
+                app.refresh(pi);
+                app.save_soon();
+            }
+            match what {
+                "dup" => commands::run(app, Cmd::NewTab),
+                "pin" => commands::run(app, Cmd::TogglePin),
+                "others" => commands::run(app, Cmd::CloseOtherTabs),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn path_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
+    let free = {
+        let t = app.panes[pi].tab();
+        if t.list.is_some() {
+            "results".to_string()
+        } else if t.archive.is_some() {
+            "archive · read-only".to_string()
+        } else {
+            t.free.map(|f| format!("{} free", fmt::size(f))).unwrap_or_default()
+        }
+    };
+    let mut go: Option<String> = None;
+    let mut places = false;
+    egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if ui.button("☰").on_hover_text("Places, favourites & mounts (Ctrl+D)").clicked() {
+                places = true;
+            }
+            let free_w = if free.is_empty() { 0.0 } else { galley(ui, &free, FontId::proportional(11.0), theme.muted, 300.0).size().x + 8.0 };
+            let id = ui.scope_id().with(("path", pi));
+            let pane = &mut app.panes[pi];
+            let mut text = pane.path_edit.clone().unwrap_or_else(|| pane.tab().path.clone());
+            let edit = egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(ui.available_width() - free_w)
+                .margin(vec2(6.0, 2.0));
+            let r = ui.add(edit);
+            if pane.path_edit.is_some() && !r.has_focus() && !r.lost_focus() && pane.path_focus {
+                r.request_focus();
+                pane.path_focus = false;
+            }
+            if r.has_focus() || r.changed() {
+                pane.path_edit = Some(text);
+            }
+            if r.lost_focus() {
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go = pane.path_edit.take().map(|t| if t.trim().is_empty() { "/".into() } else { t.trim().to_string() });
+                } else {
+                    pane.path_edit = None;
+                }
+            }
+            if !free.is_empty() {
+                ui.label(egui::RichText::new(&free).size(11.0).color(theme.muted));
+            }
+        });
+    });
+    if places {
+        app.set_active(pi);
+        commands::run(app, Cmd::Places);
+    }
+    if let Some(p) = go {
+        app.set_active(pi);
+        app.load_dir(pi, p, LoadOpts::default());
+    }
+}
+
+fn filter_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
+    let r = ui.available_rect_before_wrap();
+    let h = 30.0;
+    let bg = Rect::from_min_size(r.min, vec2(r.width(), h));
+    ui.painter().rect_filled(bg, 0.0, mix(theme.accent, theme.pane, 0.82));
+    let mut changed = false;
+    let mut close = false;
+    egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let pane = &mut app.panes[pi];
+            let opening = pane.filter_open;
+            let tab = pane.tab_mut();
+            let label = if tab.filter_mode == FilterMode::Types { "Types" } else { "Name" };
+            if ui
+                .add(egui::Button::new(egui::RichText::new(label).color(theme.accent).strong()).frame(false))
+                .on_hover_text("Switch between filtering by file type (Ctrl+F) and by name (Ctrl+I)")
+                .clicked()
+            {
+                tab.filter_mode = if tab.filter_mode == FilterMode::Types { FilterMode::Name } else { FilterMode::Types };
+                changed = true;
+            }
+            let hint =
+                if tab.filter_mode == FilterMode::Types { "File types, e.g. jpg png  or  *.iso" } else { "Part of the name; * and ? are wildcards" };
+            let id = ui.scope_id().with(("filter", pi));
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut tab.filter)
+                    .id(id)
+                    .hint_text(hint)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(ui.available_width() - 34.0),
+            );
+            if opening {
+                resp.request_focus();
+            }
+            if resp.changed() {
+                changed = true;
+            }
+            if resp.lost_focus() {
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    tab.filter.clear();
+                    changed = true;
+                    close = true;
+                }
+            }
+            if ui.button("✕").on_hover_text("Clear filter (Esc)").clicked() {
+                tab.filter.clear();
+                changed = true;
+                close = true;
+            }
+            pane.filter_open = false;
+        });
+    });
+    let tab = app.panes[pi].tab_mut();
+    if changed {
+        tab.resort();
+        app.quick.stale = true;
+    }
+    if close {
+        app.panes[pi].filter_open = false;
+    }
+}
+
+/// Column positions: name, ext, size, date, attributes (x ranges).
+struct Cols {
+    name: (f32, f32),
+    ext: Option<(f32, f32)>,
+    size: (f32, f32),
+    date: (f32, f32),
+    attr: Option<(f32, f32)>,
+}
+
+fn columns(rect: Rect, ext: bool) -> Cols {
+    let w = rect.width() - 2.0 * PAD;
+    // Narrow panels drop the attributes, then the extension column.
+    let attr_w = if w > 520.0 { 86.0 } else { 0.0 };
+    let ext_w = if ext && w > 400.0 { 64.0 } else { 0.0 };
+    let size_w = 84.0;
+    let date_w = 128.0;
+    let fixed = [ext_w, size_w, date_w, attr_w].iter().filter(|w| **w > 0.0).map(|w| w + GAP).sum::<f32>();
+    let name_w = (w - fixed).max(80.0);
+    let mut x = rect.min.x + PAD;
+    let mut take = |width: f32| {
+        if width <= 0.0 {
+            return None;
+        }
+        let r = (x, x + width);
+        x += width + GAP;
+        Some(r)
+    };
+    Cols { name: take(name_w).unwrap(), ext: take(ext_w), size: take(size_w).unwrap(), date: take(date_w).unwrap(), attr: take(attr_w) }
+}
+
+fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &mut Vec<Cmd>) {
+    let rect = ui.max_rect();
+    let show_ext = !app.settings.ext_in_name;
+    let cols = columns(rect, show_ext);
+
+    // Column heads; a click sorts.
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), 24.0));
+    ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, theme.border));
+    let sort = app.panes[pi].tab().sort.clone();
+    let mut heads = vec![("name", "Name", cols.name, false)];
+    if let Some(e) = cols.ext {
+        heads.push(("ext", "Ext", e, false));
+    }
+    heads.push(("size", "Size", cols.size, true));
+    heads.push(("date", "Modified", cols.date, false));
+    if let Some(a) = cols.attr {
+        heads.push(("", "Attributes", a, false));
+    }
+    for (key, label, (x0, x1), right) in heads {
+        let r = Rect::from_min_max(pos2(x0, head.min.y), pos2(x1, head.max.y));
+        let resp = ui.interact(r, ui.scope_id().with(("head", pi, label)), if key.is_empty() { Sense::hover() } else { Sense::click() });
+        let sorted = sort.key == key;
+        let text = if sorted { format!("{label} {}", if sort.desc { "▼" } else { "▲" }) } else { label.to_string() };
+        let color = if sorted {
+            theme.accent
+        } else if resp.hovered() && !key.is_empty() {
+            theme.text
+        } else {
+            theme.muted
+        };
+        let g = galley(ui, &text, FontId::proportional(12.0), color, r.width());
+        let x = if right { r.max.x - g.size().x } else { r.min.x };
+        ui.painter().galley(pos2(x, r.center().y - g.size().y / 2.0), g, color);
+        if resp.clicked() {
+            app.set_active(pi);
+            app.panes[pi].tab_mut().set_sort(key);
+            app.save_soon();
+        }
+    }
+
+    let body = Rect::from_min_max(pos2(rect.min.x, head.max.y), rect.max);
+    let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    let is_active = app.active == pi;
+    let n = app.panes[pi].tab().len();
+    let tab_id = app.panes[pi].tab().id;
+    let to_top = std::mem::take(&mut app.panes[pi].tab_mut().to_top);
+    let reveal = std::mem::take(&mut app.panes[pi].tab_mut().reveal);
+    let mut scroll = egui::ScrollArea::vertical().id_salt(("list", pi, tab_id)).auto_shrink([false, false]);
+    if to_top {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    let mut clicked: Option<(usize, egui::Modifiers, bool)> = None;
+    let mut double: Option<usize> = None;
+    let mut middle: Option<usize> = None;
+    let mut menu_at: Option<usize> = None;
+    let out = scroll.show_viewport(&mut list_ui, |ui, viewport| {
+        let total = vec2(ui.available_width(), n as f32 * ROW_H);
+        let (area, resp) = ui.allocate_exact_size(total, Sense::click());
+        let first = ((viewport.min.y / ROW_H).floor().max(0.0)) as usize;
+        let last = (((viewport.max.y / ROW_H).ceil()) as usize + 1).min(n);
+        let t = app.panes[pi].tab();
+        if reveal && n > 0 {
+            let y = area.min.y + t.cursor as f32 * ROW_H;
+            let r = Rect::from_min_size(pos2(area.min.x, y), vec2(area.width(), ROW_H));
+            // Only when the cursor is out of view: keeps the list still while moving within it.
+            let top = area.min.y + viewport.min.y;
+            if r.min.y < top || r.max.y > top + viewport.height() {
+                ui.scroll_to_rect(r, None);
+            }
+        }
+        let cols = columns(area, show_ext);
+        let painter = ui.painter();
+        let font = FontId::proportional(13.0);
+        let small = FontId::proportional(12.0);
+        let mono = FontId::monospace(11.0);
+        for i in first..last {
+            let r = t.row(i);
+            let y = area.min.y + i as f32 * ROW_H;
+            let row_rect = Rect::from_min_size(pos2(area.min.x, y), vec2(area.width(), ROW_H));
+            let cursor = i == t.cursor;
+            if i % 2 == 1 {
+                painter.rect_filled(row_rect, 0.0, mix(theme.pane, theme.alt, 0.5));
+            }
+            if cursor {
+                let rr = row_rect.shrink2(vec2(3.0, 0.5));
+                if is_active {
+                    painter.rect(rr, 3.0, mix(theme.accent, theme.pane, 0.78), Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
+                } else {
+                    painter.rect_stroke(rr, 3.0, Stroke::new(1.0, theme.muted), egui::StrokeKind::Inside);
+                }
+            }
+            let selected = t.selected.contains(&r.name);
+            let fc = app.file_color(r);
+            let base_color = if selected {
+                theme.selected
+            } else if let Some(c) = fc {
+                c
+            } else if r.is_link {
+                theme.link
+            } else if r.is_hidden() {
+                theme.muted
+            } else {
+                theme.text
+            };
+            let cy = row_rect.center().y;
+            // Icon.
+            let icon_rect = Rect::from_center_size(pos2(cols.name.0 + 7.0, cy), vec2(14.0, 14.0));
+            let icon_color = if r.is_hidden() {
+                mix(base_color, theme.pane, 0.4)
+            } else if r.is_dir {
+                mix(theme.accent, theme.text, 0.25)
+            } else {
+                base_color
+            };
+            paint_icon(painter, icon_rect, r, icon_color);
+            let name_x = cols.name.0 + 20.0;
+            let name = if show_ext || r.up { &r.base } else { &r.name };
+            let name = if r.up { ".." } else { name.as_str() };
+            let mut name_font = font.clone();
+            if selected || (r.is_dir && !r.up) {
+                name_font = FontId::new(13.0, egui::FontFamily::Proportional);
+            }
+            let g = galley(ui, name, name_font, base_color, cols.name.1 - name_x);
+            painter.galley(pos2(name_x, cy - g.size().y / 2.0), g, base_color);
+            if selected {
+                // Bold look: draw again one pixel to the right.
+                let g = galley(ui, name, FontId::proportional(13.0), base_color, cols.name.1 - name_x - 1.0);
+                painter.galley(pos2(name_x + 0.6, cy - g.size().y / 2.0), g, base_color);
+            }
+            if r.up {
+                continue;
+            }
+            let muted = if selected {
+                theme.selected
+            } else if let Some(c) = fc {
+                c
+            } else {
+                theme.muted
+            };
+            if let Some((x0, x1)) = cols.ext {
+                let g = galley(ui, &r.ext, small.clone(), muted, x1 - x0);
+                painter.galley(pos2(x0, cy - g.size().y / 2.0), g, muted);
+            }
+            let size = if r.is_dir { t.dir_sizes.get(&r.name).map(|s| fmt::size(*s)).unwrap_or_else(|| "<DIR>".into()) } else { fmt::size(r.size) };
+            let size_color = if selected {
+                theme.selected
+            } else if r.is_dir {
+                theme.muted
+            } else {
+                theme.text
+            };
+            let g = galley(ui, &size, small.clone(), size_color, cols.size.1 - cols.size.0);
+            painter.galley(pos2(cols.size.1 - g.size().x, cy - g.size().y / 2.0), g, size_color);
+            let g = galley(ui, &fmt::date(r.mtime), small.clone(), theme.muted, cols.date.1 - cols.date.0);
+            painter.galley(pos2(cols.date.0, cy - g.size().y / 2.0), g, theme.muted);
+            if let Some((x0, x1)) = cols.attr {
+                let g = galley(ui, &fmt::mode(r.is_dir, r.is_link, r.mode), mono.clone(), theme.muted, x1 - x0);
+                painter.galley(pos2(x0, cy - g.size().y / 2.0), g, theme.muted);
+            }
+        }
+        // Clicks.
+        let row_at = |p: Pos2| -> Option<usize> {
+            let i = ((p.y - area.min.y) / ROW_H).floor();
+            (i >= 0.0 && (i as usize) < n).then_some(i as usize)
+        };
+        if let Some(p) = resp.interact_pointer_pos() {
+            let mods = ui.input(|i| i.modifiers);
+            if resp.double_clicked() {
+                double = row_at(p);
+            } else if resp.clicked() {
+                if let Some(i) = row_at(p) {
+                    clicked = Some((i, mods, true));
+                }
+            } else if resp.middle_clicked() {
+                middle = row_at(p);
+            } else if resp.secondary_clicked() {
+                menu_at = row_at(p);
+            }
+        }
+        resp.context_menu(|ui| context_menu(ui, cmds));
+        viewport.height()
+    });
+    app.panes[pi].page_rows = ((out.inner / ROW_H).floor() as usize).saturating_sub(1).max(1);
+
+    // Reading indicator over the list while a folder loads.
+    if let Some((since, _, count, ref path)) = app.panes[pi].tab().reading {
+        let el = since.elapsed().as_secs_f32();
+        if el > 0.15 {
+            let bar = Rect::from_min_size(body.min, vec2(body.width(), 2.0));
+            let phase = (el * 0.8).fract();
+            let w = body.width() * 0.3;
+            let x = body.min.x - w + (body.width() + w) * phase;
+            ui.painter().with_clip_rect(bar).rect_filled(Rect::from_min_size(pos2(x, bar.min.y), vec2(w, 2.0)), 1.0, theme.accent);
+        }
+        if el > 0.7 {
+            let card = Rect::from_center_size(body.center(), vec2(body.width().min(340.0), 70.0));
+            ui.painter().rect(card, 8.0, theme.elev, Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
+            let name = fmt::base_name(path);
+            let g = galley(
+                ui,
+                &format!("Reading {}", if name.is_empty() { path.as_str() } else { name }),
+                FontId::proportional(13.0),
+                theme.text,
+                card.width() - 24.0,
+            );
+            ui.painter().galley(card.min + vec2(12.0, 10.0), g, theme.text);
+            let meta =
+                format!("{}{:.0} s · Esc stops waiting", if count > 0 { format!("{} names · ", fmt::thousands(count)) } else { String::new() }, el);
+            let g = galley(ui, &meta, FontId::proportional(11.5), theme.muted, card.width() - 24.0);
+            ui.painter().galley(card.min + vec2(12.0, 40.0), g, theme.muted);
+        }
+    }
+
+    if let Some((i, mods, _)) = clicked {
+        app.set_active(pi);
+        let t = app.panes[pi].tab_mut();
+        if mods.ctrl || mods.command {
+            t.toggle_selected(i);
+        } else if mods.shift {
+            let (a, b) = (t.cursor.min(i), t.cursor.max(i));
+            for k in a..=b {
+                t.set_selected(k, true);
+            }
+        }
+        t.cursor = i;
+        app.panes[pi].qs = None;
+        app.quick.stale = true;
+    }
+    if let Some(i) = menu_at {
+        app.set_active(pi);
+        app.panes[pi].tab_mut().cursor = i;
+        app.quick.stale = true;
+    }
+    if let Some(i) = double {
+        app.set_active(pi);
+        app.panes[pi].tab_mut().cursor = i;
+        cmds.push(Cmd::Open);
+    }
+    if let Some(i) = middle {
+        let t = app.panes[pi].tab();
+        let r = t.row(i).clone();
+        if r.is_dir {
+            let path = if r.up { fmt::parent(&t.path) } else { t.full(&r.name) };
+            app.set_active(pi);
+            commands::add_tab(app);
+            app.load_dir(pi, path, LoadOpts::default());
+        }
+    }
+}
+
+fn context_menu(ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+    let items: &[(&str, &str, Cmd)] = &[
+        ("Open", "Enter", Cmd::Open),
+        ("View", "F3", Cmd::View),
+        ("Edit", "F4", Cmd::Edit),
+        ("Rename", "F2", Cmd::Rename),
+        ("Copy to other panel", "F5", Cmd::Copy),
+        ("Move to other panel", "F6", Cmd::Move),
+        ("Move to Trash", "F8", Cmd::Delete),
+        ("Delete permanently", "Shift+Del", Cmd::DeletePerm),
+        ("Copy full paths", "Ctrl+Shift+C", Cmd::CopyPaths),
+        ("Open in other panel", "Alt+O", Cmd::OpenInOther),
+        ("New folder", "F7", Cmd::MkDir),
+        ("New file", "Shift+F4", Cmd::NewFile),
+        ("Terminal here", "F9", Cmd::Terminal),
+    ];
+    for (i, (label, key, cmd)) in items.iter().enumerate() {
+        if i == 4 || i == 8 || i == 10 {
+            ui.separator();
+        }
+        if ui.add(egui::Button::new(*label).shortcut_text(*key)).clicked() {
+            cmds.push(*cmd);
+            ui.close();
+        }
+    }
+}
+
+/// Folder, file or "up" icon, drawn as shapes (no image files needed).
+fn paint_icon(p: &egui::Painter, r: Rect, row: &Row, color: Color32) {
+    let s = r.width() / 16.0;
+    let at = |x: f32, y: f32| pos2(r.min.x + x * s, r.min.y + y * s);
+    if row.up {
+        let st = Stroke::new(1.6, color);
+        p.line_segment([at(8.0, 13.5), at(8.0, 3.0)], st);
+        p.line_segment([at(3.5, 7.5), at(8.0, 3.0)], st);
+        p.line_segment([at(12.5, 7.5), at(8.0, 3.0)], st);
+    } else if row.is_dir {
+        let tab = vec![at(1.5, 3.5), at(6.2, 3.5), at(7.8, 5.0), at(7.8, 5.6), at(1.5, 5.6)];
+        p.add(egui::Shape::convex_polygon(tab, color, Stroke::NONE));
+        p.rect_filled(Rect::from_min_max(at(1.5, 5.0), at(14.5, 13.5)), 1.5 * s, color);
+    } else {
+        let st = Stroke::new(1.2, color);
+        let pts = vec![at(4.0, 1.6), at(9.2, 1.6), at(12.4, 4.8), at(12.4, 14.4), at(4.0, 14.4), at(4.0, 1.6)];
+        p.add(egui::Shape::line(pts, st));
+        p.add(egui::Shape::line(vec![at(9.0, 1.6), at(9.0, 5.0), at(12.4, 5.0)], st));
+    }
+    let _ = Align2::LEFT_TOP;
+}

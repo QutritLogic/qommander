@@ -11,18 +11,18 @@ use std::process::Command;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Place {
-    name: String,
+    pub name: String,
     /// Empty for a volume that isn't mounted yet.
-    path: String,
+    pub path: String,
     /// home, folder, trash, drive, bookmark, or volume (not mounted; `encrypted` if locked).
-    kind: &'static str,
+    pub kind: &'static str,
     /// The block device of a drive or volume, for mounting and ejecting.
-    device: Option<String>,
+    pub device: Option<String>,
     /// A USB stick or card: ejecting also powers it off.
-    removable: bool,
-    encrypted: bool,
+    pub removable: bool,
+    pub encrypted: bool,
     /// For drives: "USB · 115 GB · NTFS", so they can be told apart.
-    detail: String,
+    pub detail: String,
 }
 
 /// Decodes the `%20` escapes used in GTK bookmark URIs.
@@ -67,7 +67,6 @@ fn unescape_mount(s: &str) -> String {
     out + rest
 }
 
-#[tauri::command]
 pub fn list_places() -> Vec<Place> {
     let mut places = Vec::new();
     let mut add = |name: String, path: PathBuf, kind: &'static str| {
@@ -250,19 +249,16 @@ fn is_removable(blocks: &[Block], device: &str) -> bool {
 }
 
 /// Mounts a volume and returns where (e.g. /media/qubit/USB).
-#[tauri::command(async)]
 pub fn mount_volume(device: String) -> Result<String, String> {
     crate::udisks::mount(&device)
 }
 
 /// Unlocks an encrypted volume with its passphrase and returns the unlocked device.
-#[tauri::command(async)]
 pub fn unlock_volume(device: String, passphrase: String) -> Result<String, String> {
     crate::udisks::unlock(&device, &passphrase)
 }
 
 /// Unmounts a drive, locks it again if it was encrypted, and powers off a USB stick.
-#[tauri::command(async)]
 pub fn eject_volume(device: String) -> Result<(), String> {
     crate::udisks::unmount(&device)?;
     let blocks = block_devices();
@@ -285,12 +281,11 @@ pub fn eject_volume(device: String) -> Result<(), String> {
 
 #[derive(Serialize, Clone)]
 pub struct StartPath {
-    dir: String,
-    focus: Option<String>,
+    pub dir: String,
+    pub focus: Option<String>,
 }
 
 /// The folder (or file) given on the command line, e.g. from Nemo's "Open with".
-#[tauri::command]
 pub fn startup_path() -> Option<StartPath> {
     resolve_start(std::env::args().skip(1), &std::env::current_dir().unwrap_or_else(|_| "/".into()))
 }
@@ -352,7 +347,6 @@ pub(crate) fn extracted(p: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(out))
 }
 
-#[tauri::command(async)]
 pub fn open_path(path: String) -> Result<(), String> {
     let p = extracted(&expand(&path))?.unwrap_or_else(|| expand(&path));
     open_local(&p)
@@ -363,7 +357,6 @@ pub fn open_local(p: &Path) -> Result<(), String> {
     spawn_first(&["xdg-open"], Some(p), parent_or_root(p))
 }
 
-#[tauri::command]
 pub fn edit_path(path: String) -> Result<(), String> {
     let p = expand(&path);
     if !p.exists() && crate::archive::split(&p).is_some() {
@@ -385,7 +378,6 @@ pub fn edit_local(p: &Path) -> Result<(), String> {
 
 /// Folders ranked by zoxide (`zoxide query -l -s`: "score path" lines), if it is installed,
 /// so Popular folders starts out knowing where the shell goes. Missing folders are skipped.
-#[tauri::command(async)]
 pub fn zoxide_dirs() -> Vec<(String, f64)> {
     let Ok(out) = Command::new("zoxide").args(["query", "--list", "--score"]).output() else { return Vec::new() };
     String::from_utf8_lossy(&out.stdout)
@@ -399,21 +391,18 @@ pub fn zoxide_dirs() -> Vec<(String, f64)> {
 }
 
 /// The paths that are folders, for dropping remembered folders that are gone (e.g. an unplugged drive).
-#[tauri::command(async)]
 pub fn existing_dirs(paths: Vec<String>) -> Vec<String> {
     paths.into_iter().filter(|p| Path::new(p).is_dir()).collect()
 }
 
 /// The desktop's default terminal (System Settings → Preferred Applications), e.g. "kitty".
 /// Cinnamon keeps its own key; GNOME's is the fallback for other desktops.
-#[tauri::command]
 pub fn default_terminal() -> Option<String> {
     gsettings_terminal("exec").filter(|exec| !exec.is_empty())
 }
 
 /// Opens a terminal in `dir`: the command set in Preferences (run through `sh`, so it may
 /// have arguments), else the desktop's default terminal, else the first common one found.
-#[tauri::command]
 pub fn open_terminal(dir: String, command: Option<String>) -> Result<(), String> {
     let cwd = expand(&dir);
     if let Some(command) = command.filter(|c| !c.trim().is_empty()) {
@@ -448,7 +437,6 @@ fn exec_option(program: &str) -> &'static str {
 /// Runs `script` through `sh` in a terminal in `dir`, which stays open until Enter so the output
 /// can be read. `command` is the terminal set in Preferences (run through `sh`, so it may have
 /// options); without it the desktop's terminal and its own exec option from System Settings.
-#[tauri::command]
 pub fn run_in_terminal(script: String, dir: String, command: Option<String>) -> Result<(), String> {
     let cwd = expand(&dir);
     let wrapped = format!(
@@ -498,7 +486,6 @@ fn gsettings_terminal(key: &str) -> Option<String> {
 }
 
 /// Runs a line from the command line through `sh -c` in the panel's directory.
-#[tauri::command]
 pub fn run_command(command: String, cwd: String) -> Result<(), String> {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command).current_dir(expand(&cwd));

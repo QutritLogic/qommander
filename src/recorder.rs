@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use realfft::RealFftPlanner;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use crate::bus::{AppHandle, Emitter, State};
 
 use crate::audiolevels::{self, WavFormat};
 
@@ -94,7 +94,6 @@ fn parse_sources(listing: &str, output: bool, default: &str) -> Vec<Source> {
 }
 
 /// The outputs, then the inputs, each with the default one marked.
-#[tauri::command(async)]
 pub fn rec_sources() -> Result<Vec<Source>, String> {
     let sink = pactl(&["get-default-sink"]).unwrap_or_default();
     let source = pactl(&["get-default-source"]).unwrap_or_default();
@@ -672,7 +671,6 @@ struct Ended {
 /// Opens the recorder on `source`, keeping the zero-based `keep` channels of its `channels`.
 /// It listens from now on; nothing is written until `rec_record`. Returns the session number
 /// that its events carry.
-#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn rec_open(app: AppHandle, state: State<'_, Recorder>, source: String, output: bool, channels: u32, keep: Vec<usize>, rate: u32) -> Result<u64, String> {
     let mut slot = state.0.lock().unwrap();
@@ -707,7 +705,6 @@ pub fn rec_open(app: AppHandle, state: State<'_, Recorder>, source: String, outp
 }
 
 /// Closes the recorder; a recording still running is finished first.
-#[tauri::command(async)]
 pub fn rec_close(state: State<'_, Recorder>) -> Result<Option<Done>, String> {
     let session = state.0.lock().unwrap().take();
     let Some(s) = session else { return Ok(None) };
@@ -718,7 +715,6 @@ pub fn rec_close(state: State<'_, Recorder>) -> Result<Option<Done>, String> {
 
 /// Starts recording into `dir`/`name`.wav (or "name (2).wav"… if it exists), as `format`:
 /// "int16", "int24" or "float32". Returns the file's path.
-#[tauri::command(async)]
 pub fn rec_record(state: State<'_, Recorder>, dir: String, name: String, format: String) -> Result<String, String> {
     let slot = state.0.lock().unwrap();
     let s = slot.as_ref().ok_or("the recorder isn't open")?;
@@ -753,7 +749,6 @@ pub fn rec_record(state: State<'_, Recorder>, dir: String, name: String, format:
 
 /// Pauses (true) or continues (false) the recording, in the same file. Off the main thread: a
 /// stop that is flushing holds the recorder, and the window mustn't wait for it.
-#[tauri::command(async)]
 pub fn rec_pause(state: State<'_, Recorder>, pause: bool) -> Result<(), String> {
     let slot = state.0.lock().unwrap();
     let s = slot.as_ref().ok_or("the recorder isn't open")?;
@@ -762,7 +757,6 @@ pub fn rec_pause(state: State<'_, Recorder>, pause: bool) -> Result<(), String> 
 }
 
 /// Stops the recording and closes its file; the recorder keeps listening.
-#[tauri::command(async)]
 pub fn rec_stop(state: State<'_, Recorder>) -> Result<Option<Done>, String> {
     let slot = state.0.lock().unwrap();
     let s = slot.as_ref().ok_or("the recorder isn't open")?;

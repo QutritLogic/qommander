@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Emitter, Manager, State};
 
 struct Edit {
     url: String,
@@ -91,7 +91,6 @@ fn local_stat(p: &Path) -> std::io::Result<(u64, SystemTime)> {
 
 /// Downloads a server's file and opens it in the editor (`open`: in its default program),
 /// uploading it again on every save.
-#[tauri::command(async)]
 pub fn sftp_edit(app: AppHandle, edits: State<Edits>, path: String, open: bool) -> Result<(), String> {
     use std::hash::{Hash, Hasher};
     let (site, remote) = sftp::parse(&path).ok_or("not a server path")?;
@@ -134,7 +133,6 @@ pub fn sftp_edit(app: AppHandle, edits: State<Edits>, path: String, open: bool) 
 }
 
 /// Uploads an edited copy after the page asked about a conflict (`force`).
-#[tauri::command(async)]
 pub fn sftp_edit_upload(app: AppHandle, local: String, force: bool) {
     upload(&app, Path::new(&local), force);
 }

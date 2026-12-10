@@ -1,0 +1,960 @@
+// Copyright (C) 2026 Daniel Sandberg
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Every command, its keys, and what it does. Keys follow the web UI's KEYMAP (0.39).
+
+use super::dialogs::Dialog;
+use super::pane::{FilterMode, Tab};
+use super::{App, LoadOpts, fmt};
+use crate::bus::Manager;
+use eframe::egui::{Key, Modifiers};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cmd {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+    SelUp,
+    SelDown,
+    SelPageUp,
+    SelPageDown,
+    SelTop,
+    SelBottom,
+    Open,
+    Parent,
+    SwitchPane,
+    Back,
+    Forward,
+    Home,
+    Root,
+    ToggleSel,
+    ToggleSelSize,
+    SelectAll,
+    SelectPattern,
+    DeselectPattern,
+    InvertSel,
+    Escape,
+    Help,
+    Rename,
+    View,
+    Edit,
+    NewFile,
+    Copy,
+    CopySame,
+    Move,
+    MkDir,
+    Delete,
+    DeletePerm,
+    Terminal,
+    Quit,
+    Search,
+    Filter,
+    FilterName,
+    QuickView,
+    Swap,
+    Refresh,
+    ToggleHidden,
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    JumpBack,
+    SetJumpPoint,
+    NextTab,
+    PrevTab,
+    MoveTabLeft,
+    MoveTabRight,
+    OpenInLeft,
+    OpenInRight,
+    OpenInOther,
+    SyncOther,
+    FolderHistory,
+    FocusPath,
+    FocusCmd,
+    NameToCmd,
+    PathToCmd,
+    CopyPaths,
+    Preferences,
+    SortName,
+    SortExt,
+    SortDate,
+    SortSize,
+    CalcAllSizes,
+    Favourite,
+    Places,
+    TogglePin,
+    CloseOtherTabs,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    UserGuide,
+    About,
+}
+
+/// Commands, grouped, with their description, for the palette (F1).
+pub const PALETTE: &[(&str, &[(Cmd, &str)])] = &[
+    (
+        "Navigation",
+        &[
+            (Cmd::Open, "Open folder / file"),
+            (Cmd::Parent, "Parent folder"),
+            (Cmd::Back, "History back"),
+            (Cmd::Forward, "History forward"),
+            (Cmd::Home, "Home folder"),
+            (Cmd::Root, "Root folder"),
+            (Cmd::SwitchPane, "Switch panel"),
+            (Cmd::Swap, "Swap panels"),
+            (Cmd::OpenInLeft, "Open in left panel"),
+            (Cmd::OpenInRight, "Open in right panel"),
+            (Cmd::OpenInOther, "Open folder under the cursor in the other panel"),
+            (Cmd::SyncOther, "Show this folder in the other panel"),
+            (Cmd::FolderHistory, "Folder history of this tab"),
+            (Cmd::Places, "Places & favourites"),
+            (Cmd::Favourite, "Add or remove favourite folder"),
+            (Cmd::FocusPath, "Edit path"),
+            (Cmd::Refresh, "Refresh"),
+        ],
+    ),
+    (
+        "Selection",
+        &[
+            (Cmd::ToggleSel, "Select and move down"),
+            (Cmd::ToggleSelSize, "Select (+ folder size)"),
+            (Cmd::SelectAll, "Select all"),
+            (Cmd::SelectPattern, "Select by mask"),
+            (Cmd::DeselectPattern, "Deselect by mask"),
+            (Cmd::InvertSel, "Invert selection"),
+            (Cmd::Escape, "Clear selection"),
+            (Cmd::CopyPaths, "Copy full paths"),
+        ],
+    ),
+    (
+        "Files",
+        &[
+            (Cmd::Rename, "Rename"),
+            (Cmd::View, "View (lister)"),
+            (Cmd::Edit, "Edit"),
+            (Cmd::NewFile, "New file"),
+            (Cmd::Copy, "Copy to other panel"),
+            (Cmd::CopySame, "Copy in same folder"),
+            (Cmd::Move, "Move / rename"),
+            (Cmd::MkDir, "New folder"),
+            (Cmd::Delete, "Move to Trash"),
+            (Cmd::DeletePerm, "Delete permanently"),
+            (Cmd::CalcAllSizes, "Calculate all folder sizes"),
+        ],
+    ),
+    (
+        "Tools",
+        &[
+            (Cmd::Terminal, "Terminal here"),
+            (Cmd::Search, "Find files"),
+            (Cmd::Filter, "Filter by file type"),
+            (Cmd::FilterName, "Filter by name (* and ? wildcards)"),
+            (Cmd::QuickView, "Quick view"),
+            (Cmd::FocusCmd, "Command line"),
+            (Cmd::NameToCmd, "Name to command line"),
+            (Cmd::PathToCmd, "Full path to command line"),
+        ],
+    ),
+    (
+        "Tabs",
+        &[
+            (Cmd::NewTab, "New tab (copy of this one)"),
+            (Cmd::CloseTab, "Close tab"),
+            (Cmd::ReopenTab, "Reopen closed tab"),
+            (Cmd::CloseOtherTabs, "Close other tabs"),
+            (Cmd::TogglePin, "Pin or unpin tab (a pinned tab opens other folders in a new tab)"),
+            (Cmd::NextTab, "Next tab"),
+            (Cmd::PrevTab, "Previous tab"),
+            (Cmd::MoveTabLeft, "Move tab left"),
+            (Cmd::MoveTabRight, "Move tab right"),
+            (Cmd::JumpBack, "Jump back to the tab’s home base"),
+            (Cmd::SetJumpPoint, "Set the jump-back point here"),
+        ],
+    ),
+    (
+        "View",
+        &[
+            (Cmd::ToggleHidden, "Toggle hidden files"),
+            (Cmd::SortName, "Sort by name"),
+            (Cmd::SortExt, "Sort by extension"),
+            (Cmd::SortDate, "Sort by date"),
+            (Cmd::SortSize, "Sort by size"),
+            (Cmd::ZoomIn, "Zoom in"),
+            (Cmd::ZoomOut, "Zoom out"),
+            (Cmd::ZoomReset, "Reset zoom"),
+            (Cmd::Preferences, "Preferences (themes, zoom, file list)"),
+            (Cmd::Help, "Command palette"),
+            (Cmd::UserGuide, "User guide (PDF)"),
+            (Cmd::About, "About Qommander"),
+            (Cmd::Quit, "Exit"),
+        ],
+    ),
+];
+
+const C: Modifiers = Modifiers::CTRL;
+const S: Modifiers = Modifiers::SHIFT;
+const A: Modifiers = Modifiers::ALT;
+const N: Modifiers = Modifiers::NONE;
+
+fn cs() -> Modifiers {
+    Modifiers { ctrl: true, shift: true, command: true, ..Default::default() }
+}
+
+/// The key table: key, modifiers, command.
+fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
+    use Cmd::*;
+    use Key as K;
+    vec![
+        (K::ArrowUp, N, Up),
+        (K::ArrowDown, N, Down),
+        (K::PageUp, N, PageUp),
+        (K::PageDown, N, PageDown),
+        (K::Home, N, Top),
+        (K::End, N, Bottom),
+        (K::ArrowUp, S, SelUp),
+        (K::ArrowDown, S, SelDown),
+        (K::PageUp, S, SelPageUp),
+        (K::PageDown, S, SelPageDown),
+        (K::Home, S, SelTop),
+        (K::End, S, SelBottom),
+        (K::Enter, N, Open),
+        (K::Backspace, N, Parent),
+        (K::PageUp, C, Parent),
+        (K::Tab, N, SwitchPane),
+        (K::Tab, S, SwitchPane),
+        (K::ArrowLeft, A, Back),
+        (K::ArrowRight, A, Forward),
+        (K::Backtick, C, Home),
+        (K::Backslash, C, Root),
+        (K::Insert, N, ToggleSel),
+        (K::Space, N, ToggleSelSize),
+        (K::A, C, SelectAll),
+        (K::Escape, N, Escape),
+        (K::F1, N, Help),
+        (K::F1, S, UserGuide),
+        (K::F2, N, Rename),
+        (K::F6, S, Rename),
+        (K::F3, N, View),
+        (K::F4, N, Edit),
+        (K::F4, S, NewFile),
+        (K::F5, N, Copy),
+        (K::F5, S, CopySame),
+        (K::F6, N, Move),
+        (K::F7, N, MkDir),
+        (K::F8, N, Delete),
+        (K::Delete, N, Delete),
+        (K::F8, S, DeletePerm),
+        (K::Delete, S, DeletePerm),
+        (K::F9, N, Terminal),
+        (K::F10, N, Quit),
+        (K::F7, A, Search),
+        (K::F, cs(), Search),
+        (K::F, C, Filter),
+        (K::I, C, FilterName),
+        (K::Q, C, QuickView),
+        (K::U, C, Swap),
+        (K::R, C, Refresh),
+        (K::H, C, ToggleHidden),
+        (K::T, C, NewTab),
+        (K::W, C, CloseTab),
+        (K::T, cs(), ReopenTab),
+        (K::J, C, JumpBack),
+        (K::J, cs(), SetJumpPoint),
+        (K::Tab, C, NextTab),
+        (K::Tab, cs(), PrevTab),
+        (K::PageUp, cs(), MoveTabLeft),
+        (K::PageDown, cs(), MoveTabRight),
+        (K::ArrowLeft, C, OpenInLeft),
+        (K::ArrowRight, C, OpenInRight),
+        (K::O, A, OpenInOther),
+        (K::I, A, SyncOther),
+        (K::H, Modifiers { alt: true, shift: true, ..Default::default() }, FolderHistory),
+        (K::D, C, Places),
+        (K::B, C, Favourite),
+        (K::L, C, FocusPath),
+        (K::E, C, FocusCmd),
+        (K::Enter, C, NameToCmd),
+        (K::Enter, cs(), PathToCmd),
+        (K::C, cs(), CopyPaths),
+        (K::Comma, C, Preferences),
+        (K::F3, C, SortName),
+        (K::F4, C, SortExt),
+        (K::F5, C, SortDate),
+        (K::F6, C, SortSize),
+        (K::Enter, Modifiers { alt: true, shift: true, ..Default::default() }, CalcAllSizes),
+    ]
+}
+
+pub fn for_key(key: Key, mods: Modifiers) -> Option<Cmd> {
+    let norm = |m: Modifiers| (m.ctrl || m.command, m.shift, m.alt);
+    keymap().into_iter().find(|(k, m, _)| *k == key && norm(*m) == norm(mods)).map(|(.., c)| c)
+}
+
+/// "Ctrl+Shift+F5" for each key bound to `cmd`.
+pub fn keys_for(cmd: Cmd) -> Vec<String> {
+    let mut out: Vec<String> = keymap()
+        .into_iter()
+        .filter(|(.., c)| *c == cmd)
+        .map(|(k, m, _)| {
+            let mut s = String::new();
+            if m.ctrl || m.command {
+                s.push_str("Ctrl+");
+            }
+            if m.alt {
+                s.push_str("Alt+");
+            }
+            if m.shift {
+                s.push_str("Shift+");
+            }
+            s.push_str(match k {
+                Key::ArrowUp => "↑",
+                Key::ArrowDown => "↓",
+                Key::ArrowLeft => "←",
+                Key::ArrowRight => "→",
+                Key::PageUp => "PgUp",
+                Key::PageDown => "PgDn",
+                Key::Escape => "Esc",
+                Key::Delete => "Del",
+                Key::Backtick => "`",
+                Key::Backslash => "\\",
+                Key::Comma => ",",
+                k => k.name(),
+            });
+            s
+        })
+        .collect();
+    match cmd {
+        Cmd::ZoomIn => out.push("Ctrl++".into()),
+        Cmd::ZoomOut => out.push("Ctrl+-".into()),
+        Cmd::ZoomReset => out.push("Ctrl+0".into()),
+        Cmd::SelectPattern => out.push("+".into()),
+        Cmd::DeselectPattern => out.push("-".into()),
+        Cmd::InvertSel => out.push("*".into()),
+        _ => {}
+    }
+    out
+}
+
+pub fn step_zoom(app: &mut App, dir: i32) {
+    const STEPS: [f32; 11] = [0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
+    let z = app.settings.zoom;
+    let next = match dir {
+        0 => 1.0,
+        d if d > 0 => STEPS.iter().copied().find(|s| *s > z + 0.001).unwrap_or(z),
+        _ => STEPS.iter().rev().copied().find(|s| *s < z - 0.001).unwrap_or(z),
+    };
+    app.set_zoom(next);
+}
+
+fn move_cursor(app: &mut App, delta: isize, select: bool) {
+    let page = app.pane().page_rows.max(1) as isize;
+    let delta = match delta {
+        isize::MAX => isize::MAX / 2,
+        isize::MIN => isize::MIN / 2,
+        d if d.abs() == 1000 => d.signum() * page,
+        d => d,
+    };
+    let tab = app.tab_mut();
+    let from = tab.cursor;
+    let to = (from as isize).saturating_add(delta).clamp(0, tab.len().saturating_sub(1) as isize) as usize;
+    if select {
+        // Shift+movement marks from where the cursor was up to (not including) where it lands,
+        // like holding Insert.
+        let on = !tab.selected.contains(&tab.row(from).name);
+        let (a, b) = if to > from { (from, to) } else { (to + 1, from + 1) };
+        for i in a..b.min(tab.len()) {
+            tab.set_selected(i, on);
+        }
+        if to == from {
+            tab.set_selected(from, on);
+        }
+    }
+    tab.set_cursor(to as isize);
+    app.quick.stale = true;
+}
+
+pub fn add_tab(app: &mut App) {
+    let p = app.pane_mut();
+    let t = p.tab().duplicate();
+    p.tabs.insert(p.cur + 1, t);
+    p.cur += 1;
+    app.save_soon();
+}
+
+fn switch_tab(app: &mut App, i: usize) {
+    let p = app.pane_mut();
+    if i < p.tabs.len() && i != p.cur {
+        p.cur = i;
+        p.qs = None;
+        p.watched = None;
+        let a = app.active;
+        app.refresh(a);
+        app.quick.stale = true;
+        app.save_soon();
+    }
+}
+
+pub fn close_tab(app: &mut App, pi: usize, i: usize) {
+    let p = &mut app.panes[pi];
+    if p.tabs.len() <= 1 {
+        return;
+    }
+    let t = p.tabs.remove(i);
+    CLOSED.with(|c| c.borrow_mut().push((pi, t.saved())));
+    if p.cur >= p.tabs.len() || p.cur > i {
+        p.cur = p.cur.saturating_sub(1);
+    }
+    p.watched = None;
+    app.refresh(pi);
+    app.save_soon();
+}
+
+thread_local! {
+    static CLOSED: std::cell::RefCell<Vec<(usize, super::settings::SavedTab)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn targets_paths(app: &App) -> Vec<String> {
+    let t = app.tab();
+    t.targets().iter().map(|r| t.full(&r.name)).collect()
+}
+
+fn describe(rows: &[super::pane::Row]) -> String {
+    if rows.len() == 1 { format!("“{}”", rows[0].name) } else { format!("{} items", rows.len()) }
+}
+
+/// Opens what is under the cursor: a folder, an archive as a folder, or a file in its app.
+fn open_cursor(app: &mut App) {
+    let Some(r) = app.tab().cursor_row().cloned() else {
+        return;
+    };
+    let a = app.active;
+    if r.up {
+        go_parent(app);
+        return;
+    }
+    let path = app.tab().full(&r.name);
+    if r.is_dir {
+        app.load_dir(a, path, LoadOpts::default());
+        return;
+    }
+    if crate::archive::kind_of(&r.name).is_some() && !fmt::is_proton(&path) {
+        app.load_dir(a, path, LoadOpts::default());
+        return;
+    }
+    if app.tab().archive.is_some() || fmt::is_remote(&path) {
+        app.toast("Copy the file out first to open it in an app (F5)");
+        return;
+    }
+    app.spawn(
+        move || crate::system::open_path(path),
+        |app, r| {
+            if let Err(e) = r {
+                app.error(e);
+            }
+        },
+    );
+}
+
+fn go_parent(app: &mut App) {
+    let a = app.active;
+    let t = app.tab();
+    if t.list.is_some() {
+        let p = t.path.clone();
+        app.tab_mut().list = None;
+        app.load_dir(a, p, LoadOpts::default());
+        return;
+    }
+    if fmt::is_root(&t.path) {
+        return;
+    }
+    let up = fmt::parent(&t.path);
+    app.load_dir(a, up, LoadOpts::default());
+}
+
+fn go_history(app: &mut App, d: isize) {
+    let a = app.active;
+    let t = app.tab_mut();
+    let to = t.hpos as isize + d;
+    if to < 0 || to as usize >= t.history.len() {
+        return;
+    }
+    t.hpos = to as usize;
+    let path = t.history[t.hpos].clone();
+    app.load_dir(a, path, LoadOpts { no_history: true, ..Default::default() });
+}
+
+fn calc_size(app: &mut App, pi: usize, name: String) {
+    let path = app.panes[pi].tab().full(&name);
+    let tab_id = app.panes[pi].tab().id;
+    app.spawn(
+        move || crate::fsops::dir_size(path, None),
+        move |app, s| {
+            if let Some(t) = app.panes[pi].tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.dir_sizes.insert(name, s.bytes);
+                if t.sort.key == "size" {
+                    t.resort();
+                }
+            }
+        },
+    );
+}
+
+pub fn run(app: &mut App, cmd: Cmd) {
+    use Cmd::*;
+    let a = app.active;
+    match cmd {
+        Up => move_cursor(app, -1, false),
+        Down => move_cursor(app, 1, false),
+        PageUp => move_cursor(app, -1000, false),
+        PageDown => move_cursor(app, 1000, false),
+        Top => move_cursor(app, isize::MIN, false),
+        Bottom => move_cursor(app, isize::MAX, false),
+        SelUp => move_cursor(app, -1, true),
+        SelDown => move_cursor(app, 1, true),
+        SelPageUp => move_cursor(app, -1000, true),
+        SelPageDown => move_cursor(app, 1000, true),
+        SelTop => move_cursor(app, isize::MIN, true),
+        SelBottom => move_cursor(app, isize::MAX, true),
+        Open => open_cursor(app),
+        Parent => go_parent(app),
+        SwitchPane => {
+            let o = app.other();
+            app.set_active(o);
+        }
+        Back => go_history(app, -1),
+        Forward => go_history(app, 1),
+        Home => app.load_dir(a, "~".into(), LoadOpts::default()),
+        Root => app.load_dir(a, "/".into(), LoadOpts::default()),
+        ToggleSel => {
+            let c = app.tab().cursor;
+            app.tab_mut().toggle_selected(c);
+            move_cursor(app, 1, false);
+        }
+        ToggleSelSize => {
+            let c = app.tab().cursor;
+            let r = app.tab().row(c).clone();
+            app.tab_mut().toggle_selected(c);
+            if r.is_dir && !r.up && app.tab().selected.contains(&r.name) {
+                calc_size(app, a, r.name);
+            }
+        }
+        SelectAll => {
+            let t = app.tab_mut();
+            let names: Vec<String> = t.rows().filter(|r| !r.up).map(|r| r.name.clone()).collect();
+            t.selected.extend(names);
+        }
+        SelectPattern | DeselectPattern => {
+            let on = cmd == SelectPattern;
+            let mask = app.settings.select_mask.clone();
+            app.dialogs.push(Dialog::ask(if on { "Select" } else { "Deselect" }, "Files matching (e.g. *.txt;*.md):", &mask, move |app, text| {
+                let n = app.tab_mut().select_mask(&text, on);
+                app.settings.select_mask = text;
+                app.save_soon();
+                app.toast(format!("{n} {}", if on { "selected" } else { "deselected" }));
+            }));
+        }
+        InvertSel => app.tab_mut().invert_selection(),
+        Escape => {
+            let p = app.pane_mut();
+            if p.quick_view {
+                p.quick_view = false;
+            } else if !p.tab().filter.is_empty() || p.filter_open {
+                p.filter_open = false;
+                p.tab_mut().filter.clear();
+                p.tab_mut().resort();
+            } else {
+                p.tab_mut().selected.clear();
+            }
+            let o = app.other();
+            app.panes[o].quick_view = false;
+        }
+        Help => app.dialogs.push(Dialog::palette()),
+        Rename => {
+            let Some(r) = app.tab().cursor_row().cloned().filter(|r| !r.up) else {
+                return;
+            };
+            if app.tab().archive.is_some() {
+                app.toast("Archives open read-only: copy the files out to change them");
+                return;
+            }
+            let dir = app.tab().path.clone();
+            let base_len = r.base.chars().count();
+            let (label, value) = (format!("New name for “{}”:", r.name), r.name.clone());
+            app.dialogs.push(Dialog::ask_select("Rename", &label, &value, Some(base_len), move |app, name| {
+                let name = name.trim().to_string();
+                if name.is_empty() || name == r.name {
+                    return;
+                }
+                let (from, to) = (fmt::join(&dir, &r.name), fmt::resolve(&dir, &name));
+                let focus = fmt::base_name(&to).to_string();
+                let dir2 = dir.clone();
+                app.spawn(
+                    move || crate::fsops::rename_path(from, to),
+                    move |app, res| match res {
+                        Ok(()) => {
+                            for i in 0..2 {
+                                if app.panes[i].tab().path == dir2 {
+                                    let p = dir2.clone();
+                                    app.load_dir(i, p, LoadOpts { focus: Some(focus.clone()), silent: true, no_history: true });
+                                }
+                            }
+                        }
+                        Err(e) => app.error(e),
+                    },
+                );
+            }));
+        }
+        View => super::viewer::open_viewer(app),
+        Edit => {
+            let Some(r) = app.tab().cursor_row().cloned().filter(|r| !r.up && !r.is_dir) else {
+                return;
+            };
+            let path = app.tab().full(&r.name);
+            if fmt::is_remote(&path) || app.tab().archive.is_some() {
+                app.toast("Editing files on servers and in archives comes in a later step of the native version");
+                return;
+            }
+            if let Err(e) = crate::system::edit_path(path) {
+                app.error(e);
+            }
+        }
+        NewFile | MkDir => {
+            if app.tab().archive.is_some() {
+                app.toast("Archives open read-only");
+                return;
+            }
+            let dir = app.tab().path.clone();
+            let folder = cmd == MkDir;
+            let enter = app.settings.mkdir_enter;
+            app.dialogs.push(Dialog::ask(
+                if folder { "New folder" } else { "New file" },
+                if folder { "Name of the new folder (a/b/c makes all three):" } else { "Name of the new file:" },
+                "",
+                move |app, name| {
+                    let name = name.trim().to_string();
+                    if name.is_empty() {
+                        return;
+                    }
+                    let path = fmt::resolve(&dir, &name);
+                    let first = name.split('/').next().unwrap_or(&name).to_string();
+                    let p2 = path.clone();
+                    let dir2 = dir.clone();
+                    app.spawn(
+                        move || {
+                            if folder { crate::fsops::make_dir(p2) } else { crate::fsops::create_file(p2) }
+                        },
+                        move |app, res| match res {
+                            Err(e) => app.error(e),
+                            Ok(()) => {
+                                let a = app.active;
+                                if folder && enter {
+                                    app.load_dir(a, path, LoadOpts::default());
+                                } else {
+                                    app.load_dir(a, dir2, LoadOpts { focus: Some(first), silent: true, no_history: true });
+                                }
+                                let o = app.other();
+                                app.refresh(o);
+                            }
+                        },
+                    );
+                },
+            ));
+        }
+        Copy | Move | CopySame => transfer(app, cmd),
+        Delete | DeletePerm => delete(app, cmd == DeletePerm),
+        Terminal => {
+            let dir = app.tab().real_dir();
+            if fmt::is_remote(&dir) {
+                app.toast("A terminal opens on this computer only");
+                return;
+            }
+            if let Err(e) = crate::system::open_terminal(dir, (!app.settings.terminal.is_empty()).then(|| app.settings.terminal.clone())) {
+                app.error(e);
+            }
+        }
+        Quit => app.quit = true,
+        Search => app.toast("Find files comes in a later step of the native version"),
+        Filter | FilterName => {
+            let p = app.pane_mut();
+            p.filter_open = true;
+            p.tab_mut().filter_mode = if cmd == Filter { FilterMode::Types } else { FilterMode::Name };
+        }
+        QuickView => {
+            let o = app.other();
+            app.panes[o].quick_view = !app.panes[o].quick_view;
+            app.quick.stale = true;
+        }
+        Swap => {
+            app.panes.swap(0, 1);
+            app.panes[0].id = "left";
+            app.panes[1].id = "right";
+            for p in &mut app.panes {
+                p.watched = None;
+            }
+            app.active = 1 - app.active;
+            app.refresh_all();
+            app.save_soon();
+        }
+        Refresh => app.refresh_all(),
+        ToggleHidden => {
+            app.settings.show_hidden = !app.settings.show_hidden;
+            app.toast(if app.settings.show_hidden { "Showing hidden files" } else { "Hiding hidden files" });
+            app.refresh_all();
+            app.save_soon();
+        }
+        NewTab => add_tab(app),
+        CloseTab => {
+            let cur = app.pane().cur;
+            close_tab(app, a, cur);
+        }
+        ReopenTab => {
+            if let Some((pi, t)) = CLOSED.with(|c| c.borrow_mut().pop()) {
+                let p = &mut app.panes[pi];
+                p.tabs.insert(p.cur + 1, Tab::from_saved(&t));
+                p.cur += 1;
+                p.watched = None;
+                app.set_active(pi);
+                app.refresh(pi);
+            }
+        }
+        JumpBack => {
+            let j = app.tab().jump.clone();
+            if !j.is_empty() {
+                app.load_dir(a, j, LoadOpts::default());
+            }
+        }
+        SetJumpPoint => {
+            let p = app.tab().path.clone();
+            app.toast(format!("Jump-back point: {}", fmt::tilde(&p)));
+            app.tab_mut().jump = p;
+            app.save_soon();
+        }
+        NextTab | PrevTab => {
+            let p = app.pane();
+            let n = p.tabs.len();
+            let i = if cmd == NextTab { (p.cur + 1) % n } else { (p.cur + n - 1) % n };
+            switch_tab(app, i);
+        }
+        MoveTabLeft | MoveTabRight => {
+            let p = app.pane_mut();
+            let to = if cmd == MoveTabLeft { p.cur.checked_sub(1) } else { Some(p.cur + 1).filter(|&i| i < p.tabs.len()) };
+            if let Some(to) = to {
+                p.tabs.swap(p.cur, to);
+                p.cur = to;
+                app.save_soon();
+            }
+        }
+        OpenInLeft | OpenInRight | OpenInOther => {
+            let target = match cmd {
+                OpenInLeft => 0,
+                OpenInRight => 1,
+                _ => app.other(),
+            };
+            let t = app.tab();
+            let path = match t.cursor_row() {
+                Some(r) if r.up => fmt::parent(&t.path),
+                Some(r) if r.is_dir => t.full(&r.name),
+                _ => t.path.clone(),
+            };
+            app.load_dir(target, path, LoadOpts::default());
+        }
+        SyncOther => {
+            let (o, p) = (app.other(), app.tab().path.clone());
+            app.load_dir(o, p, LoadOpts::default());
+        }
+        FolderHistory => app.dialogs.push(Dialog::folder_history(app)),
+        Places => app.dialogs.push(Dialog::places(app)),
+        Favourite => {
+            let p = app.tab().path.clone();
+            if let Some(i) = app.settings.favourites.iter().position(|f| *f == p) {
+                app.settings.favourites.remove(i);
+                app.toast(format!("Removed from favourites: {}", fmt::tilde(&p)));
+            } else {
+                app.settings.favourites.push(p.clone());
+                app.toast(format!("Added to favourites: {}", fmt::tilde(&p)));
+            }
+            app.save_soon();
+        }
+        FocusPath => {
+            let p = app.tab().path.clone();
+            app.pane_mut().path_edit = Some(p);
+            app.pane_mut().path_focus = true;
+        }
+        FocusCmd => app.cmd_focus = true,
+        NameToCmd | PathToCmd => {
+            if let Some(r) = app.tab().cursor_row().filter(|r| !r.up) {
+                let text = if cmd == PathToCmd { app.tab().full(&r.name) } else { r.name.clone() };
+                let q = shell_quote(&text);
+                if !app.cmdline.is_empty() && !app.cmdline.ends_with(' ') {
+                    app.cmdline.push(' ');
+                }
+                app.cmdline.push_str(&q);
+                app.cmdline.push(' ');
+                app.cmd_focus = true;
+            }
+        }
+        CopyPaths => {
+            let paths = targets_paths(app);
+            if !paths.is_empty() {
+                app.ctx.copy_text(paths.join("\n"));
+                app.toast(format!("Copied {} path{}", paths.len(), if paths.len() == 1 { "" } else { "s" }));
+            }
+        }
+        Preferences => app.dialogs.push(Dialog::preferences(app)),
+        SortName | SortExt | SortDate | SortSize => {
+            let key = match cmd {
+                SortExt => "ext",
+                SortDate => "date",
+                SortSize => "size",
+                _ => "name",
+            };
+            app.tab_mut().set_sort(key);
+            app.save_soon();
+        }
+        CalcAllSizes => {
+            let names: Vec<String> = app.tab().rows().filter(|r| r.is_dir && !r.up).map(|r| r.name.clone()).collect();
+            for n in names {
+                calc_size(app, a, n);
+            }
+        }
+        TogglePin => {
+            let t = app.tab_mut();
+            t.pinned = !t.pinned;
+            app.save_soon();
+        }
+        CloseOtherTabs => {
+            let p = app.pane_mut();
+            let keep = p.tabs.remove(p.cur);
+            p.tabs = vec![keep];
+            p.cur = 0;
+            app.save_soon();
+        }
+        ZoomIn => step_zoom(app, 1),
+        ZoomOut => step_zoom(app, -1),
+        ZoomReset => step_zoom(app, 0),
+        UserGuide => {
+            let h = app.handle.clone();
+            app.spawn(
+                move || crate::legal::open_user_guide(h),
+                |app, r| {
+                    if let Err(e) = r {
+                        app.error(e);
+                    }
+                },
+            );
+        }
+        About => app.dialogs.push(Dialog::about()),
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./+,:@%".contains(c)) { s.to_string() } else { format!("'{}'", s.replace('\'', r"'\''")) }
+}
+
+/// F5 / F6 / Shift+F5: asks where to, then queues the job.
+fn transfer(app: &mut App, cmd: Cmd) {
+    let rows = app.tab().targets();
+    if rows.is_empty() {
+        return;
+    }
+    let op = if cmd == Cmd::Move { "move" } else { "copy" };
+    if op == "move" && app.tab().archive.is_some() {
+        app.toast("Archives open read-only: copy the files out instead");
+        return;
+    }
+    let src_dir = app.tab().path.clone();
+    let sources: Vec<String> = rows.iter().map(|r| fmt::join(&src_dir, &r.name)).collect();
+    let dest = if cmd == Cmd::CopySame {
+        if rows.len() == 1 { fmt::join(&src_dir, &format!("Copy of {}", rows[0].name)) } else { src_dir.clone() }
+    } else {
+        let other = app.panes[app.other()].tab();
+        if other.list.is_some() || other.archive.is_some() { String::new() } else { format!("{}/", other.path.trim_end_matches('/')) }
+    };
+    let title = format!("{} {}", if op == "move" { "Move" } else { "Copy" }, describe(&rows));
+    let conflict = app.settings.conflict.clone();
+    let verify = app.settings.verify.clone();
+    app.dialogs.push(Dialog::transfer(title, op, sources, dest, conflict, verify, src_dir));
+}
+
+/// Starts a copy or move job (called by the transfer dialog).
+pub fn start_transfer(app: &mut App, op: &str, sources: Vec<String>, dest: String, conflict: &str, verify: &str) {
+    let opv: Result<crate::transfer::Op, _> = serde_json::from_value(op.into());
+    let conf: Result<crate::transfer::Conflict, _> = serde_json::from_value(conflict.into());
+    let (Ok(opv), Ok(conf)) = (opv, conf) else {
+        app.error("unknown copy option");
+        return;
+    };
+    let verify: Option<crate::hash::Algo> = if verify.is_empty() { None } else { serde_json::from_value(verify.into()).ok() };
+    let jobs = app.handle.state::<crate::jobs::Jobs>();
+    let id = crate::jobs::start_transfer(app.handle.clone(), jobs, opv, sources.clone(), dest.clone(), conf, verify, None);
+    app.jobs.track(id, op, sources.len());
+}
+
+fn delete(app: &mut App, permanent: bool) {
+    let rows = app.tab().targets();
+    if rows.is_empty() {
+        return;
+    }
+    if app.tab().archive.is_some() {
+        app.toast("Archives open read-only");
+        return;
+    }
+    let paths = targets_paths(app);
+    let remote = paths.iter().any(|p| fmt::is_server(p));
+    let permanent = permanent || remote;
+    let what = describe(&rows);
+    let (title, text, ok) = if permanent {
+        ("Delete permanently", format!("Delete {what} permanently? This can't be undone."), "Delete")
+    } else {
+        ("Move to Trash", format!("Move {what} to the Trash?"), "Move to Trash")
+    };
+    let dir = app.tab().path.clone();
+    app.dialogs.push(Dialog::confirm(title, &text, ok, permanent, move |app| {
+        let n = paths.len();
+        app.toast(format!("Deleting {n} item{}…", if n == 1 { "" } else { "s" }));
+        app.spawn(
+            move || crate::fsops::delete_paths(paths, permanent),
+            move |app, res| {
+                if let Err(e) = res {
+                    app.error(e);
+                }
+                app.refresh_showing(&[dir]);
+                let o = app.other();
+                app.refresh(o);
+            },
+        );
+    }));
+}
+
+/// The command line: `cd dir` navigates, anything else runs via sh in the active folder.
+pub fn run_command_line(app: &mut App, line: String) {
+    let line = line.trim().to_string();
+    if line.is_empty() {
+        return;
+    }
+    app.settings.cmd_history.retain(|h| *h != line);
+    app.settings.cmd_history.push(line.clone());
+    let excess = app.settings.cmd_history.len().saturating_sub(200);
+    app.settings.cmd_history.drain(..excess);
+    app.save_soon();
+    let a = app.active;
+    let dir = app.tab().real_dir();
+    if line == "cd" || line.starts_with("cd ") {
+        let to = line[2..].trim();
+        let to = if to.is_empty() { "~".to_string() } else { fmt::resolve(&dir, to.trim_matches(['\'', '"'])) };
+        app.load_dir(a, to, LoadOpts::default());
+        return;
+    }
+    if fmt::is_remote(&dir) {
+        app.toast("Commands run on this computer only");
+        return;
+    }
+    if let Err(e) = crate::system::run_command(line, dir) {
+        app.error(e);
+    }
+    app.refresh_all();
+}

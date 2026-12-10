@@ -53,14 +53,14 @@ pub struct Entry {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listing {
-    path: String,
-    entries: Vec<Entry>,
-    free: Option<u64>,
+    pub path: String,
+    pub entries: Vec<Entry>,
+    pub free: Option<u64>,
     /// Set inside an archive: the archive file. Such folders are read-only.
-    archive: Option<String>,
+    pub archive: Option<String>,
     /// On Proton Drive: the names of Proton Docs and Sheets, which open on the web only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    web_only: Vec<String>,
+    pub web_only: Vec<String>,
 }
 
 pub fn entry_for(path: &Path, name: String) -> Entry {
@@ -109,8 +109,7 @@ struct ListProgress {
 
 /// Lists a folder. With a `token`, a listing that takes a while (a network drive, a huge
 /// folder) reports its count as `list-progress` events, a few times a second.
-#[tauri::command(async)]
-pub fn list_dir(app: tauri::AppHandle, path: String, show_hidden: bool, token: Option<u64>) -> Result<Listing, String> {
+pub fn list_dir(app: crate::bus::AppHandle, path: String, show_hidden: bool, token: Option<u64>) -> Result<Listing, String> {
     if let Some(dir) = crate::proton::parse(&path) {
         let (entries, web_only) = crate::proton::entries(&dir, show_hidden).map_err(err)?;
         return Ok(Listing { path: crate::proton::url(&dir), free: None, entries, archive: None, web_only });
@@ -135,7 +134,7 @@ pub fn list_dir(app: tauri::AppHandle, path: String, show_hidden: bool, token: O
         if let Some(token) = token
             && last.elapsed() >= std::time::Duration::from_millis(200)
         {
-            use tauri::Emitter;
+            use crate::bus::Emitter;
             let _ = app.emit("list-progress", ListProgress { token, count });
             last = std::time::Instant::now();
         }
@@ -147,7 +146,6 @@ pub fn list_dir(app: tauri::AppHandle, path: String, show_hidden: bool, token: O
     Ok(Listing { path: dir.to_string_lossy().into_owned(), free: free_space(&dir), entries, archive: None, web_only: Vec::new() })
 }
 
-#[tauri::command(async)]
 pub fn make_dir(path: String) -> Result<(), String> {
     if let Some(p) = crate::proton::parse(&path) {
         return crate::proton::make_dir(&p).map_err(err);
@@ -159,7 +157,6 @@ pub fn make_dir(path: String) -> Result<(), String> {
     fs::create_dir_all(expand(&path)).map_err(err)
 }
 
-#[tauri::command(async)]
 pub fn create_file(path: String) -> Result<(), String> {
     if let Some(p) = crate::proton::parse(&path) {
         return crate::proton::create_file(&p).map_err(err);
@@ -171,7 +168,6 @@ pub fn create_file(path: String) -> Result<(), String> {
     fs::OpenOptions::new().write(true).create_new(true).open(expand(&path)).map(|_| ()).map_err(err)
 }
 
-#[tauri::command(async)]
 pub fn rename_path(from: String, to: String) -> Result<(), String> {
     if crate::proton::is_proton(&from) || crate::proton::is_proton(&to) {
         let (Some(a), Some(b)) = (crate::proton::parse(&from), crate::proton::parse(&to)) else {
@@ -208,7 +204,6 @@ pub fn rename_path(from: String, to: String) -> Result<(), String> {
     fs::rename(&from, &to).map_err(err)
 }
 
-#[tauri::command(async)]
 pub fn delete_paths(paths: Vec<String>, permanent: bool) -> Result<(), String> {
     if paths.iter().any(|p| crate::proton::is_proton(p)) {
         if permanent {
@@ -242,23 +237,21 @@ pub fn delete_paths(paths: Vec<String>, permanent: bool) -> Result<(), String> {
 
 #[derive(Serialize)]
 pub struct DirSize {
-    bytes: u64,
-    files: u64,
-    dirs: u64,
+    pub bytes: u64,
+    pub files: u64,
+    pub dirs: u64,
 }
 
 /// The latest quick view sizing: an older one stops (the cursor moved on).
 static QUICK_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Stops quick view's sizing of folders up to `epoch` (it shows something else now).
-#[tauri::command]
 pub fn dir_size_stop(epoch: u64) {
     QUICK_SIZE.fetch_max(epoch, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The size of a folder's contents. `quick`: quick view's number for this request; a later
 /// one, or `dir_size_stop`, ends the walk early (with what was counted so far).
-#[tauri::command(async)]
 pub fn dir_size(path: String, quick: Option<u64>) -> DirSize {
     use std::sync::atomic::Ordering::Relaxed;
     if let Some(q) = quick {

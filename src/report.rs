@@ -77,7 +77,6 @@ fn report_url(version: &str, install: &str, system: &str) -> String {
 }
 
 /// Opens the bug-report form in the browser.
-#[tauri::command]
 pub fn report_problem() -> Result<(), String> {
     let url = report_url(env!("CARGO_PKG_VERSION"), install_kind(), &system());
     launch("xdg-open", &url)
