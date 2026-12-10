@@ -92,8 +92,8 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Qommander")
         .with_app_id("qommander")
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([640.0, 400.0]);
+        .with_inner_size([1400.0, 860.0])
+        .with_min_inner_size([800.0, 480.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../icons/128x128.png")) {
         viewport = viewport.with_icon(icon);
     }

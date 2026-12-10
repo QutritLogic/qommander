@@ -3479,6 +3479,7 @@ dependencies = [
  "crc32fast",
  "dirs",
  "eframe",
+ "egui",
  "flate2",
  "globset",
  "ignore",

@@ -8,7 +8,7 @@ use super::commands::{self, Cmd};
 use super::pane::{FilterMode, Row};
 use super::theme::{Theme, mix};
 use super::{App, LoadOpts, fmt};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, class::HasClasses, pos2, vec2};
 use std::sync::Arc;
 
 pub const ROW_H: f32 = 22.0;
@@ -102,6 +102,14 @@ fn status_line(ui: &egui::Ui, rect: Rect, theme: &Theme, text: &str) {
 }
 
 /// One line of text, cut with … to fit `max_w`.
+/// Like `galley`, slanted (symbolic links).
+fn galley_italic(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+    let mut job =
+        egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat { font_id: font, color, italics: true, ..Default::default() });
+    job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 pub fn galley(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
@@ -109,10 +117,10 @@ pub fn galley(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f3
 }
 
 fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
-    let h = 26.0;
+    let h = 28.0;
     let (rect, bar) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     ui.painter().rect_filled(rect, CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, theme.alt);
-    let font = FontId::proportional(12.5);
+    let font = FontId::proportional(13.0);
     let mut x = rect.min.x + 4.0;
     let mut action: Option<(usize, &str)> = None;
     let n = app.panes[pi].tabs.len();
@@ -208,18 +216,14 @@ fn path_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     egui::Frame::new().inner_margin(egui::Margin::same(4)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if ui.button("☰").on_hover_text("Places, favourites & mounts (Ctrl+D)").clicked() {
+            if ui.add(egui::Button::new("☰").with_class(super::style::SLIM)).on_hover_text("Places, favourites & mounts (Ctrl+D)").clicked() {
                 places = true;
             }
             let free_w = if free.is_empty() { 0.0 } else { galley(ui, &free, FontId::proportional(11.0), theme.muted, 300.0).size().x + 8.0 };
             let id = ui.scope_id().with(("path", pi));
             let pane = &mut app.panes[pi];
             let mut text = pane.path_edit.clone().unwrap_or_else(|| pane.tab().path.clone());
-            let edit = egui::TextEdit::singleline(&mut text)
-                .id(id)
-                .font(egui::TextStyle::Monospace)
-                .desired_width(ui.available_width() - free_w)
-                .margin(vec2(6.0, 2.0));
+            let edit = egui::TextEdit::singleline(&mut text).id(id).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - free_w);
             let r = ui.add(edit);
             if pane.path_edit.is_some() && !r.has_focus() && !r.lost_focus() && pane.path_focus {
                 r.request_focus();
@@ -349,7 +353,8 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
 
     // Column heads; a click sorts.
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 24.0));
-    ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, theme.border));
+    // .cols: 24 px with its 1 px border as the last of them.
+    ui.painter().hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0, theme.border));
     let sort = app.panes[pi].tab().sort.clone();
     let mut heads = vec![("name", "Name", cols.name, false)];
     if let Some(e) = cols.ext {
@@ -397,6 +402,31 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
     let mut double: Option<usize> = None;
     let mut middle: Option<usize> = None;
     let mut menu_at: Option<usize> = None;
+    // The cursor's outline: --cursor-w wide; in the active panel it phases (fades out and in,
+    // ease-in-out, phaseSpeed seconds each way) after 0.5 s, and starts solid again on a move.
+    let setting = |k: &str| app.settings.rest.get(k);
+    let cursor_w = setting("cursorWidth").and_then(serde_json::Value::as_f64).unwrap_or(1.0).clamp(1.0, 4.0) as f32;
+    let phasing = setting("cursorPhase").and_then(serde_json::Value::as_bool).unwrap_or(true) && app.animations;
+    let half = setting("phaseSpeed").and_then(serde_json::Value::as_f64).unwrap_or(0.9).clamp(0.2, 5.0);
+    let key = (tab_id, app.panes[pi].tab().cursor, is_active);
+    let since = app.panes[pi].phase.1;
+    let since = if app.panes[pi].phase.0 == key { since } else { std::time::Instant::now() };
+    let outline_alpha = if is_active && phasing {
+        let e = since.elapsed().as_secs_f64() - 0.5;
+        if e <= 0.0 {
+            list_ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(-e));
+            1.0
+        } else {
+            // 30 frames a second is smooth for a slow fade and costs little.
+            list_ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            let u = (e / half) % 2.0;
+            let u = if u > 1.0 { 2.0 - u } else { u };
+            // CSS ease-in-out, near enough: a smoothstep.
+            1.0 - (u * u * (3.0 - 2.0 * u)) as f32
+        }
+    } else {
+        1.0
+    };
     let out = scroll.show_viewport(&mut list_ui, |ui, viewport| {
         let total = vec2(ui.available_width(), n as f32 * ROW_H);
         let (area, resp) = ui.allocate_exact_size(total, Sense::click());
@@ -415,22 +445,20 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
         let cols = columns(area, show_ext);
         let painter = ui.painter();
         let font = FontId::proportional(13.0);
-        let small = FontId::proportional(12.0);
+        let small = FontId::proportional(13.0);
         let mono = FontId::monospace(11.0);
         for i in first..last {
             let r = t.row(i);
             let y = area.min.y + i as f32 * ROW_H;
             let row_rect = Rect::from_min_size(pos2(area.min.x, y), vec2(area.width(), ROW_H));
             let cursor = i == t.cursor;
-            if i % 2 == 1 {
-                painter.rect_filled(row_rect, 0.0, mix(theme.pane, theme.alt, 0.5));
-            }
             if cursor {
-                let rr = row_rect.shrink2(vec2(3.0, 0.5));
                 if is_active {
-                    painter.rect(rr, 3.0, mix(theme.accent, theme.pane, 0.78), Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
+                    painter.rect_filled(row_rect, 3.0, super::style::accent_soft(theme));
+                    let c = theme.accent.gamma_multiply(outline_alpha);
+                    painter.rect_stroke(row_rect, 3.0, Stroke::new(cursor_w, c), egui::StrokeKind::Inside);
                 } else {
-                    painter.rect_stroke(rr, 3.0, Stroke::new(1.0, theme.muted), egui::StrokeKind::Inside);
+                    painter.rect_stroke(row_rect, 3.0, Stroke::new(cursor_w, theme.muted), egui::StrokeKind::Inside);
                 }
             }
             let selected = t.selected.contains(&r.name);
@@ -448,29 +476,34 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
             };
             let cy = row_rect.center().y;
             // Icon.
-            let icon_rect = Rect::from_center_size(pos2(cols.name.0 + 7.0, cy), vec2(14.0, 14.0));
-            let icon_color = if r.is_hidden() {
-                mix(base_color, theme.pane, 0.4)
-            } else if r.is_dir {
-                mix(theme.accent, theme.text, 0.25)
+            // .icon: 16 px, folders in the accent, files muted (or in their file colour).
+            let icon_rect = Rect::from_center_size(pos2(cols.name.0 + 8.0, cy), vec2(16.0, 16.0));
+            let icon_color = if r.is_dir || r.up {
+                theme.accent
+            } else if let Some(c) = fc {
+                c
             } else {
-                base_color
+                theme.muted
             };
+            let icon_color = if r.is_hidden() { icon_color.gamma_multiply(0.55) } else { icon_color };
             paint_icon(painter, icon_rect, r, icon_color);
-            let name_x = cols.name.0 + 20.0;
+            let name_x = cols.name.0 + 22.0;
             let name = if show_ext || r.up { &r.base } else { &r.name };
             let name = if r.up { ".." } else { name.as_str() };
-            let mut name_font = font.clone();
-            if selected || (r.is_dir && !r.up) {
-                name_font = FontId::new(13.0, egui::FontFamily::Proportional);
-            }
-            let g = galley(ui, name, name_font, base_color, cols.name.1 - name_x);
+            // Selected: weight 600; folders: 500.
+            let name_font = if selected {
+                super::fonts::bold_at(13.0)
+            } else if r.is_dir && !r.up {
+                super::fonts::medium_at(13.0)
+            } else {
+                font.clone()
+            };
+            let g = if r.is_link && !selected {
+                galley_italic(ui, name, name_font, base_color, cols.name.1 - name_x)
+            } else {
+                galley(ui, name, name_font, base_color, cols.name.1 - name_x)
+            };
             painter.galley(pos2(name_x, cy - g.size().y / 2.0), g, base_color);
-            if selected {
-                // Bold look: draw again one pixel to the right.
-                let g = galley(ui, name, FontId::proportional(13.0), base_color, cols.name.1 - name_x - 1.0);
-                painter.galley(pos2(name_x + 0.6, cy - g.size().y / 2.0), g, base_color);
-            }
             if r.up {
                 continue;
             }
@@ -525,6 +558,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
         viewport.height()
     });
     app.panes[pi].page_rows = ((out.inner / ROW_H).floor() as usize).saturating_sub(1).max(1);
+    app.panes[pi].phase = (key, since);
 
     // Reading indicator over the list while a folder loads.
     if let Some((since, _, count, ref path)) = app.panes[pi].tab().reading {

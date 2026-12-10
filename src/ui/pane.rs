@@ -384,13 +384,28 @@ pub struct Pane {
     pub watched: Option<String>,
     /// Rows that fit in the list, from the last frame (for PgUp/PgDn).
     pub page_rows: usize,
+    /// Where the cursor was last frame (tab, row, active) and since when: the phasing outline
+    /// starts again, solid, whenever it moves.
+    pub phase: ((u64, usize, bool), std::time::Instant),
 }
 
 impl Pane {
     pub fn new(id: &'static str, tabs: Vec<Tab>, cur: usize) -> Pane {
         let tabs = if tabs.is_empty() { vec![Tab::new("~", Sort::default())] } else { tabs };
         let cur = cur.min(tabs.len() - 1);
-        Pane { id, tabs, cur, quick_view: false, qs: None, path_edit: None, path_focus: false, filter_open: false, watched: None, page_rows: 20 }
+        Pane {
+            id,
+            tabs,
+            cur,
+            quick_view: false,
+            qs: None,
+            path_edit: None,
+            path_focus: false,
+            filter_open: false,
+            watched: None,
+            page_rows: 20,
+            phase: ((0, usize::MAX, false), std::time::Instant::now()),
+        }
     }
 
     pub fn tab(&self) -> &Tab {

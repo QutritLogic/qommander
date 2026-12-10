@@ -18,6 +18,7 @@ mod list;
 pub mod pane;
 mod servers;
 pub mod settings;
+mod style;
 pub mod theme;
 mod tools;
 mod viewer;
@@ -25,7 +26,7 @@ mod viewer;
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;
 use dialogs::Dialog;
-use eframe::egui::{self, Color32, Key, Modifiers};
+use eframe::egui::{self, Color32, Key, Modifiers, class::HasClasses};
 use pane::{Pane, Row, Tab};
 use settings::{Settings, Stored};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -72,6 +73,8 @@ pub struct App {
     pub dialogs: Vec<Dialog>,
     pub viewer: Option<viewer::Viewer>,
     pub quick: viewer::Quick,
+    /// The desktop wants animations (the phasing cursor).
+    pub animations: bool,
     pub audio: Option<audio::AudioView>,
     pub multi: Option<audio_multi::Multi>,
     /// The selected file shown in full instead of the stacked view: (the selection's key, path).
@@ -134,6 +137,7 @@ impl App {
             dialogs: Vec::new(),
             viewer: None,
             quick: viewer::Quick::default(),
+            animations: theme::animations_enabled(),
             audio: None,
             multi: None,
             audio_focus: None,
@@ -426,6 +430,7 @@ impl App {
         ]
         .into();
         self.ctx.all_styles_mut(|s| *s = style.clone());
+        style::install(&self.ctx, &self.theme);
     }
 
     pub fn theme_names(&self) -> Vec<(String, String)> {
@@ -614,7 +619,14 @@ impl App {
     // ── layout ─────────────────────────────────────────────────────────
 
     fn toolbar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let border = self.theme.border;
+        // The stylesheet's .sep: 1 × 18 px, 6 px either side.
+        let sep = |ui: &mut egui::Ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(13.0, 18.0), egui::Sense::hover());
+            ui.painter().vline(r.center().x.round() + 0.5, r.y_range(), egui::Stroke::new(1.0, border));
+        };
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let b = |ui: &mut egui::Ui, text: &str, tip: &str, cmd: Cmd, cmds: &mut Vec<Cmd>| {
                 if ui.button(text).on_hover_text(tip).clicked() {
                     cmds.push(cmd);
@@ -622,42 +634,65 @@ impl App {
             };
             b(ui, "⟳", "Refresh (Ctrl+R)", Cmd::Refresh, cmds);
             let hidden = self.settings.show_hidden;
-            if ui.selectable_label(hidden, ".*").on_hover_text("Show hidden files (Ctrl+H)").clicked() {
+            let dot = egui::Button::new(".*").with_class_if(style::ON, hidden);
+            if ui.add(dot).on_hover_text("Show hidden files (Ctrl+H)").clicked() {
                 cmds.push(Cmd::ToggleHidden);
             }
-            ui.separator();
+            sep(ui);
             b(ui, "←", "Back (Alt+←)", Cmd::Back, cmds);
             b(ui, "→", "Forward (Alt+→)", Cmd::Forward, cmds);
-            b(ui, "↑", "Parent folder (Backspace)", Cmd::Parent, cmds);
+            b(ui, "↑", "Parent directory (Backspace)", Cmd::Parent, cmds);
             b(ui, "⌂", "Home (Ctrl+`)", Cmd::Home, cmds);
-            ui.separator();
+            sep(ui);
             b(ui, "Find", "Find files (Ctrl+Shift+F / Alt+F7)", Cmd::Search, cmds);
+            b(ui, "Rename…", "Multi-rename tool (Ctrl+M)", Cmd::MultiRename, cmds);
+            b(ui, "Compare", "Compare directories (Shift+F2)", Cmd::Compare, cmds);
             b(ui, "Quick view", "Quick view (Ctrl+Q)", Cmd::QuickView, cmds);
             b(ui, "⇄", "Swap panels (Ctrl+U)", Cmd::Swap, cmds);
             b(ui, "Terminal", "Terminal here (F9)", Cmd::Terminal, cmds);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 b(ui, "?", "Commands and keyboard shortcuts (F1)", Cmd::Help, cmds);
-                b(ui, "Preferences", "Preferences — themes, zoom, file list (Ctrl+,)", Cmd::Preferences, cmds);
+                b(ui, "Preferences", "Preferences — themes, zoom, file list, file colours, copy defaults (Ctrl+,)", Cmd::Preferences, cmds);
             });
         });
     }
 
     fn fkeys(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let keys = [
-            ("F3", "View", Cmd::View),
-            ("F4", "Edit", Cmd::Edit),
-            ("F5", "Copy", Cmd::Copy),
-            ("F6", "Move", Cmd::Move),
-            ("F7", "NewFolder", Cmd::MkDir),
-            ("F8", "Delete", Cmd::Delete),
-            ("F9", "Terminal", Cmd::Terminal),
-            ("F10", "Exit", Cmd::Quit),
+            ("F3", "View", "View (F3)", Cmd::View),
+            ("F4", "Edit", "Edit (F4)", Cmd::Edit),
+            ("F5", "Copy", "Copy (F5)", Cmd::Copy),
+            ("F6", "Move", "Move or rename (F6)", Cmd::Move),
+            ("F7", "NewFolder", "New folder (F7)", Cmd::MkDir),
+            ("F8", "Delete", "Delete (F8)", Cmd::Delete),
+            ("F9", "Terminal", "Terminal (F9)", Cmd::Terminal),
+            ("●", "Recorder", "Recorder: record what you hear or an input (Ctrl+Shift+R)", Cmd::Recorder),
+            ("F10", "Exit", "Exit (F10)", Cmd::Quit),
         ];
-        ui.columns(keys.len(), |cols| {
-            for (col, (k, label, cmd)) in cols.iter_mut().zip(keys) {
-                let text = egui::RichText::new(format!("{k} {label}"));
-                let w = col.available_width();
-                if col.add_sized([w, 24.0], egui::Button::new(text)).clicked() {
+        let t = self.theme.clone();
+        // A grid of equal buttons 4 px apart, each "<kbd>F3</kbd> View" centred.
+        let gap = 4.0;
+        let n = keys.len() as f32;
+        let full = ui.available_width();
+        let w = ((full - gap * (n - 1.0)) / n).floor();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (k, label, tip, cmd) in keys {
+                let resp = ui.add_sized([w, 26.0], egui::Button::new("").with_class(style::BOXED)).on_hover_text(tip);
+                // The key in its little box (the stylesheet's kbd), then the name.
+                let kbd_font = egui::FontId::monospace(11.0);
+                let key_col = if k == "●" { t.danger } else { t.muted };
+                let kg = ui.painter().layout_no_wrap(k.to_string(), kbd_font, key_col);
+                let lg = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), t.text);
+                let kw = kg.size().x + 8.0;
+                let total = kw + 4.0 + lg.size().x;
+                let x0 = (resp.rect.center().x - total / 2.0).round();
+                let cy = resp.rect.center().y;
+                let kr = egui::Rect::from_min_size(egui::pos2(x0, (cy - 8.0).round()), egui::vec2(kw, 16.0));
+                ui.painter().rect_stroke(kr, 4.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                ui.painter().galley(egui::pos2(kr.min.x + 4.0, kr.center().y - kg.size().y / 2.0), kg, key_col);
+                ui.painter().galley(egui::pos2(kr.max.x + 4.0, cy - lg.size().y / 2.0), lg, t.text);
+                if resp.clicked() {
                     cmds.push(cmd);
                 }
             }
@@ -666,11 +701,19 @@ impl App {
 
     fn command_line(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let path = fmt::tilde(&self.tab().path);
-            ui.label(egui::RichText::new(format!("{path}>")).monospace().color(self.theme.muted));
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // The folder, cut from the left when long (at most 40 % of the width).
+            let path = format!("{}>", fmt::tilde(&self.tab().path));
+            let font = egui::FontId::monospace(13.0);
+            let max = ui.available_width() * 0.4;
+            let mut shown = path.clone();
+            while ui.painter().layout_no_wrap(shown.clone(), font.clone(), self.theme.muted).size().x > max && shown.chars().count() > 2 {
+                shown = format!("…{}", shown.chars().skip(2).collect::<String>());
+            }
+            ui.label(egui::RichText::new(shown).font(font.clone()).color(self.theme.muted)).on_hover_text(path);
             let edit = egui::TextEdit::singleline(&mut self.cmdline)
-                .font(egui::TextStyle::Monospace)
-                .hint_text("Command (Ctrl+E) — runs via sh in the active folder; “cd dir” navigates")
+                .font(font)
+                .hint_text("Command (Ctrl+E) — runs via sh in the active directory; “cd dir” navigates")
                 .desired_width(f32::INFINITY);
             let r = ui.add(edit);
             if self.cmd_focus {
@@ -767,16 +810,24 @@ impl eframe::App for App {
         let mut cmds = std::mem::take(&mut self.pending);
         cmds.extend(self.panel_keys(&ctx));
 
-        egui::Panel::top("toolbar").frame(egui::Frame::new().fill(self.theme.bg).inner_margin(egui::Margin::symmetric(6, 4))).show(ui, |ui| {
-            self.toolbar(ui, &mut cmds);
-        });
-        egui::Panel::bottom("fkeys").frame(egui::Frame::new().fill(self.theme.bg).inner_margin(egui::Margin::symmetric(6, 4))).show(ui, |ui| {
+        // The stylesheet's #toolbar (padding 4 × 8, a border below), #fkeys (0 6 6), #cmdline
+        // (0 8 4) and #panes (padding 6).
+        let bg = self.theme.bg;
+        let bar = move |m: egui::Margin| egui::Frame::new().fill(bg).inner_margin(m);
+        let border = self.theme.border;
+        let top =
+            egui::Panel::top("toolbar").show_separator_line(false).frame(bar(egui::Margin { left: 8, right: 8, top: 4, bottom: 5 })).show(ui, |ui| {
+                self.toolbar(ui, &mut cmds);
+            });
+        let r = top.response.rect;
+        ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, border));
+        egui::Panel::bottom("fkeys").show_separator_line(false).frame(bar(egui::Margin { left: 6, right: 6, top: 0, bottom: 6 })).show(ui, |ui| {
             self.fkeys(ui, &mut cmds);
         });
-        egui::Panel::bottom("cmdline").frame(egui::Frame::new().fill(self.theme.bg).inner_margin(egui::Margin::symmetric(8, 2))).show(ui, |ui| {
+        egui::Panel::bottom("cmdline").show_separator_line(false).frame(bar(egui::Margin { left: 8, right: 8, top: 0, bottom: 4 })).show(ui, |ui| {
             self.command_line(ui);
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg).inner_margin(egui::Margin::symmetric(6, 2))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(bar(egui::Margin::same(6))).show(ui, |ui| {
             if self.viewer.is_some() {
                 viewer::draw_viewer(self, ui);
             } else {
@@ -860,23 +911,59 @@ pub fn frecency(v: &serde_json::Value, now_ms: u64) -> f64 {
 /// The desktop's fonts (Ubuntu or Noto Sans, DejaVu Sans Mono), with symbol and emoji fonts
 /// behind them for arrows and the like. Falls back to egui's own when fontconfig finds none.
 fn install_fonts(ctx: &egui::Context) {
+    use egui::epaint::text::{FontTweak, VariationCoords};
     let find = |pattern: &str| -> Option<Vec<u8>> {
         let out = std::process::Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
         std::fs::read(String::from_utf8(out.stdout).ok()?.trim()).ok()
     };
     let mut fonts = egui::FontDefinitions::default();
-    let mut add = |name: &str, pattern: &str, family: egui::FontFamily, first: bool| {
+    // The web window's fonts: Ubuntu (variable: one file, the weight chosen per family) and
+    // Ubuntu Mono, with DejaVu and Noto for the symbols they lack.
+    let at = |weight: f32| FontTweak { coords: VariationCoords::new([("wght", weight)]), ..Default::default() };
+    let sans = find("Ubuntu:style=Regular");
+    for (name, weight) in [("sans", 400.0), ("sans-medium", 500.0), ("sans-bold", 700.0)] {
+        if let Some(data) = &sans {
+            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data.clone()).tweak(at(weight))));
+        }
+    }
+    if let Some(data) = find("Ubuntu Mono:style=Regular").or_else(|| find("DejaVu Sans Mono")) {
+        fonts.font_data.insert("mono".into(), std::sync::Arc::new(egui::FontData::from_owned(data).tweak(at(400.0))));
+    }
+    for (name, pattern) in
+        [("dejavu", "DejaVu Sans"), ("dejavu-mono", "DejaVu Sans Mono"), ("symbols", "Noto Sans Symbols2"), ("math", "Noto Sans Math")]
+    {
         if let Some(data) = find(pattern) {
             fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
-            let list = fonts.families.entry(family).or_default();
-            if first { list.insert(0, name.into()) } else { list.push(name.into()) }
         }
+    }
+    let have: std::collections::HashSet<String> = fonts.font_data.keys().cloned().collect();
+    let defaults_sans = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    let defaults_mono = fonts.families.get(&egui::FontFamily::Monospace).cloned().unwrap_or_default();
+    let chain = |first: &[&str], defaults: &[String]| -> Vec<String> {
+        first.iter().filter(|n| have.contains(**n)).map(|s| s.to_string()).chain(defaults.iter().cloned()).collect()
     };
-    add("sans", "Ubuntu:style=Regular", egui::FontFamily::Proportional, true);
-    add("mono", "DejaVu Sans Mono", egui::FontFamily::Monospace, true);
-    add("dejavu", "DejaVu Sans", egui::FontFamily::Proportional, false);
-    add("symbols", "Noto Sans Symbols2", egui::FontFamily::Proportional, false);
-    add("symbols-mono", "Noto Sans Symbols2", egui::FontFamily::Monospace, false);
-    add("math", "Noto Sans Math", egui::FontFamily::Proportional, false);
+    let rest = ["dejavu", "symbols", "math"];
+    fonts.families.insert(egui::FontFamily::Proportional, chain(&[&["sans"][..], &rest].concat(), &defaults_sans));
+    fonts.families.insert(fonts::medium(), chain(&[&["sans-medium"][..], &rest].concat(), &defaults_sans));
+    fonts.families.insert(fonts::bold(), chain(&[&["sans-bold"][..], &rest].concat(), &defaults_sans));
+    fonts.families.insert(egui::FontFamily::Monospace, chain(&["mono", "dejavu-mono", "symbols"], &defaults_mono));
     ctx.set_fonts(fonts);
+}
+
+/// Font families besides the two built in: Ubuntu at weights 500 and 700.
+pub mod fonts {
+    use eframe::egui::{FontFamily, FontId};
+    pub fn medium() -> FontFamily {
+        FontFamily::Name("medium".into())
+    }
+    pub fn bold() -> FontFamily {
+        FontFamily::Name("bold".into())
+    }
+    /// Text at `size` in weight 600–700 (the stylesheet's bold and semibold).
+    pub fn bold_at(size: f32) -> FontId {
+        FontId::new(size, bold())
+    }
+    pub fn medium_at(size: f32) -> FontId {
+        FontId::new(size, medium())
+    }
 }

@@ -253,6 +253,12 @@ impl Catalogue {
 }
 
 /// Whether the desktop uses a dark theme (Cinnamon's GTK theme name, then GNOME's colour scheme).
+/// Whether the desktop wants animations (the web window's prefers-reduced-motion).
+pub fn animations_enabled() -> bool {
+    let out = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).output();
+    out.map(|o| !String::from_utf8_lossy(&o.stdout).trim().eq_ignore_ascii_case("false")).unwrap_or(true)
+}
+
 pub fn desktop_is_dark() -> bool {
     let get = |schema: &str, key: &str| {
         std::process::Command::new("gsettings").args(["get", schema, key]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
