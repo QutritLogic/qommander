@@ -22,6 +22,7 @@ mod style;
 pub mod theme;
 mod tools;
 mod viewer;
+mod docs;
 mod prefs;
 mod widgets;
 mod picklist;

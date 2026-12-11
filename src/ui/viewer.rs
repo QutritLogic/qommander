@@ -14,12 +14,14 @@ type Run = (String, String);
 
 pub enum Content {
     Loading,
-    Text { lines: Vec<Vec<Run>>, syntax: String, truncated: bool, size: u64 },
+    /// `hint`: a document shown as text, as its app isn't installed.
+    Text { lines: Vec<Vec<Run>>, syntax: String, truncated: bool, size: u64, hint: Option<String> },
     Hex { lines: Vec<String>, truncated: bool, size: u64 },
     Image { texture: egui::TextureHandle, size: [usize; 2], bytes: u64 },
     /// A folder in quick view: its name, size once counted, and "Modified …\nmode".
     Folder { path: String, size: Option<(u64, u64, u64)>, info: String },
     Note(String),
+    Doc(Box<super::docs::Doc>),
 }
 
 pub struct Viewer {
@@ -37,16 +39,27 @@ pub struct Quick {
     path: String,
     content: Option<Content>,
     seq: u64,
+    /// The panel's inner width when last drawn: documents are drawn to fit it.
+    width: f32,
 }
 
 /// Decoded on a worker thread, turned into `Content` on the UI thread.
 enum Loaded {
-    Text(crate::viewer::Preview),
+    Text(crate::viewer::Preview, Option<String>),
+    Doc(String, crate::docview::Kind, u32, Result<super::docs::Fetched, String>),
     Image(egui::ColorImage, u64),
     Err(String),
 }
 
-fn load(path: String, hex: bool, highlight: bool) -> Loaded {
+/// `doc_px`: how wide a document's pages are drawn, in pixels.
+fn load(path: String, hex: bool, highlight: bool, doc_px: u32) -> Loaded {
+    let kind = if hex { None } else { super::docs::kind_of(fmt::base_name(&path)) };
+    if let Some(kind) = kind.filter(|k| super::docs::available(*k)) {
+        let page = super::docs::last_page(&path);
+        let res = super::docs::fetch(&path, kind, page, doc_px);
+        return Loaded::Doc(path, kind, doc_px, res);
+    }
+    let hint = kind.map(super::docs::hint);
     match crate::viewer::read_preview(path, hex, Some(highlight)) {
         Err(e) => Loaded::Err(e),
         Ok(p) if p.kind == "image" => {
@@ -66,7 +79,7 @@ fn load(path: String, hex: bool, highlight: bool) -> Loaded {
                 Err(e) => Loaded::Err(format!("This picture can't be shown: {e}")),
             }
         }
-        Ok(p) => Loaded::Text(p),
+        Ok(p) => Loaded::Text(p, hint),
     }
 }
 
@@ -115,10 +128,15 @@ fn into_content(ctx: &egui::Context, name: &str, l: Loaded) -> Content {
             let size = img.resolution();
             Content::Image { texture: ctx.load_texture(name, img, egui::TextureOptions::LINEAR), size, bytes }
         }
-        Loaded::Text(p) if p.kind == "hex" => {
+        Loaded::Doc(path, kind, px, res) => {
+            let mut d = super::docs::Doc::new(path, kind, px);
+            d.set(ctx, res);
+            Content::Doc(Box::new(d))
+        }
+        Loaded::Text(p, _) if p.kind == "hex" => {
             Content::Hex { lines: p.text.lines().map(str::to_string).collect(), truncated: p.truncated, size: p.size }
         }
-        Loaded::Text(p) => {
+        Loaded::Text(p, hint) => {
             let lines = if !p.html.is_empty() {
                 parse_html(&p.html)
             } else {
@@ -129,7 +147,7 @@ fn into_content(ctx: &egui::Context, name: &str, l: Loaded) -> Content {
                 }
                 v
             };
-            Content::Text { lines, syntax: p.syntax, truncated: p.truncated, size: p.size }
+            Content::Text { lines, syntax: p.syntax, truncated: p.truncated, size: p.size, hint }
         }
     }
 }
@@ -175,8 +193,10 @@ fn reload_viewer(app: &mut App) {
     v.content = Content::Loading;
     let (path, hex, seq) = (v.path.clone(), v.hex, v.seq);
     let hl = app.settings.syntax_colors;
+    // The lister's box, less 0.39.0's 10 px around a document.
+    let px = ((super::prefs::size(&app.ctx).x - 38.0 - 2.0 - 20.0 - 20.0) * app.ctx.pixels_per_point()) as u32;
     app.spawn(
-        move || load(path, hex, hl),
+        move || load(path, hex, hl, px),
         move |app, l| {
             let ctx = app.ctx.clone();
             if let Some(v) = app.viewer.as_mut().filter(|v| v.seq == seq) {
@@ -234,6 +254,17 @@ pub fn draw_viewer(app: &mut App, ctx: &egui::Context) {
         .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 50, spread: 0, color: Color32::from_black_alpha(128) });
     let v = app.viewer.as_ref().unwrap();
     let title = fmt::base_name(&v.path).to_string();
+    let mut page_act = None;
+    // ←/→ turn a document's pages.
+    if matches!(v.content, Content::Doc(_)) {
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
+                page_act = Some(super::docs::Act::Step(-1));
+            } else if i.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
+                page_act = Some(super::docs::Act::Step(1));
+            }
+        });
+    }
     egui::Modal::new(egui::Id::unique("viewer")).frame(frame).backdrop_color(Color32::from_black_alpha(115)).show(ctx, |ui| {
         ui.set_width(size.x - 38.0);
         ui.set_height(size.y - 34.0);
@@ -249,7 +280,13 @@ pub fn draw_viewer(app: &mut App, ctx: &egui::Context) {
         let inner = outer.shrink(1.0);
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         body.set_clip_rect(inner);
-        show_content(&mut body, &theme, &v.content, numbers, v.wrap, true, ("viewer", v.path.as_str()));
+        if matches!(v.content, Content::Doc(_)) {
+            // 0.39.0's .viewer-body .doc: 10 px in.
+            body = body.new_child(egui::UiBuilder::new().max_rect(inner.shrink(10.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+        }
+        if let Some(a) = show_content(&mut body, &theme, &v.content, numbers, v.wrap, true, ("viewer", v.path.as_str())) {
+            page_act = Some(a);
+        }
         ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(theme.muted)).truncate());
         ui.add_space(2.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -269,6 +306,9 @@ pub fn draw_viewer(app: &mut App, ctx: &egui::Context) {
             }
         });
     });
+    if let Some(a) = page_act {
+        doc_act(app, Place::Viewer, a);
+    }
     match act {
         Do::Nothing => {}
         Do::Close => app.viewer = None,
@@ -314,8 +354,10 @@ pub fn draw_viewer(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wrap: bool, keys: bool, id: (&str, &str)) {
+/// Draws `c`; a document's bar may ask for another page or its app.
+fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wrap: bool, keys: bool, id: (&str, &str)) -> Option<super::docs::Act> {
     match c {
+        Content::Doc(d) => return super::docs::draw(ui, theme, d, id.0),
         Content::Loading => {
             ui.label(RichText::new("Reading…").color(theme.muted));
         }
@@ -343,7 +385,67 @@ fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wr
             ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
         }
         Content::Hex { lines, .. } => text_rows(ui, theme, lines.len(), false, wrap, keys, id, |i| vec![(lines[i].clone(), String::new())]),
-        Content::Text { lines, .. } => text_rows(ui, theme, lines.len(), numbers, wrap, keys, id, |i| lines[i].clone()),
+        Content::Text { lines, hint, .. } => {
+            if let Some(h) = hint {
+                // 0.39.0's pre.hint over the text.
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(h).font(FontId::monospace(12.5)).color(theme.muted));
+                });
+            }
+            text_rows(ui, theme, lines.len(), numbers, wrap, keys, id, |i| lines[i].clone());
+        }
+    }
+    None
+}
+
+/// Where a document is shown: the lister or quick view.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Viewer,
+    Quick,
+}
+
+fn doc_mut(app: &mut App, at: Place) -> Option<&mut super::docs::Doc> {
+    let c = match at {
+        Place::Viewer => app.viewer.as_mut().map(|v| &mut v.content),
+        Place::Quick => app.quick.content.as_mut(),
+    };
+    match c {
+        Some(Content::Doc(d)) => Some(d),
+        _ => None,
+    }
+}
+
+/// Turns a document's page, or opens it in its app.
+fn doc_act(app: &mut App, at: Place, act: super::docs::Act) {
+    use super::docs::Act;
+    let Some(d) = doc_mut(app, at) else { return };
+    match act {
+        Act::Open => {
+            let (path, kind, page) = (d.path.clone(), d.kind, d.page);
+            app.spawn(move || crate::docview::open_in_app(path, kind, page), |app, r| {
+                if let Err(e) = r {
+                    app.error(e);
+                }
+            });
+        }
+        Act::Step(_) | Act::Refit(_) => {
+            let next = match act {
+                Act::Refit(px) => d.refit(px),
+                Act::Step(delta) => d.turn(delta),
+                Act::Open => None,
+            };
+            let Some((path, kind, page, px, seq)) = next else { return };
+            let p2 = path.clone();
+            app.spawn(move || super::docs::fetch(&p2, kind, page, px), move |app, res| {
+                let ctx = app.ctx.clone();
+                if let Some(d) = doc_mut(app, at).filter(|d| d.path == path && d.seq() == seq) {
+                    d.set(&ctx, res);
+                }
+            });
+        }
     }
 }
 
@@ -547,8 +649,16 @@ pub fn update_quick(app: &mut App) {
     }
     app.quick.content = Some(Content::Loading);
     let hl = app.settings.syntax_colors;
+    // Before quick view was first drawn: its panel's share of the window, less the padding.
+    let w = if app.quick.width > 0.0 {
+        app.quick.width
+    } else {
+        let share = if app.other() == 0 { app.settings.split } else { 1.0 - app.settings.split };
+        app.ctx.content_rect().width() * share - 2.0 - 20.0
+    } - 20.0;
+    let px = (w * app.ctx.pixels_per_point()) as u32;
     app.spawn(
-        move || load(path, false, hl),
+        move || load(path, false, hl, px),
         move |app, l| {
             if app.quick.seq == seq {
                 let ctx = app.ctx.clone();
@@ -565,10 +675,13 @@ pub fn draw_quick(app: &mut App, ui: &mut egui::Ui) {
     if super::audio::showing(app) {
         return super::audio::draw(app, ui);
     }
+    app.quick.width = ui.available_width();
     match &app.quick.content {
         Some(c) => {
             let numbers = app.settings.line_numbers;
-            show_content(ui, &theme, c, numbers, false, false, ("quick", path.as_str()));
+            if let Some(a) = show_content(ui, &theme, c, numbers, false, false, ("quick", path.as_str())) {
+                doc_act(app, Place::Quick, a);
+            }
         }
         None => {
             ui.label(RichText::new("Move the cursor in the other panel to see its files here.").color(theme.muted));

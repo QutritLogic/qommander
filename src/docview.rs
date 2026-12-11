@@ -8,7 +8,6 @@
 //! without one its files show as before (text or hex).
 
 use crate::fsops::{err, expand};
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,7 +30,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn app(self) -> &'static str {
+    pub fn app(self) -> &'static str {
         match self {
             Kind::Pdf => "PdfCraft",
             Kind::Word => "WordCraft",
@@ -53,29 +52,25 @@ impl Kind {
     }
 }
 
-/// One page, slide or sheet: an image, or for a sheet, its cells as text.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+/// One page, slide or sheet: a picture (PNG), or for a sheet, its cells as text.
 pub struct DocPage {
-    page: u32,
-    pages: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sheet: Option<Sheet>,
+    pub page: u32,
+    pub pages: u32,
+    pub png: Option<Vec<u8>>,
+    pub sheet: Option<Sheet>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Sheet {
-    name: String,
+    pub name: String,
     /// Row number and column letter of the first cell shown (the used range's corner).
-    first_row: u32,
-    first_col: String,
-    rows: Vec<Vec<String>>,
+    pub first_row: u32,
+    pub first_col: String,
+    pub rows: Vec<Vec<String>>,
     /// Rows and columns of the used range that weren't shown.
-    more_rows: u32,
-    more_cols: u32,
+    pub more_rows: u32,
+    pub more_cols: u32,
 }
 
 /// A program on PATH (or a path to one).
@@ -184,8 +179,7 @@ pub fn doc_page(path: String, kind: Kind, page: u32, px: u32) -> Result<DocPage,
     };
     let rendered = run(kind, &cli, &args).and_then(|_| std::fs::read(&png).map_err(err));
     let _ = std::fs::remove_file(&png);
-    let data_url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(rendered?));
-    Ok(DocPage { page, pages, data_url: Some(data_url), sheet: None })
+    Ok(DocPage { page, pages, png: Some(rendered?), sheet: None })
 }
 
 /// A sheet (the visible ones count as pages): what its cells show, over its used range.
@@ -205,7 +199,7 @@ fn sheet_page(cli: &Path, f: &std::ffi::OsStr, page: u32) -> Result<DocPage, Str
     let used = s["usedRange"].as_str().and_then(parse_range);
     let Some(((c0, r0), (c1, r1))) = used else {
         // Nothing in it.
-        return Ok(DocPage { page, pages, data_url: None, sheet: Some(Sheet { name, first_row: 1, first_col: "A".into(), rows: Vec::new(), more_rows: 0, more_cols: 0 }) });
+        return Ok(DocPage { page, pages, png: None, sheet: Some(Sheet { name, first_row: 1, first_col: "A".into(), rows: Vec::new(), more_rows: 0, more_cols: 0 }) });
     };
     let (shown_c1, shown_r1) = (c1.min(c0 + MAX_COLS - 1), r1.min(r0 + MAX_ROWS - 1));
     let range = format!("{}{r0}:{}{shown_r1}", col_name(c0), col_name(shown_c1));
@@ -214,7 +208,7 @@ fn sheet_page(cli: &Path, f: &std::ffi::OsStr, page: u32) -> Result<DocPage, Str
     Ok(DocPage {
         page,
         pages,
-        data_url: None,
+        png: None,
         sheet: Some(Sheet { name, first_row: r0, first_col: col_name(c0), rows, more_rows: r1 - shown_r1, more_cols: c1 - shown_c1 }),
     })
 }
@@ -337,7 +331,7 @@ mod tests {
         let p = doc_page(guide.clone(), Kind::Pdf, 2, 400).unwrap();
         assert_eq!(p.page, 2);
         assert!(p.pages > 2);
-        assert!(p.data_url.unwrap().starts_with("data:image/png;base64,"));
+        assert!(p.png.unwrap().starts_with(b"\x89PNG"));
         assert_eq!(doc_page(guide, Kind::Pdf, 9999, 400).unwrap().page, p.pages, "page is clamped");
     }
 
@@ -368,12 +362,12 @@ mod tests {
         if made(Kind::Word, &["run", "--cmd", r#"text.insert={"text":"Hello"}"#, "--save", "w.docx"]) {
             let p = doc_page(dir.join("w.docx").display().to_string(), Kind::Word, 1, 600).unwrap();
             assert_eq!((p.page, p.pages), (1, 1));
-            assert!(p.data_url.is_some());
+            assert!(p.png.is_some());
         }
         if made(Kind::Deck, &["run", "--sample", "--save", "d.pptx"]) {
             let p = doc_page(dir.join("d.pptx").display().to_string(), Kind::Deck, 2, 600).unwrap();
             assert_eq!(p.page, 2);
-            assert!(p.pages > 2 && p.data_url.is_some());
+            assert!(p.pages > 2 && p.png.is_some());
         }
         if made(Kind::Sheet, &["run", "--sample", "budget", "--out", "s.xlsx"]) {
             let p = doc_page(dir.join("s.xlsx").display().to_string(), Kind::Sheet, 1, 600).unwrap();
