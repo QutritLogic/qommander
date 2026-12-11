@@ -1,5 +1,5 @@
 # cargo-about configuration for the third-party licence list (see licenses/generate.sh).
-# Only licences that allow use in free, closed-source software are accepted;
+# Only licences that fit a GPL-3.0-or-later program are accepted;
 # a dependency under any other licence makes the generation fail.
 accepted = [
     "MIT",
@@ -17,6 +17,9 @@ accepted = [
     "0BSD",
     "Unlicense",
     "bzip2-1.0.6",
+    # Fonts built into egui (epaint_default_fonts).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
 ]
 # Every platform Qommander is built for, so the list covers each build.
 targets = ["x86_64-unknown-linux-gnu"]

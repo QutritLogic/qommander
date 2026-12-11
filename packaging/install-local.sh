@@ -26,13 +26,17 @@ done
 install -m 644 icons/icon.png "$icons/512x512/apps/qommander.png"
 install -m 644 icons/qommander.svg "$icons/scalable/apps/qommander.svg"
 
-comment=$(sed -n 's/.*"shortDescription": "\(.*\)".*/\1/p' tauri.conf.json)
+comment="Keyboard-driven dual-pane file manager"
 sed -e "s|{{comment}}|$comment|" -e "s|{{exec}}|$bin/qommander|" -e 's/{{icon}}/qommander/' \
   packaging/qommander.desktop > "$apps/qommander.desktop"
 
 # Nemo's right-click "Open in Qommander" (on a folder, and on the background of a folder).
 # Unlike menu entries, Nemo shows an action once per folder it finds it in, so when the .deb
 # has installed it system-wide, a copy here would be a second entry: remove ours instead.
+# The Ubuntu fonts, used only where the system has none (found next to ~/.local/bin).
+mkdir -p "$HOME/.local/share/qommander/fonts"
+install -m 644 packaging/fonts/* "$HOME/.local/share/qommander/fonts/"
+
 actions="$share/nemo/actions"
 mkdir -p "$actions"
 for action in packaging/*.nemo_action; do

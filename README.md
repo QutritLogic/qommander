@@ -2,7 +2,7 @@
 
 **A keyboard-driven, dual-pane file manager for Linux.** Verified copies, archives as folders, SSH servers and
 Proton Drive in a panel, an audio quick view that shows, plays and measures your samples, and a music player.
-Written in Rust with Tauri 2. Free software under the GNU GPL v3 or later.
+Written in Rust with egui. Free software under the GNU GPL v3 or later.
 
 **[Download](https://qutrit.se/qommander/#download)** · [User guide (PDF)](resources/user-guide.pdf) ·
 [Website, with a short video](https://qutrit.se/qommander/)
@@ -39,7 +39,7 @@ jobs queue per disk.</td>
 <td><img src="docs/img/palette.jpg" alt="The command palette listing commands and their keyboard shortcuts"><br>
 <b>Made for the keyboard.</b> Every command has a shortcut, and F1 finds any of them by name.</td>
 <td><img src="docs/img/preferences.jpg" alt="Preferences with a choice of colour themes"><br>
-<b>Make it yours.</b> Colour themes, zoom, a transparent window, and a user menu for your own commands.</td>
+<b>Make it yours.</b> Colour themes, zoom, and a user menu for your own commands.</td>
 </tr>
 </table>
 
@@ -170,7 +170,6 @@ Download the `.deb` (Ubuntu, Mint, Debian) or the AppImage (other distributions)
   custom colours stay fixed. Presets fill in rules for common file types, downloads or media. The first matching rule
   wins, a rule with no colour exempts its files from later ones, and Reset removes them all
 - Zoom: Ctrl++ / Ctrl+− / Ctrl+0 or Ctrl+mouse wheel (67–250%), also in Preferences; remembered
-- Effects (Preferences → Effects): a transparent window (desktop through the background, text solid, 40–95 %)
 - Optionally show extensions in file names (`omarchy.iso`) instead of a separate Ext column (Preferences → File list).
   Compressed tarballs (`.tar.gz`, `.tar.zst` …) count as one extension. In the rename box (F2) the name is selected
   without its extension, and F2 again selects the extension, then everything
@@ -188,10 +187,10 @@ for the window manager, so those actions also have Ctrl+Shift+F, Alt+1 and Alt+2
 
 ### Build and run
 
-Requires Rust and the WebKitGTK 4.1 dev packages (already present on Linux Mint 22):
+Requires Rust, a C compiler and SQLite's development files:
 
 ```bash
-sudo apt install libwebkit2gtk-4.1-dev build-essential libssl-dev libayatana-appindicator3-dev librsvg2-dev
+sudo apt install build-essential pkg-config libsqlite3-dev   # Arch: sudo pacman -S base-devel sqlite
 cargo run                 # debug build
 cargo build --release     # ./target/release/qommander
 cargo test                # backend tests (copy engine, queue, hashing)
@@ -257,27 +256,29 @@ This takes precedence over a `.deb` install, because `~/.local/bin` and `~/.loca
 ### Install as a .deb
 
 ```bash
-cargo install tauri-cli --version '^2' --locked   # once
-cargo tauri build                                # → target/release/bundle/deb/qommander_<version>_amd64.deb
+packaging/build-deb.sh       # → target/release/bundle/deb/qommander_<version>_amd64.deb
 sudo apt install ./target/release/bundle/deb/qommander_<version>_amd64.deb
 ```
 
 This installs Qommander under System → File Manager in the menu, and registers it for folders so
 Nemo offers **Open With → Qommander** plus the two right-click actions above. It doesn't become the default file manager unless you choose that
 (`xdg-mime default qommander.desktop inode/directory`). An AppImage can be built with
-`cargo tauri build --bundles appimage`.
+`packaging/build-appimage.sh` (needs [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) and its appimage plugin).
 
 `qommander <folder>` (or a `file://` URI, or a file path, which opens its folder with the cursor on it) opens that
 location in the active panel.
 
-Set `QOMMANDER_EDITOR` to choose the F4 editor. Otherwise it tries `xed`, `gnome-text-editor`, `gedit`, then `xdg-open`.
+Set `QOMMANDER_EDITOR` to choose the F4 editor. Otherwise it tries `xed`, `gnome-text-editor`, `gedit`, `kate`,
+`mousepad` and `pluma`, then `$VISUAL` or `$EDITOR` (in a terminal when it is one like nvim), then `xdg-open`.
 
 <details>
 <summary><b>Source layout</b></summary>
 
 ```
 src/
-  main.rs     Tauri setup and command registration
+  main.rs     window setup, command line, single instance
+  bus.rs      shared state and events between the backend and the window
+  ui/         the window (egui): panels, dialogs, viewer, quick views, music player, recorder, themes
   fsops.rs    listing, mkdir, rename, trash/delete, folder size
   jobs.rs     job registry: per-disk queue, pause/cancel control, transfer commands
   transfer.rs copy/move engine: retry, resume, verify, progress events (unit-tested)
@@ -300,14 +301,15 @@ src/
   usermenu.rs the user menu file, and running its commands with the output captured
   watch.rs    per-panel inotify watchers
   legal.rs    built-in user guide, licence and disclaimer; first-start acceptance
-ui/
-  index.html, style.css, app.js
-  about-splash.png, about-splash@2x.png   About dialog splash (1× and HiDPI)
+resources/
+  about-splash@2x.png  About dialog splash; user-guide.pdf, built from docs/
 icons/
   qommander.svg, qommander-small.svg    master icon, and a simplified one for 16–32 px
   16x16.png … 256x256.png, icon.png       PNG renders; icon.png (512 px) is the window icon
 packaging/
-  qommander.desktop   menu entry template used by the .deb
+  qommander.desktop   menu entry template used by the packages
+  build-deb.sh, build-appimage.sh   the .deb and the AppImage
+  fonts/              the Ubuntu fonts, installed for systems without them
 docs/
   user-guide.typ, img/ the user guide (Typst) and its screenshots; build.sh writes resources/user-guide.pdf
 licenses/
@@ -335,8 +337,7 @@ licence isn't on the accepted list in `licenses/about.toml`.
 
 ### Releasing
 
-`cargo tauri build` makes the `.deb` and the AppImage (set `APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=true` for the
-AppImage). They are published on qutrit.se with `publish-qommander.sh` in the website repository.
+`packaging/build-deb.sh` makes the `.deb` and `packaging/build-appimage.sh` the AppImage. They are published on qutrit.se with `publish-qommander.sh` in the website repository.
 
 ## Licence
 
