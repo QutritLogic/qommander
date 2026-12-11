@@ -24,6 +24,7 @@ mod tools;
 mod viewer;
 mod docs;
 mod rename;
+mod usermenu;
 mod prefs;
 mod widgets;
 mod picklist;

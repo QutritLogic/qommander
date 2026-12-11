@@ -92,6 +92,7 @@ pub enum Kind {
     Fuzzy(Box<super::finders::Fuzzy>),
     Tool(Box<super::tools::Tool>),
     Rename(Box<super::rename::Rename>),
+    Output(Box<super::usermenu::Output>),
     Server(Box<super::servers::Server>),
     Colors(Box<super::colors::Colors>),
     Failures(Box<super::jobs::Failures>),
@@ -216,7 +217,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     let mut outcome = Outcome::Keep;
     let wide = matches!(
         d.kind,
-        Kind::Errors { .. } | Kind::Find(_) | Kind::Fuzzy(_) | Kind::Colors(_) | Kind::Failures(_)
+        Kind::Errors { .. } | Kind::Output(_) | Kind::Find(_) | Kind::Fuzzy(_) | Kind::Colors(_) | Kind::Failures(_)
     );
     let t = &app.theme;
     let frame = egui::Frame::new()
@@ -226,7 +227,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         .inner_margin(egui::Margin::symmetric(18, 16))
         .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 50, spread: 0, color: egui::Color32::from_black_alpha(128) });
     let title = RichText::new(&d.title).font(super::fonts::semibold_at(15.0)).color(t.text);
-    let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_) | Kind::JobFiles(_) | Kind::Rename(_)).then(|| super::prefs::size(ctx));
+    let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_) | Kind::JobFiles(_) | Kind::Rename(_) | Kind::Output(_)).then(|| super::prefs::size(ctx));
     // Esc on an open drop-down list closes the list, not the dialog.
     let popup_open = egui::Popup::is_any_open(ctx) || app.menu.is_some();
     // Dialogs opened while this one draws go on top of it.
@@ -404,6 +405,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         Kind::Find(f) => return super::finders::draw_find(app, ui, f),
         Kind::Tool(t) => return super::tools::draw(app, ui, t),
         Kind::Rename(r) => return super::rename::draw(app, ui, r),
+        Kind::Output(o) => return super::usermenu::draw_output(app, ui, o),
         Kind::Server(s) => return super::servers::draw(app, ui, s),
         Kind::Colors(c) => return super::colors::draw(app, ui, c),
         Kind::Failures(f) => return super::jobs::draw_failures(app, ui, f),

@@ -62,8 +62,8 @@ pub fn menu_path() -> PathBuf {
 
 #[derive(Serialize)]
 pub struct MenuFile {
-    path: String,
-    text: String,
+    pub path: String,
+    pub text: String,
 }
 
 /// The menu file and its text; written with the examples above if there is none yet.
@@ -85,10 +85,10 @@ const OUTPUT_MAX: usize = 1 << 20;
 #[derive(Serialize)]
 pub struct RunResult {
     /// The exit status; None when the shell was ended by a signal.
-    code: Option<i32>,
+    pub code: Option<i32>,
     /// Standard output and error together, as they came.
-    output: String,
-    truncated: bool,
+    pub output: String,
+    pub truncated: bool,
 }
 
 /// Runs `script` through `sh` in `cwd` and waits for it, with output and errors captured
