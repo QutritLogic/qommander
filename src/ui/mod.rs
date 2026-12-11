@@ -1035,6 +1035,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.handle.state::<crate::clip::Clip>().stop_and_wait(std::time::Duration::from_millis(250));
         music::exit(self);
         self.save_now();
         self.handle.state::<crate::recorder::Recorder>().shut();

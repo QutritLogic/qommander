@@ -245,6 +245,25 @@ pub fn toggle_play(app: &mut App) {
     play(app, from);
 }
 
+/// The file the quick view is playing now: its path, how far in and how long (seconds).
+pub fn now_playing(app: &App) -> Option<(String, f64, f64)> {
+    if app.multi.is_some() {
+        return super::audio_multi::now_playing(app);
+    }
+    let at = playing_at(app)?;
+    let v = app.audio.as_ref()?;
+    Some((v.path.clone(), at, v.duration()))
+}
+
+/// The music starts: a sample playing in the quick view stops where it is (and stays stopped),
+/// as the music pauses when a sample starts.
+pub fn stop_for_music(app: &mut App) {
+    if now_playing(app).is_some() {
+        toggle_play(app);
+    }
+    app.handle.state::<Clip>().stop();
+}
+
 /// Ctrl+Shift+P: loop on or off; what plays carries on from where it is.
 pub fn toggle_loop(app: &mut App) {
     let on = !setting(app, "audioLoop");

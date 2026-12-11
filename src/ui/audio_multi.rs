@@ -239,6 +239,14 @@ pub fn toggle_play(app: &mut App) {
     play_row(app, i, from);
 }
 
+/// The row playing now: its path, how far in and how long (seconds).
+pub fn now_playing(app: &App) -> Option<(String, f64, f64)> {
+    let at = position(app)?;
+    let m = app.multi.as_ref()?;
+    let row = &m.rows[m.playing?];
+    Some((row.path.clone(), at, row.duration()))
+}
+
 pub fn loop_changed(app: &mut App) {
     // The stream carries on as it is: restarting it would repeat or skip a bit (a stutter).
     let on = super::audio::setting(app, "audioLoop");

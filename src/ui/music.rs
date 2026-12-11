@@ -169,6 +169,8 @@ pub fn play(app: &mut App, i: usize, from_ms: u64) {
     }
     (m.index, m.loaded, m.paused, m.ms, m.resume_at) = (i, true, false, from_ms, 0);
     m.session += 1;
+    super::audio::stop_for_music(app);
+    let m = &mut app.music;
     m.scroll_now = true;
     let (path, next) = (m.queue[i].t.path.clone(), m.queue.get(i + 1).map(|q| q.t.path.clone()));
     let session = m.session;
@@ -239,6 +241,9 @@ fn set_paused(app: &mut App, paused: bool) {
         return;
     }
     app.music.paused = paused;
+    if !paused {
+        super::audio::stop_for_music(app);
+    }
     crate::player::player_pause(player(app), paused);
     save(app);
 }
@@ -544,6 +549,12 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
                 app.music.meter = Some((m, Instant::now()));
             }
         }
+        // While the quick view plays a sample, the desktop shows that and its buttons stop it.
+        "mpris" if super::audio::now_playing(app).is_some() => {
+            if matches!(p["action"].as_str(), Some("pause" | "playPause" | "stop")) {
+                super::audio::toggle_play(app);
+            }
+        }
         "mpris" => {
             let d = app.music.cur().map_or(0, |t| t.duration_ms);
             match p["action"].as_str().unwrap_or_default() {
@@ -577,6 +588,27 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
 
 /// Tells the desktop what plays, when something it shows changed (or with `seeked`, a jump).
 pub fn sync_mpris(app: &mut App, seeked: bool) {
+    // A sample playing in the quick view is what the desktop shows meanwhile: its name, no cover
+    // and no next or previous; the paused music comes back when it stops.
+    if let Some((path, at, len)) = super::audio::now_playing(app) {
+        let title = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let update = json!({
+            "status": "playing", "volume": volume(app), "canNext": false, "canPrev": false, "canSeek": false,
+            "track": {"index": usize::MAX, "path": path, "title": title, "artist": "Quick view", "album": "", "track": null,
+                      "durationMs": (len * 1000.0) as u64, "cover": false},
+        });
+        let sig = update.to_string();
+        if sig != app.music.mpris_sent {
+            let mut full = update;
+            full["ms"] = json!((at * 1000.0) as u64);
+            full["seeked"] = json!(true);
+            app.music.mpris_sent = sig;
+            if let Ok(u) = serde_json::from_value::<crate::mpris::Update>(full) {
+                crate::mpris::mpris_update(app.handle.state::<crate::mpris::Mpris>(), u);
+            }
+        }
+        return;
+    }
     let m = &app.music;
     let t = m.cur();
     let status = if m.queue.is_empty() {

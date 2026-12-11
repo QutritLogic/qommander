@@ -99,6 +99,17 @@ impl Clip {
         }
     }
 
+    /// Stops with the fade and waits for it, at most `limit`: on quitting, when the feeding
+    /// thread would otherwise die mid-stream and leave pw-cat to end the sound with a click.
+    pub fn stop_and_wait(&self, limit: Duration) {
+        let Some(p) = self.now.lock().unwrap().take() else { return };
+        let _ = p.stop.send(());
+        let until = Instant::now() + limit;
+        while !p.ended.load(Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The frame being heard, or None when nothing plays (or it has played out).
     pub fn position(&self) -> Option<u64> {
         let now = self.now.lock().unwrap();
