@@ -41,7 +41,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 trash = "5.2.9"
 walkdir = "2.5.0"
 zbus = "5"
-rusqlite = { version = "0.44", features = ["bundled"] }
+# Only reads the web version's saved state once (settings.rs, migrate); the system's SQLite.
+rusqlite = "0.44"
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 zip = "9.1.0"
 zstd = "0.14.3"
