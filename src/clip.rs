@@ -8,6 +8,7 @@
 use crate::audiolevels::Pcm;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -50,7 +51,17 @@ struct Playing {
     started: Instant,
     stop: Sender<()>,
     ended: Arc<AtomicBool>,
+    /// Whether the part plays over and over; changed while it plays (Loop on or off) without
+    /// restarting the stream, so nothing is heard twice or skipped.
+    looping: Arc<AtomicBool>,
+    /// What was written, chunk by chunk: (frames written before it, its first frame, its length).
+    /// The playhead comes from this, as the loop can change while the stream plays.
+    marks: Arc<Mutex<VecDeque<(u64, u64, u64)>>>,
 }
+
+/// Chunks of the written stream kept for the playhead: about 10 s at 48 kHz, far more than
+/// pw-cat buffers ahead of what is heard.
+const MARKS: usize = 512;
 
 #[derive(Default)]
 pub struct Clip {
@@ -72,10 +83,12 @@ impl Clip {
             .map_err(|e| format!("can't start pw-cat ({e}); playing needs PipeWire (the pipewire-bin package)"))?;
         let (tx, rx) = mpsc::channel();
         let ended = Arc::new(AtomicBool::new(false));
-        let done = Arc::clone(&ended);
+        let looping = Arc::new(AtomicBool::new(span.looping));
+        let marks = Arc::new(Mutex::new(VecDeque::new()));
+        let feeder = Feeder { span, stop: rx, ended: Arc::clone(&ended), looping: Arc::clone(&looping), marks: Arc::clone(&marks) };
         let rate = pcm.rate;
-        std::thread::spawn(move || feed(child, &pcm, channels, span, &rx, &done));
-        *self.now.lock().unwrap() = Some(Playing { span, rate, started: Instant::now(), stop: tx, ended });
+        std::thread::spawn(move || feed(child, &pcm, channels, &feeder));
+        *self.now.lock().unwrap() = Some(Playing { span, rate, started: Instant::now(), stop: tx, ended, looping, marks });
         Ok(())
     }
 
@@ -90,12 +103,30 @@ impl Clip {
     pub fn position(&self) -> Option<u64> {
         let now = self.now.lock().unwrap();
         let p = now.as_ref()?;
-        let heard = (p.started.elapsed().as_secs_f64() - PLAYS_AFTER).max(0.0);
-        let pos = p.span.at((heard * p.rate as f64) as u64);
+        let heard = ((p.started.elapsed().as_secs_f64() - PLAYS_AFTER).max(0.0) * p.rate as f64) as u64;
+        let marks = p.marks.lock().unwrap();
+        // Chunks follow each other without gaps, so only the last can end before `heard`.
+        let pos = match marks.iter().rev().find(|m| m.0 <= heard) {
+            Some(&(at, first, n)) if heard < at + n => Some(first + (heard - at)),
+            // Past all that was written: it has played out (or is fading out).
+            Some(_) => None,
+            // Nothing written yet.
+            None => p.span.at(heard),
+        };
         if pos.is_none() && p.ended.load(Ordering::Relaxed) {
             return None;
         }
-        Some(pos.unwrap_or(p.span.end))
+        Some(pos.unwrap_or_else(|| marks.back().map_or(p.span.end, |b| b.1 + b.2)))
+    }
+
+    /// Turns looping on or off for what plays, carrying on from where it is. Returns whether
+    /// anything plays.
+    pub fn set_looping(&self, on: bool) -> bool {
+        let mut now = self.now.lock().unwrap();
+        let Some(p) = now.as_mut() else { return false };
+        p.looping.store(on, Ordering::Relaxed);
+        p.span.looping = on;
+        true
     }
 
     pub fn playing(&self) -> bool {
@@ -108,7 +139,17 @@ impl Clip {
     }
 }
 
-fn feed(mut child: Child, pcm: &Pcm, channels: usize, span: Span, stop: &Receiver<()>, ended: &AtomicBool) {
+/// What the feeding thread shares with [`Clip`].
+struct Feeder {
+    span: Span,
+    stop: Receiver<()>,
+    ended: Arc<AtomicBool>,
+    looping: Arc<AtomicBool>,
+    marks: Arc<Mutex<VecDeque<(u64, u64, u64)>>>,
+}
+
+fn feed(mut child: Child, pcm: &Pcm, channels: usize, f: &Feeder) {
+    let (span, stop, ended) = (f.span, &f.stop, &*f.ended);
     let Some(mut stdin) = child.stdin.take() else { return };
     let rate = pcm.rate as f64;
     let fade = ((FADE * rate) as usize).max(1);
@@ -124,7 +165,7 @@ fn feed(mut child: Child, pcm: &Pcm, channels: usize, span: Span, stop: &Receive
             _ => {}
         }
         if pos >= end {
-            if span.looping && end > start {
+            if f.looping.load(Ordering::Relaxed) && end > start {
                 pos = start;
             } else {
                 break;
@@ -141,6 +182,13 @@ fn feed(mut child: Child, pcm: &Pcm, channels: usize, span: Span, stop: &Receive
             for c in 0..channels {
                 let v = pcm.channels.get(c).or(pcm.channels.first()).map_or(0.0, |ch| ch[f]) * k;
                 buf.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        {
+            let mut marks = f.marks.lock().unwrap();
+            marks.push_back((written as u64, pos, n as u64));
+            if marks.len() > MARKS {
+                marks.pop_front();
             }
         }
         if stdin.write_all(&buf).is_err() {

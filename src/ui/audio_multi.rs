@@ -240,9 +240,9 @@ pub fn toggle_play(app: &mut App) {
 }
 
 pub fn loop_changed(app: &mut App) {
-    if let (Some(t), Some(i)) = (position(app), app.multi.as_ref().and_then(|m| m.playing)) {
-        play_row(app, i, t);
-    }
+    // The stream carries on as it is: restarting it would repeat or skip a bit (a stutter).
+    let on = super::audio::setting(app, "audioLoop");
+    app.handle.state::<Clip>().set_looping(on);
 }
 
 /// Moves the source panel's cursor to row `i`'s file, so Ctrl+P and the highlight follow clicks.

@@ -252,9 +252,8 @@ pub fn toggle_loop(app: &mut App) {
     if app.multi.is_some() {
         return super::audio_multi::loop_changed(app);
     }
-    if let Some(t) = playing_at(app) {
-        play(app, t);
-    }
+    // The stream carries on as it is: restarting it would repeat or skip a bit (a stutter).
+    app.handle.state::<Clip>().set_looping(on);
 }
 
 pub fn showing(app: &App) -> bool {
