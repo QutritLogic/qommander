@@ -6,7 +6,7 @@
 //! audio is kept for playing again while it fits in `KEEP` samples, otherwise decoded again.
 
 use super::App;
-use super::audio::{bits_name, channels_name, db, fmt_db, fmt_rate, fmt_time, set_setting, setting};
+use super::audio::{bar_count, bits_name, channels_name, db, draw_bars, fmt_db, fmt_rate, fmt_time, set_setting, setting};
 use crate::audiolevels::{Group, Levels, Pcm};
 use crate::bus::Manager;
 use crate::clip::{Clip, Span};
@@ -32,7 +32,7 @@ struct Row {
     decoding: bool,
     /// Its samples count towards `KEEP` and stay after it has played.
     keep: bool,
-    /// The overview squeezed or stretched to the width drawn: (min, max, rms) per column.
+    /// The overview squeezed or stretched to the bars drawn across the width: (min, max, rms) per bar.
     drawn: Option<(usize, Vec<Vec<(f32, f32, f32)>>)>,
 }
 
@@ -256,7 +256,7 @@ fn cursor_to(app: &mut App, i: usize) {
     }
 }
 
-/// Resamples an overview of `COLS` columns to `w`.
+/// Resamples an overview of `COLS` columns to `w` bars.
 fn squeeze(levels: &Levels, w: usize) -> Vec<Vec<(f32, f32, f32)>> {
     levels
         .overview
@@ -398,7 +398,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                 painter.rect_filled(rect, 3.0, theme.pane);
                 if let Some(Ok(l)) = &row.levels {
                     if row.drawn.as_ref().is_none_or(|(dw, _)| *dw != w as usize) {
-                        row.drawn = Some((w as usize, squeeze(l, w as usize)));
+                        row.drawn = Some((w as usize, squeeze(l, bar_count(w))));
                     }
                     let lanes = &row.drawn.as_ref().unwrap().1;
                     let lane_h = rect.height() / lanes.len().max(1) as f32;
@@ -406,16 +406,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                     let played_x = if playing_here { rect.left() + ((pos.unwrap_or(m.paused_at) / d) as f32) * rect.width() } else { rect.left() };
                     for (li, lane) in lanes.iter().enumerate() {
                         let mid = rect.top() + lane_h * (li as f32 + 0.5);
-                        for (c, &(lo, hi, r)) in lane.iter().enumerate() {
-                            let x = rect.left() + c as f32 + 0.5;
-                            let col = if x <= played_x { theme.accent } else { theme.fade(theme.text, 0.45) };
-                            let k = lane_h * 0.47;
-                            painter.line_segment(
-                                [Pos2::new(x, mid - hi * k), Pos2::new(x, (mid - lo * k).max(mid - hi * k + 1.0))],
-                                Stroke::new(1.0, col.gamma_multiply(0.45)),
-                            );
-                            painter.line_segment([Pos2::new(x, mid - r * k), Pos2::new(x, mid + r * k)], Stroke::new(1.0, col));
-                        }
+                        draw_bars(&painter, rect.left(), mid, lane_h * 0.47, lane, played_x, theme.accent, theme.fade(theme.text, 0.45));
                     }
                     if playing_here {
                         painter.line_segment([Pos2::new(played_x, rect.top()), Pos2::new(played_x, rect.bottom())], Stroke::new(1.5, theme.text));

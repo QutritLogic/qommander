@@ -56,7 +56,7 @@ pub struct AudioView {
     /// Where playback stopped, to continue from there.
     paused_at: f64,
     drag: Option<f64>,
-    peaks: Option<(Key, Vec<Vec<(f32, f32)>>)>,
+    peaks: Option<(Key, Vec<Vec<(f32, f32, f32)>>)>,
     spec: Option<(Key, egui::TextureHandle)>,
     spec_busy: Option<Key>,
     spec_note: Option<String>,
@@ -260,8 +260,8 @@ pub fn showing(app: &App) -> bool {
     app.audio.is_some() || app.multi.is_some()
 }
 
-/// Minimum and maximum per column of `frames` s0..s1, for each of the first two channels.
-pub(super) fn peaks(pcm: &Pcm, s0: f64, s1: f64, columns: usize) -> Vec<Vec<(f32, f32)>> {
+/// Minimum, maximum and RMS per column of `frames` s0..s1, for each of the first two channels.
+pub(super) fn peaks(pcm: &Pcm, s0: f64, s1: f64, columns: usize) -> Vec<Vec<(f32, f32, f32)>> {
     let len = pcm.channels.first().map_or(0, Vec::len);
     pcm.channels
         .iter()
@@ -272,14 +272,47 @@ pub(super) fn peaks(pcm: &Pcm, s0: f64, s1: f64, columns: usize) -> Vec<Vec<(f32
                     let a = (s0 + (s1 - s0) * c as f64 / columns as f64) as usize;
                     let b = ((s0 + (s1 - s0) * (c + 1) as f64 / columns as f64) as usize).max(a + 1).min(len);
                     if a >= len {
-                        return (0.0, 0.0);
+                        return (0.0, 0.0, 0.0);
                     }
-                    // From the sample before: zoomed in, the columns join up into a line.
-                    ch[a.saturating_sub(1)..b].iter().fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)))
+                    // From the sample before: zoomed in, the columns join up.
+                    let part = &ch[a.saturating_sub(1)..b];
+                    let (lo, hi, sq) = part.iter().fold((f32::MAX, f32::MIN, 0f32), |(lo, hi, sq), &x| (lo.min(x), hi.max(x), sq + x * x));
+                    (lo, hi, (sq / part.len() as f32).sqrt())
                 })
                 .collect()
         })
         .collect()
+}
+
+/// Width and gap of a waveform bar, in points.
+const BAR: f32 = 3.0;
+const BAR_GAP: f32 = 2.0;
+
+/// How many bars fit across `width` points.
+pub(super) fn bar_count(width: f32) -> usize {
+    (((width + BAR_GAP) / (BAR + BAR_GAP)).floor() as usize).max(1)
+}
+
+/// A lane of a waveform as separate bars, one per (min, max, rms) of `bars`, which has
+/// `bar_count(lane width)` of them: the peaks faint, the RMS core solid, in `played`
+/// up to `played_x` and `rest` after. The edges sit on whole pixels, so no seams show.
+pub(super) fn draw_bars(painter: &egui::Painter, left: f32, mid: f32, k: f32, bars: &[(f32, f32, f32)], played_x: f32, played: Color32, rest: Color32) {
+    let ppp = painter.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let px = 1.0 / ppp;
+    for (i, &(lo, hi, rms)) in bars.iter().enumerate() {
+        let x0 = snap(left + i as f32 * (BAR + BAR_GAP));
+        let x1 = snap(left + i as f32 * (BAR + BAR_GAP) + BAR).max(x0 + px);
+        let col = if x0 < played_x { played } else { rest };
+        let (hi, lo) = (hi.clamp(-1.0, 1.0), lo.clamp(-1.0, 1.0));
+        let top = snap(mid - hi * k);
+        let bottom = snap(mid - lo * k).max(top + px);
+        painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, top..=bottom), 0.0, col.gamma_multiply(0.4));
+        let (ct, cb) = (snap(mid - rms.min(hi) * k), snap(mid + rms.min(-lo) * k));
+        if cb > ct {
+            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, ct..=cb), 0.0, col);
+        }
+    }
 }
 
 pub(super) fn fmt_time(t: f64) -> String {
@@ -448,7 +481,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
             }
         } else {
             if v.peaks.as_ref().is_none_or(|(k, _)| *k != key) {
-                v.peaks = Some((key, peaks(&pcm, s * rate, e * rate, key.columns)));
+                v.peaks = Some((key, peaks(&pcm, s * rate, e * rate, bar_count(rect.width()))));
             }
             let lanes = &v.peaks.as_ref().unwrap().1;
             let lane_h = rect.height() / lanes.len().max(1) as f32;
@@ -476,12 +509,8 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                     }
                     continue;
                 }
-                for (c, &(lo, hi)) in lane.iter().enumerate() {
-                    let x = rect.left() + c as f32 + 0.5;
-                    let col = if x <= px && (clip_pos.is_some() || v.paused_at > 0.0) { theme.accent } else { theme.fade(theme.text, 0.45) };
-                    let (y0, y1) = (mid - hi.clamp(-1.0, 1.0) * lane_h * 0.47, mid - lo.clamp(-1.0, 1.0) * lane_h * 0.47);
-                    painter.line_segment([Pos2::new(x, y0), Pos2::new(x, y1.max(y0 + 1.0))], Stroke::new(1.0, col));
-                }
+                let played_x = if started { px } else { rect.left() };
+                draw_bars(&painter, rect.left(), mid, k, lane, played_x, theme.accent, theme.fade(theme.text, 0.45));
             }
         }
     } else {
@@ -938,7 +967,10 @@ mod tests {
         assert_eq!(fmt_db(f64::NEG_INFINITY, "dBFS"), "−∞ dBFS");
         assert!(is_audio("Kick.WAV") && !is_audio("notes.txt"));
         let pcm = Pcm { channels: vec![vec![0.0, 0.5, -0.25, 1.0]], rate: 4, bits: 16 };
-        assert_eq!(peaks(&pcm, 0.0, 4.0, 2), vec![vec![(0.0, 0.5), (-0.25, 1.0)]]);
-        assert_eq!(peaks(&pcm, 1.0, 3.0, 2), vec![vec![(0.0, 0.5), (-0.25, 0.5)]]);
+        let lohi = |l: Vec<Vec<(f32, f32, f32)>>| l[0].iter().map(|&(lo, hi, _)| (lo, hi)).collect::<Vec<_>>();
+        assert_eq!(lohi(peaks(&pcm, 0.0, 4.0, 2)), vec![(0.0, 0.5), (-0.25, 1.0)]);
+        assert_eq!(lohi(peaks(&pcm, 1.0, 3.0, 2)), vec![(0.0, 0.5), (-0.25, 0.5)]);
+        assert!((peaks(&pcm, 0.0, 4.0, 2)[0][0].2 - 0.125f32.sqrt()).abs() < 1e-6);
+        assert_eq!(bar_count(298.0), 60);
     }
 }
