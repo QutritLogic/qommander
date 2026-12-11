@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-const SECTIONS: [&str; 6] = ["Appearance", "Effects", "File list", "File colours", "Copy & move", "Programs"];
+const SECTIONS: [&str; 5] = ["Appearance", "File list", "File colours", "Copy & move", "Programs"];
 /// The section shown last, opened again next time.
 static SECTION: AtomicUsize = AtomicUsize::new(0);
 
@@ -31,7 +31,7 @@ const PACK_INTO: [(&str, &str); 2] = [("other", "The other panel"), ("same", "Th
 const CURSOR_WIDTHS: [(&str, &str); 4] = [("1", "1 px"), ("1.5", "1.5 px"), ("2", "2 px"), ("3", "3 px")];
 pub(super) const PROTON_MISSING: &str = "Proton Drive needs Proton’s proton-drive program. Download it from Proton, put it in ~/.local/bin (or choose it in Preferences → Programs), and sign in with “proton-drive auth login”.";
 /// Settings kept in `rest` that Cancel puts back.
-const REST_KEYS: [&str; 6] = ["cursorPhase", "phaseSpeed", "cursorWidth", "translucent", "opacity", "protonCli"];
+const REST_KEYS: [&str; 4] = ["cursorPhase", "phaseSpeed", "cursorWidth", "protonCli"];
 
 pub struct Prefs {
     section: usize,
@@ -124,10 +124,9 @@ pub fn show(app: &mut App, ui: &mut Ui, p: &mut Prefs) -> Outcome {
             ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
             outcome = match p.section {
                 0 => appearance(app, ui, p, &theme),
-                1 => effects(app, ui, &theme),
-                2 => file_list(app, ui, &theme),
-                3 => file_colours(app, ui, &theme),
-                4 => transfer(app, ui, &theme),
+                1 => file_list(app, ui, &theme),
+                2 => file_colours(app, ui, &theme),
+                3 => transfer(app, ui, &theme),
                 _ => programs(app, ui, p, &theme),
             };
         });
@@ -592,26 +591,6 @@ fn preview(ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
 }
 
 // ── the other sections ─────────────────────────────────────────────────
-
-fn effects(app: &mut App, ui: &mut Ui, theme: &Theme) -> Outcome {
-    let mut on = rest_bool(app, "translucent", false);
-    if widgets::check(ui, &mut on, "Transparent window: the desktop shows through the background, text stays solid", theme).changed() {
-        set_rest(app, "translucent", on);
-    }
-    options_row(ui, |ui| {
-        ui.label(muted(theme, "Opacity", on));
-        ui.label(muted(theme, "clear", on));
-        let mut v = rest_f32(app, "opacity", 0.85);
-        if widgets::slider(ui, &mut v, 0.4, 0.95, 0.05, 180.0, on).changed() {
-            set_rest(app, "opacity", (v as f64 * 100.0).round() / 100.0);
-        }
-        ui.label(muted(theme, "solid", on));
-        let c = if on { theme.text } else { theme.text.gamma_multiply(OFF) };
-        ui.label(egui::RichText::new(format!("{} %", (v * 100.0).round())).size(12.0).color(c));
-    });
-    hint(ui, "Transparency needs a desktop that composites windows (Cinnamon does). Dialogs and menus stay solid.", theme);
-    Outcome::Keep
-}
 
 /// The options under a check box: 24 px in, 33 px high (as high as a drop-down list).
 fn options_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {

@@ -93,9 +93,7 @@ fn main() -> eframe::Result {
         .with_title("Qommander")
         .with_app_id("qommander")
         .with_inner_size([1400.0, 860.0])
-        .with_min_inner_size([800.0, 480.0])
-        // For Effects ▸ Transparent window; solid unless that is on (clear_color).
-        .with_transparent(true);
+        .with_min_inner_size([800.0, 480.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../icons/128x128.png")) {
         viewport = viewport.with_icon(icon);
     }

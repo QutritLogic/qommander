@@ -208,6 +208,10 @@ impl App {
             app.load_dir_or_home(i, path, opts);
         }
         music::init(&mut app);
+        // The transparent window of 0.39.0 is gone: its settings are dropped.
+        for k in ["translucent", "opacity"] {
+            app.settings.rest.remove(k);
+        }
         legal::check_disclaimer(&mut app);
         app
     }
@@ -860,14 +864,6 @@ impl App {
         });
     }
 
-    /// The window's opacity when Effects ▸ Transparent window is on.
-    fn glass(&self) -> Option<f32> {
-        let rest = &self.settings.rest;
-        rest.get("translucent").and_then(serde_json::Value::as_bool).unwrap_or(false).then(|| {
-            rest.get("opacity").and_then(serde_json::Value::as_f64).map_or(0.85, |v| v.clamp(0.4, 0.95) as f32)
-        })
-    }
-
     fn draw_toasts(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.toasts.retain(|t| t.until > now);
@@ -955,16 +951,6 @@ impl eframe::App for App {
         menu::handle_keys(self, &ctx);
         cmds.extend(self.panel_keys(&ctx));
 
-        // Effects ▸ Transparent window: as 0.39.0's html.translucent, the toolbar, panels,
-        // command line and keys use their colours at 25–35 % (hover 70 %) over the window's
-        // background at the chosen opacity. Dialogs, menus, jobs and toasts stay solid.
-        let solid = self.glass().map(|_| {
-            let solid = self.theme.clone();
-            let t = &mut self.theme;
-            (t.bg, t.pane, t.alt, t.hover) = (t.bg.gamma_multiply(0.25), t.pane.gamma_multiply(0.30), t.alt.gamma_multiply(0.35), t.hover.gamma_multiply(0.70));
-            style::install(&ctx, &self.theme);
-            solid
-        });
         // The stylesheet's #toolbar (padding 4 × 8, a border below), #fkeys (0 6 6), #cmdline
         // (0 8 4) and #panes (padding 6).
         let bg = self.theme.bg;
@@ -996,10 +982,6 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(bar(egui::Margin::same(6))).show(ui, |ui| {
             list::draw_panes(self, ui, &mut cmds);
         });
-        if let Some(solid) = solid {
-            self.theme = solid;
-            style::install(&ctx, &self.theme);
-        }
         viewer::draw_viewer(self, &ctx);
 
         jobs::draw(self, &ctx);
@@ -1061,7 +1043,7 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // Gamma-space values, premultiplied, as eframe paints them.
         let bg = self.theme.bg;
-        self.glass().map_or(bg, |opacity| bg.gamma_multiply(opacity)).to_normalized_gamma_f32()
+        bg.to_normalized_gamma_f32()
     }
 }
 
