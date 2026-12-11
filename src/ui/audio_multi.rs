@@ -369,7 +369,9 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                 let row = &mut m.rows[i];
                 ui.horizontal(|ui| {
                     let icon = if playing_here && pos.is_some() { "⏸" } else { "▶" };
-                    if ui.small_button(icon).on_hover_text("Play / pause").clicked() {
+                    // As wide as the wider glyph, so ▶ ⇄ ⏸ doesn't move the name after it.
+                    let w = super::widgets::toggle_glyph_width(ui, "▶", "⏸");
+                    if ui.add(egui::Button::new(icon).small().min_size(egui::vec2(w, 0.0))).on_hover_text("Play / pause").clicked() {
                         act = Some(Box::new(move |app| {
                             cursor_to(app, i);
                             if app.multi.as_ref().is_some_and(|m| m.playing == Some(i)) {

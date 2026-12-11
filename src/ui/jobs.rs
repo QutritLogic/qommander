@@ -363,8 +363,11 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                         ui.label(RichText::new(state).size(12.0).color(theme.muted));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // ▶ ⇄ ⏸ keeps one width, so the buttons beside it stay put.
+                        let pw = super::widgets::toggle_glyph_width(ui, "▶", "⏸");
                         let mut b = |ui: &mut egui::Ui, text: &str, tip: &str, what: &'static str| {
-                            let r = ui.add(egui::Button::new(text).small().min_size(vec2(0.0, 21.0))).on_hover_text(tip);
+                            let w = if what == "pause" { pw } else { 0.0 };
+                            let r = ui.add(egui::Button::new(text).small().min_size(vec2(w, 21.0))).on_hover_text(tip);
                             if r.clicked() {
                                 actions.push((j.id, what));
                             }

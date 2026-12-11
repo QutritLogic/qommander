@@ -620,7 +620,8 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let playing = clip_pos.is_some();
         if ui
-            .add_enabled(v.pcm.is_some(), egui::Button::new(if playing { "⏸ Pause" } else { "▶ Play" }))
+            // 86 px at least, text on the left (0.39.0's min-width), so Play ⇄ Pause doesn't move the bar.
+            .add_enabled(v.pcm.is_some(), egui::Button::new((if playing { "⏸ Pause" } else { "▶ Play" }, egui::Atom::grow())).min_size(egui::vec2(86.0, 0.0)))
             .on_hover_text("Play / pause (Ctrl+P)")
             .clicked()
         {

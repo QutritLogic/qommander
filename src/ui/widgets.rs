@@ -110,6 +110,14 @@ pub fn select(ui: &mut Ui, _id: &str, value: &mut String, options: &[(&str, &str
     changed
 }
 
+/// The width a small button needs for the wider of two glyphs it switches between, so the
+/// switch doesn't move what is beside it.
+pub fn toggle_glyph_width(ui: &Ui, a: &str, b: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let w = |g: &str| ui.painter().layout_no_wrap(g.to_string(), font.clone(), Color32::WHITE).size().x;
+    w(a).max(w(b)) + 2.0 * ui.spacing().button_padding.x
+}
+
 // ── menus ──────────────────────────────────────────────────────────────
 
 /// A menu's frame: raised, bordered, 8 px corners, 4 px padding.
