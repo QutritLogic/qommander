@@ -51,10 +51,12 @@ pub fn draw_panes(app: &mut App, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         app.save_soon();
     }
 
+    super::dnd::begin_frame(app);
     for (pi, rect) in [(0, left), (1, right)] {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("pane", pi)));
         draw_pane(app, &mut child, pi, cmds);
     }
+    super::dnd::end_frame(app, ui.ctx());
     ui.allocate_rect(full, Sense::hover());
 }
 
@@ -180,6 +182,8 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     let mut x = rect.min.x + 4.0;
     let mut action: Option<(usize, &str)> = None;
     let mut menu_for: Option<(usize, Pos2, bool)> = None;
+    let mut drag_tab: Option<usize> = None;
+    let mut rects: Vec<Rect> = Vec::new();
     let n = app.panes[pi].tabs.len();
     for i in 0..n {
         let t = &app.panes[pi].tabs[i];
@@ -193,19 +197,25 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
             label = format!("📌 {label}");
         }
         let current = i == app.panes[pi].cur;
-        let color = if current { theme.text } else { theme.muted };
+        // The tab being dragged: at half opacity (0.39.0's .tab.dragging).
+        let dim = |c: Color32| if super::dnd::dragging_tab(app, pi, i) { c.gamma_multiply(0.5) } else { c };
+        let color = dim(if current { theme.text } else { theme.muted });
         let g = galley(ui, &label, font.clone(), color, 160.0);
         let w = g.size().x + 20.0;
         let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0), vec2(w, h - 4.0));
         if r.min.x > rect.max.x {
             break;
         }
-        let resp = ui.interact(r, ui.scope_id().with(("tab", pi, t.id)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("tab", pi, t.id)), Sense::click_and_drag());
         if current {
-            ui.painter().rect_filled(r, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, theme.pane);
-        } else if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, dim(theme.pane));
+        } else if resp.hovered() && !super::dnd::dragging_tab_any(app) {
             ui.painter().rect_filled(r, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, theme.hover);
         }
+        if resp.drag_started() {
+            drag_tab = Some(i);
+        }
+        rects.push(r);
         ui.painter().galley(pos2(r.min.x + 10.0, r.center().y - g.size().y / 2.0), g, color);
         let resp = resp.on_hover_text(format!("{}{}", t.path, if t.pinned { " (pinned)" } else { "" }));
         if resp.double_clicked() {
@@ -225,6 +235,36 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     }
     if bar.double_clicked() {
         action = Some((app.panes[pi].cur, "dup"));
+    }
+    // A tab dragged over this bar (or 12 px above or below it): before the first tab whose middle
+    // is right of the pointer, marked with a 2 px accent line (.tab.drop-before / .drop-after).
+    if super::dnd::dragging_tab_any(app)
+        && let Some(p) = ui.ctx().pointer_latest_pos()
+        && p.x >= rect.min.x
+        && p.x <= rect.max.x
+        && p.y >= rect.min.y - 12.0
+        && p.y <= rect.max.y + 12.0
+    {
+        let at = rects.iter().position(|r| p.x < r.center().x).unwrap_or(rects.len());
+        if !super::dnd::tab_stays(app, pi, at) {
+            let line = |x: f32, r: Rect| Rect::from_min_max(pos2(x, r.min.y), pos2(x + 2.0, r.max.y));
+            let mark = match (rects.get(at), rects.last()) {
+                (Some(r), _) => Some(line(r.min.x, *r)),
+                (None, Some(r)) => Some(line(r.max.x - 2.0, *r)),
+                _ => None,
+            };
+            if let Some(m) = mark {
+                ui.painter().rect_filled(m, 0.0, theme.accent);
+            }
+            if let Some(d) = &mut app.drag {
+                d.drop = Some(super::dnd::Drop::Tab { pane: pi, at });
+            }
+        }
+    }
+    if let Some(i) = drag_tab {
+        // As in 0.39.0, pressing a tab makes it the current one; then it is dragged.
+        tab_action(app, pi, i, "switch");
+        super::dnd::start_tab(app, pi, i);
     }
     if let Some((i, at, pinned)) = menu_for {
         let mut m = super::menu::Menu::new(at);
@@ -543,6 +583,8 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
     let mut double: Option<usize> = None;
     let mut middle: Option<usize> = None;
     let mut menu_at: Option<(usize, Pos2)> = None;
+    let mut drop: Option<super::dnd::Drop> = None;
+    let mut drag_from: Option<usize> = None;
     // The cursor's outline: --cursor-w wide; in the active panel it phases (fades out and in,
     // ease-in-out, phaseSpeed seconds each way) after 0.5 s, and starts solid again on a move.
     let setting = |k: &str| app.settings.rest.get(k);
@@ -570,7 +612,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
     };
     let out = scroll.show_viewport(&mut list_ui, |ui, viewport| {
         let total = vec2(ui.available_width(), n as f32 * ROW_H);
-        let (area, resp) = ui.allocate_exact_size(total, Sense::click());
+        let (area, resp) = ui.allocate_exact_size(total, Sense::click_and_drag());
         let first = ((viewport.min.y / ROW_H).floor().max(0.0)) as usize;
         let last = (((viewport.max.y / ROW_H).ceil()) as usize + 1).min(n);
         let t = app.panes[pi].tab();
@@ -581,6 +623,33 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
             let top = area.min.y + viewport.min.y;
             if r.min.y < top || r.max.y > top + viewport.height() {
                 ui.scroll_to_rect(r, None);
+            }
+        }
+        // Rows dragged over this panel: the folder row or the whole list they would go into
+        // (0.39.0's .row.drop and .list.drop).
+        if super::dnd::dragging_rows(app)
+            && let Some(p) = ui.ctx().pointer_latest_pos().filter(|p| ui.clip_rect().contains(*p))
+        {
+            let i = ((p.y - area.min.y) / ROW_H).floor();
+            let over = (i >= 0.0 && (i as usize) < n).then_some(i as usize);
+            drop = super::dnd::row_target(app, pi, over);
+            match &drop {
+                Some(super::dnd::Drop::Dir { row: Some(i), .. }) => {
+                    let r = Rect::from_min_size(pos2(area.min.x, area.min.y + *i as f32 * ROW_H), vec2(area.width(), ROW_H));
+                    ui.painter().rect_filled(r, 3.0, super::style::accent_soft(theme));
+                }
+                Some(_) => {
+                    ui.painter().rect_filled(ui.clip_rect(), 0.0, super::style::accent_soft(theme));
+                }
+                None => {}
+            }
+        }
+        if resp.drag_started()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let i = ((p.y - area.min.y) / ROW_H).floor();
+            if i >= 0.0 {
+                drag_from = Some(i as usize);
             }
         }
         let cols = columns(area, show_ext);
@@ -698,6 +767,14 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
         viewport.height()
     });
     app.panes[pi].page_rows = ((out.inner / ROW_H).floor() as usize).saturating_sub(1).max(1);
+    if let Some(d) = drop
+        && let Some(g) = &mut app.drag
+    {
+        g.drop = Some(d);
+    }
+    if let Some(i) = drag_from {
+        super::dnd::start_rows(app, pi, i);
+    }
     app.panes[pi].phase = (key, since);
 
     // Reading a folder that takes a while: after 0.15 s a sweep along the top of the list and the
@@ -828,6 +905,9 @@ fn row_menu(m: &MenuInfo, pi: usize, at: Pos2) -> super::menu::Menu {
     }
     menu.cmd("Move to Trash", "F8", Cmd::Delete);
     menu.sep();
+    menu.cmd("Copy", "Ctrl+C", Cmd::ClipCopy);
+    menu.cmd("Cut", "Ctrl+X", Cmd::ClipCut);
+    menu.cmd("Paste", "Ctrl+V", Cmd::ClipPaste);
     menu.cmd("Copy full path", "Ctrl+Shift+C", Cmd::CopyPaths);
     menu.sep();
     menu.cmd("Calculate folder sizes", "Alt+Shift+Enter", Cmd::CalcAllSizes);

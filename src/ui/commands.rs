@@ -77,6 +77,9 @@ pub enum Cmd {
     NameToCmd,
     PathToCmd,
     CopyPaths,
+    ClipCopy,
+    ClipCut,
+    ClipPaste,
     Preferences,
     SortName,
     SortExt,
@@ -181,6 +184,9 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::MkDir), "New folder", &[]),
             (Some(Cmd::Delete), "Move to Trash", &[]),
             (Some(Cmd::DeletePerm), "Delete permanently", &[]),
+            (Some(Cmd::ClipCopy), "Copy files", &[]),
+            (Some(Cmd::ClipCut), "Cut files", &[]),
+            (Some(Cmd::ClipPaste), "Paste files", &[]),
             (Some(Cmd::CalcAllSizes), "Calculate all folder sizes", &[]),
             (Some(Cmd::ChecksumCreate), "Create checksum file (SHA-256, MD5, BLAKE3, SFV…)", &[]),
             (Some(Cmd::ChecksumVerify), "Verify a checksum file, or a file against a pasted hash", &["Enter on a checksum file"]),
@@ -352,6 +358,10 @@ fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
         (K::Enter, C, NameToCmd),
         (K::Enter, cs(), PathToCmd),
         (K::C, cs(), CopyPaths),
+        // These come as egui's Copy, Cut and Paste events (see panel_keys); listed for the key names.
+        (K::C, C, ClipCopy),
+        (K::X, C, ClipCut),
+        (K::V, C, ClipPaste),
         (K::Comma, C, Preferences),
         (K::F3, C, SortName),
         (K::F4, C, SortExt),
@@ -999,6 +1009,9 @@ pub fn run(app: &mut App, cmd: Cmd) {
                 app.cmd_focus = true;
             }
         }
+        ClipCopy => super::dnd::clip_store(app, false),
+        ClipCut => super::dnd::clip_store(app, true),
+        ClipPaste => super::dnd::clip_paste(app),
         CopyPaths => {
             let paths = targets_paths(app);
             if !paths.is_empty() {
@@ -1079,7 +1092,16 @@ fn transfer(app: &mut App, cmd: Cmd) {
         let other = app.panes[app.other()].tab();
         if other.list.is_some() || other.archive.is_some() { String::new() } else { format!("{}/", other.path.trim_end_matches('/')) }
     };
-    let title = format!("{} {}", if op == "move" { "Move" } else { "Copy" }, describe(&rows));
+    transfer_dialog(app, op, &rows, sources, dest, src_dir, false);
+}
+
+/// The copy or move dialog for `rows` (also for rows dropped on a panel or a folder).
+pub fn transfer_dialog(app: &mut App, op: &str, rows: &[super::pane::Row], sources: Vec<String>, dest: String, src_dir: String, from_archive: bool) {
+    if op == "move" && from_archive {
+        app.error("Files can only be copied out of an archive (F5), not moved: archives are read-only here.");
+        return;
+    }
+    let title = format!("{} {}", if op == "move" { "Move" } else { "Copy" }, describe(rows));
     let conflict = app.settings.conflict.clone();
     let verify = app.settings.verify.clone();
     app.dialogs.push(Dialog::transfer(title, op, sources, dest, conflict, verify, src_dir));

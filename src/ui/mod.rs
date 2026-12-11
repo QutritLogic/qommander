@@ -26,6 +26,7 @@ mod docs;
 mod rename;
 mod usermenu;
 mod cmdline;
+mod dnd;
 mod prefs;
 mod widgets;
 mod picklist;
@@ -99,6 +100,10 @@ pub struct App {
     pub audio_resume: Option<f64>,
     pub jobs: jobs::JobList,
     cmdline: String,
+    /// Rows or a tab being dragged.
+    pub drag: Option<dnd::Drag>,
+    /// Files copied (false) or cut (true) with Ctrl+C / Ctrl+X, to paste with Ctrl+V.
+    pub clip: Option<(bool, Vec<String>)>,
     /// Where ↑↓ are in the command line history (its length: past the newest).
     cmd_pos: usize,
     /// Where to put the command line's caret next frame (in chars).
@@ -168,6 +173,8 @@ impl App {
             audio_resume: None,
             jobs: jobs::JobList::default(),
             cmdline: String::new(),
+            drag: None,
+            clip: None,
             cmd_pos: 0,
             cmd_caret: None,
             cmd_focus: false,
@@ -636,6 +643,10 @@ impl App {
                         consumed.push((*key, *modifiers));
                     }
                 }
+                // Ctrl+C, Ctrl+X and Ctrl+V come as these, not as keys.
+                egui::Event::Copy => cmds.push(Cmd::ClipCopy),
+                egui::Event::Cut => cmds.push(Cmd::ClipCut),
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => cmds.push(Cmd::ClipPaste),
                 egui::Event::Text(t) => {
                     let mods = ctx.input(|i| i.modifiers);
                     if mods.ctrl || mods.alt || mods.command {
