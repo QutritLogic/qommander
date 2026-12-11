@@ -97,6 +97,8 @@ pub enum Cmd {
     MultiRename,
     Compare,
     Recorder,
+    RecRecord,
+    RecStop,
     AudioLoop,
     Connect,
     Pack,
@@ -195,6 +197,9 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::QuickView), "Quick view (plays audio files)", &[]),
             (Some(Cmd::AudioPlay), "Play or pause audio in quick view", &["Space"]),
             (Some(Cmd::AudioLoop), "Loop audio in quick view", &[]),
+            (Some(Cmd::Recorder), "Recorder: record what you hear or an input", &[]),
+            (Some(Cmd::RecRecord), "Recorder: record, pause, continue", &[]),
+            (Some(Cmd::RecStop), "Recorder: stop and save", &[]),
             (Some(Cmd::FocusCmd), "Command line", &[]),
             (Some(Cmd::NameToCmd), "Name to command line", &[]),
             (Some(Cmd::PathToCmd), "Full path to command line", &[]),
@@ -353,6 +358,9 @@ fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
         (K::U, A, Unpack),
         (K::K, C, ChecksumCreate),
         (K::K, cs(), ChecksumVerify),
+        (K::R, cs(), Recorder),
+        (K::R, A, RecRecord),
+        (K::S, A, RecStop),
         (K::C, A, GoToFolder),
         (K::ArrowDown, A, Popular),
         (K::Enter, A, MusicPlay),
@@ -781,11 +789,18 @@ pub fn run(app: &mut App, cmd: Cmd) {
                 app.error(e);
             }
         }
-        Quit => app.quit = true,
+        Quit => {
+            // A recording still running is finished and kept.
+            super::recorder::quit(app);
+            app.quit = true;
+        }
         Search => super::finders::find_dialog(app),
         Connect => super::servers::connect_dialog(app, None),
         FileColors => super::colors::dialog(app),
-        MultiRename | Compare | Recorder => app.toast("Not in this test build yet: it comes later in the native version."),
+        Recorder => super::recorder::toggle(app, None),
+        RecRecord => super::recorder::record(app, false),
+        RecStop => super::recorder::stop(app),
+        MultiRename | Compare => app.toast("Not in this test build yet: it comes later in the native version."),
         AudioPlay => super::audio::toggle_play(app),
         AudioLoop => super::audio::toggle_loop(app),
         Pack => super::tools::pack_dialog(app),
@@ -811,6 +826,9 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         QuickView => {
             let o = app.other();
+            if !app.panes[o].quick_view && super::recorder::pane(app).is_some() && !super::recorder::close(app) {
+                return;
+            }
             if app.panes[o].queue_view {
                 super::music::toggle_queue(app, Some(false));
             }

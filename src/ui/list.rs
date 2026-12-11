@@ -66,7 +66,7 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
     let frame = if active && !full { theme.accent } else { theme.border };
     ui.painter().rect(rect, 8.0, theme.pane, Stroke::new(1.0, frame), egui::StrokeKind::Inside);
     // Any click in the panel makes it the active one (quick view excepted: it shows the other's file).
-    if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !app.panes[pi].quick_view {
+    if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !app.panes[pi].quick_view && !app.panes[pi].recorder {
         app.set_active(pi);
     }
     let inner = rect.shrink(1.0);
@@ -88,6 +88,17 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
         q.set_clip_rect(list_rect);
         super::music::draw_queue(app, &mut q, pi);
         status_line(&ui, status_rect, &theme, &super::music::queue_status(app));
+        return;
+    }
+    if app.panes[pi].recorder {
+        let avail = ui.available_rect_before_wrap();
+        let status_h = 22.0;
+        let body = Rect::from_min_max(avail.min, pos2(avail.max.x, avail.max.y - status_h));
+        let status_rect = Rect::from_min_max(pos2(avail.min.x, avail.max.y - status_h), avail.max);
+        let mut q = ui.new_child(egui::UiBuilder::new().max_rect(body.shrink(10.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+        q.set_clip_rect(body);
+        super::recorder::draw(app, &mut q, pi);
+        status_line(&ui, status_rect, &theme, &super::recorder::status(app));
         return;
     }
     if app.panes[pi].filter_open || app.panes[pi].filter_editing || !app.panes[pi].tab().filter.is_empty() {

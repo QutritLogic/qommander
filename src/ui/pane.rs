@@ -376,6 +376,8 @@ pub struct Pane {
     pub quick_view: bool,
     /// The music player's queue shows here instead of files.
     pub queue_view: bool,
+    /// The recorder shows in this panel (Ctrl+Shift+R).
+    pub recorder: bool,
     /// Quick search text while typing a name.
     pub qs: Option<String>,
     /// The quick search text matches no name.
@@ -406,6 +408,7 @@ impl Pane {
             cur,
             quick_view: false,
             queue_view: false,
+            recorder: false,
             qs: None,
             path_edit: None,
             path_focus: false,

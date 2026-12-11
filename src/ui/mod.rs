@@ -27,6 +27,7 @@ mod widgets;
 mod picklist;
 mod menu;
 mod music;
+mod recorder;
 
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;
@@ -79,6 +80,7 @@ pub struct App {
     /// The open pop-up menu (row, tab, Places).
     pub menu: Option<menu::Menu>,
     pub music: music::Music,
+    pub rec: recorder::Rec,
     /// Where Places opens for each panel: under its ☰ button, under its path.
     pub anchors: [[egui::Pos2; 2]; 2],
     pub viewer: Option<viewer::Viewer>,
@@ -147,6 +149,7 @@ impl App {
             dialogs: Vec::new(),
             menu: None,
             music: music::Music::default(),
+            rec: recorder::Rec::default(),
             anchors: [[egui::Pos2::ZERO; 2]; 2],
             viewer: None,
             quick: viewer::Quick::default(),
@@ -259,6 +262,10 @@ impl App {
         if self.active != i {
             if self.panes[i].quick_view {
                 self.panes[i].quick_view = false;
+            }
+            // The recorder's panel stays the recorder while it records; the other panel stays active.
+            if self.panes[i].recorder && !recorder::close(self) {
+                return;
             }
             self.active = i;
             self.save_soon();
@@ -530,6 +537,7 @@ impl App {
             }
             "themes-changed" => self.reload_themes(),
             "player-track" | "player-position" | "player-ended" | "player-error" | "player-meter" | "mpris" => music::event(self, &e.name, &e.payload),
+            "rec-meter" | "rec-ended" => recorder::event(self, &e.name, &e.payload),
             "search-result" | "search-done" => finders::search_event(self, &e.name, &e.payload),
             "remote-edit" => servers::remote_edit_event(self, &e.payload),
             "checksum-progress" | "checksum-done" => tools::checksum_event(self, &e.name, &e.payload),
@@ -706,7 +714,7 @@ impl App {
             ("F7", "NewFolder", "New folder (F7)", Cmd::MkDir),
             ("F8", "Delete", "Delete (F8)", Cmd::Delete),
             ("F9", "Terminal", "Terminal (F9)", Cmd::Terminal),
-            ("●", "Recorder", "Recorder: record what you hear or an input (Ctrl+Shift+R)", Cmd::Recorder),
+            ("●", "Recorder", "", Cmd::Recorder),
             ("F10", "Exit", "Exit (F10)", Cmd::Quit),
         ];
         let t = self.theme.clone();
@@ -717,13 +725,23 @@ impl App {
         let w = ((full - gap * (n - 1.0)) / n).floor();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
+            let (rec_open, recording, rec_tip) = recorder::fkey(self);
             for (k, label, tip, cmd) in keys {
+                let rec = k == "●";
+                let tip = if rec { rec_tip } else { tip };
                 let resp = ui.add_sized([w, 26.0], egui::Button::new("").with_class(style::BOXED)).on_hover_text(tip);
+                // 0.39.0: outlined in the accent while the recorder is open, red while it records.
+                if rec && recording {
+                    ui.painter().rect_filled(resp.rect, 5.0, t.danger);
+                } else if rec && rec_open {
+                    ui.painter().rect_stroke(resp.rect, 5.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+                }
+                let label_col = if rec && recording { t.bg } else { t.text };
                 // The key in its little box (the stylesheet's kbd), then the name.
                 let kbd_font = egui::FontId::monospace(11.0);
-                let key_col = if k == "●" { t.danger } else { t.muted };
+                let key_col = if rec && recording { t.bg } else if rec { t.danger } else { t.muted };
                 let kg = ui.painter().layout_no_wrap(k.to_string(), kbd_font, key_col);
-                let lg = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), t.text);
+                let lg = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), label_col);
                 let kw = kg.size().x + 8.0;
                 let total = kw + 4.0 + lg.size().x;
                 let x0 = (resp.rect.center().x - total / 2.0).round();
@@ -731,7 +749,7 @@ impl App {
                 let kr = egui::Rect::from_min_size(egui::pos2(x0, (cy - 8.0).round()), egui::vec2(kw, 16.0));
                 ui.painter().rect_stroke(kr, 4.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
                 ui.painter().galley(egui::pos2(kr.min.x + 4.0, kr.center().y - kg.size().y / 2.0), kg, key_col);
-                ui.painter().galley(egui::pos2(kr.max.x + 4.0, cy - lg.size().y / 2.0), lg, t.text);
+                ui.painter().galley(egui::pos2(kr.max.x + 4.0, cy - lg.size().y / 2.0), lg, label_col);
                 if resp.clicked() {
                     cmds.push(cmd);
                 }

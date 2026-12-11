@@ -73,20 +73,30 @@ pub fn slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32, width
     resp
 }
 
+/// How a closed drop-down looks: the toolkit's combo box (0.39.0's page draws `<select>` so).
+pub fn select_face(ui: &Ui, rect: Rect, text: &str, size: f32, hovered: bool, enabled: bool) {
+    let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(OFF) };
+    let p = ui.painter();
+    p.rect_filled(rect, 4.0, fade(SELECT_RIM));
+    p.rect_filled(rect.shrink(1.0), 3.5, fade(if hovered && enabled { Color32::from_rgb(0x3a, 0x3a, 0x3a) } else { SELECT_FILL }));
+    let galley = p.layout(text.to_string(), egui::FontId::proportional(size), fade(ARROW), f32::INFINITY);
+    let clip = Rect::from_min_max(rect.min, pos2(rect.max.x - 30.0, rect.max.y));
+    p.with_clip_rect(clip).galley(pos2(rect.min.x + 14.0, rect.center().y - galley.size().y / 2.0), galley, fade(ARROW));
+    let c = pos2(rect.max.x - 14.0, rect.center().y + 1.0);
+    p.add(egui::Shape::convex_polygon(vec![pos2(c.x - 5.0, c.y - 3.0), pos2(c.x + 5.0, c.y - 3.0), pos2(c.x, c.y + 2.5)], fade(ARROW), Stroke::NONE));
+}
+
+/// The width a drop-down needs for `text`: its padding and arrow around it.
+pub fn select_width_for(ui: &Ui, text: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(size), ARROW).size().x + 14.0 + 44.0
+}
+
 /// A drop-down list `width` wide (33 px high); `value` is one of the options' values.
 /// Returns whether the choice changed.
 pub fn select(ui: &mut Ui, _id: &str, value: &mut String, options: &[(&str, &str)], width: f32) -> bool {
     let shown = options.iter().find(|(v, _)| v == value).map_or(value.as_str(), |(_, l)| l).to_string();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 33.0), Sense::click());
-    let p = ui.painter();
-    p.rect_filled(rect, 4.0, SELECT_RIM);
-    p.rect_filled(rect.shrink(1.0), 3.5, if resp.hovered() { Color32::from_rgb(0x3a, 0x3a, 0x3a) } else { SELECT_FILL });
-    let text_w = width - 44.0;
-    let galley = ui.painter().layout(shown, egui::FontId::proportional(13.0), ARROW, f32::INFINITY);
-    let clip = Rect::from_min_max(rect.min, pos2(rect.min.x + 14.0 + text_w, rect.max.y));
-    p.with_clip_rect(clip).galley(pos2(rect.min.x + 14.0, rect.center().y - galley.size().y / 2.0), galley, ARROW);
-    let c = pos2(rect.max.x - 14.0, rect.center().y + 1.0);
-    p.add(egui::Shape::convex_polygon(vec![pos2(c.x - 5.0, c.y - 3.0), pos2(c.x + 5.0, c.y - 3.0), pos2(c.x, c.y + 2.5)], ARROW, Stroke::NONE));
+    select_face(ui, rect, &shown, 13.0, resp.hovered(), true);
     let mut changed = false;
     egui::Popup::menu(&resp).width(width).show(|ui| {
         for (v, l) in options {

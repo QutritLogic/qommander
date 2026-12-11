@@ -53,7 +53,7 @@ struct Meter {
 
 /// The level meters' peak hold.
 #[derive(Default)]
-struct Hold {
+pub(super) struct Hold {
     peaks: Vec<f32>,
     held: Vec<Instant>,
     last: Option<Instant>,
@@ -331,6 +331,9 @@ pub fn toggle_queue(app: &mut App, on: Option<bool>) {
         return app.toast("The queue is empty: Alt+Q adds the selected music");
     }
     let o = app.other();
+    if app.panes[o].recorder && !super::recorder::close(app) {
+        return;
+    }
     app.panes[o].quick_view = false;
     app.panes[o].queue_view = true;
     app.music.scroll_now = true;
@@ -716,6 +719,9 @@ fn queue_command(c: super::commands::Cmd) -> bool {
             | Help
             | UserGuide
             | Preferences
+            | Recorder
+            | RecRecord
+            | RecStop
     )
 }
 
@@ -1547,7 +1553,7 @@ fn details(app: &mut App, ui: &mut egui::Ui, r: Rect, theme: &Theme) {
 
 /// Peak meters per channel, −60 to 0 dBFS, green-to-orange-to-red zones and a held peak line,
 /// as the recorder and 0.39.0's music player draw them. Returns whether a peak still shows.
-fn meters(p: &egui::Painter, r: Rect, st: &mut Hold, peak: &[f32], theme: &Theme) -> bool {
+pub(super) fn meters(p: &egui::Painter, r: Rect, st: &mut Hold, peak: &[f32], theme: &Theme) -> bool {
     const FLOOR: f32 = -60.0;
     let now = Instant::now();
     let dt = st.last.map_or(0.0, |l| now.duration_since(l).as_secs_f32().min(0.1));

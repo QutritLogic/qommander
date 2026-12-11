@@ -518,7 +518,7 @@ fn unique(path: &Path) -> PathBuf {
 }
 
 /// A finished recording.
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Done {
     /// The last file written (the only one unless the recording passed 4 GB).
