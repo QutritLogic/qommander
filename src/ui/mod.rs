@@ -974,18 +974,20 @@ impl eframe::App for App {
             });
         }
         // The music bar (#music), above the command line: margin 0 8 6 (8 below in music mode).
+        let mut music_top = None;
         if self.music.active() {
             let m = egui::Margin { left: 8, right: 8, top: 0, bottom: if full { 8 } else { 6 } };
-            egui::Panel::bottom("music").show_separator_line(false).frame(bar(m)).show(ui, |ui| {
+            let r = egui::Panel::bottom("music").show_separator_line(false).frame(bar(m)).show(ui, |ui| {
                 music::bar(self, ui);
             });
+            music_top = Some(r.response.rect.top());
         }
         egui::CentralPanel::default().frame(bar(egui::Margin::same(6))).show(ui, |ui| {
             list::draw_panes(self, ui, &mut cmds);
         });
         viewer::draw_viewer(self, &ctx);
 
-        jobs::draw(self, &ctx);
+        jobs::draw(self, &ctx, music_top);
         menu::draw(self, &ctx);
         dialogs::draw(self, &ctx, &mut cmds);
         self.draw_toasts(&ctx);
@@ -1035,6 +1037,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.handle.state::<crate::clip::Clip>().stop_and_wait(std::time::Duration::from_millis(250));
         music::exit(self);
         self.save_now();
         self.handle.state::<crate::recorder::Recorder>().shut();
