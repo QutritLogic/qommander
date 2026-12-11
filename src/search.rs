@@ -9,7 +9,7 @@ use globset::{GlobBuilder, GlobSetBuilder};
 use serde::Serialize;
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Emitter, Manager, State};
 use walkdir::WalkDir;
 
 const MAX_CONTENT_BYTES: u64 = 64 << 20;
@@ -68,7 +68,6 @@ impl Needle {
     }
 }
 
-#[tauri::command]
 pub fn start_search(
     app: AppHandle,
     jobs: State<Jobs>,

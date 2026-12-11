@@ -65,7 +65,6 @@ impl AudioInfo {
     }
 }
 
-#[tauri::command(async)]
 pub fn audio_info(path: String) -> Result<AudioInfo, String> {
     let remote = crate::sftp::open(&path).transpose().map_err(err)?;
     let path = if remote.is_some() { std::path::PathBuf::from(&path) } else { expand(&path) };

@@ -7,14 +7,13 @@ use crate::fsops::{err, expand};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, State};
+use crate::bus::{AppHandle, Emitter, State};
 
 #[derive(Default)]
 pub struct Watchers(Mutex<HashMap<String, RecommendedWatcher>>);
 
 /// Watches `path` for `pane`, replacing that panel's previous watcher.
 /// Emits `dir-changed` with the panel id; the UI debounces and reloads.
-#[tauri::command]
 pub fn watch_dir(app: AppHandle, watchers: State<Watchers>, pane: String, path: String) -> Result<(), String> {
     // Servers and Proton Drive aren't watched: panels refresh after Qommander's own changes there.
     if crate::sftp::is_remote(&path) || crate::proton::is_proton(&path) {

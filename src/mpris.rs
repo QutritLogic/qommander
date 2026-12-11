@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Emitter, Manager, State};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
@@ -176,11 +176,7 @@ struct Root {
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl Root {
     fn raise(&self) {
-        if let Some(w) = self.app.get_webview_window("main") {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
+        self.app.window(crate::bus::WindowAsk::Raise);
     }
 
     /// Not offered (CanQuit is false): quitting goes through the window, which finishes a
@@ -367,7 +363,6 @@ fn connect(app: &AppHandle, state: &Arc<Mutex<Now>>) -> zbus::Result<zbus::block
 }
 
 /// The page's word on what plays. Only what changed is signalled to the desktop.
-#[tauri::command(async)]
 pub fn mpris_update(mpris: State<Mpris>, update: Update) {
     let status = match update.status.as_str() {
         "playing" => Status::Playing,

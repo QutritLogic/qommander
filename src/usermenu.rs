@@ -62,12 +62,11 @@ pub fn menu_path() -> PathBuf {
 
 #[derive(Serialize)]
 pub struct MenuFile {
-    path: String,
-    text: String,
+    pub path: String,
+    pub text: String,
 }
 
 /// The menu file and its text; written with the examples above if there is none yet.
-#[tauri::command(async)]
 pub fn user_menu_read() -> Result<MenuFile, String> {
     let path = menu_path();
     if !path.exists() {
@@ -86,15 +85,14 @@ const OUTPUT_MAX: usize = 1 << 20;
 #[derive(Serialize)]
 pub struct RunResult {
     /// The exit status; None when the shell was ended by a signal.
-    code: Option<i32>,
+    pub code: Option<i32>,
     /// Standard output and error together, as they came.
-    output: String,
-    truncated: bool,
+    pub output: String,
+    pub truncated: bool,
 }
 
 /// Runs `script` through `sh` in `cwd` and waits for it, with output and errors captured
 /// together. Input is empty, so a command that asks something gets end-of-file at once.
-#[tauri::command(async)]
 pub fn run_captured(script: String, cwd: String) -> Result<RunResult, String> {
     let mut child = Command::new("sh")
         .arg("-c")

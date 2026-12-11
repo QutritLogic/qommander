@@ -2,7 +2,7 @@
 // Build: docs/build.sh (needs the `typst` CLI). Output goes to resources/user-guide.pdf,
 // which is built into the app and opens with Shift+F1.
 
-#let version = "0.39.0"
+#let version = "0.40.0"
 #let accent = rgb("#3d6fd8")
 #let muted = rgb("#6b7380")
 #let soft = rgb("#eef2f8")
@@ -838,8 +838,6 @@ there when the dialog opened.
   author and licence shown when you pick it; and your own (@own-themes). #key("↑") and #key("↓") or a click in the list change the theme at once. #key("F"), or a click on a theme's ☆, makes it a favourite: favourites are listed first. Zoom goes
   from 67 to 250 %. Zoom also works with #key("Ctrl", "+"), #key("Ctrl", "−"), #key("Ctrl", "0") and
   #key("Ctrl")+mouse wheel.
-/ Effects: a transparent window, where the desktop shows through the background while text stays solid
-  (opacity 40–95 %; needs a desktop that composites windows, as Cinnamon does).
 / File list: show extensions in the names instead of an Ext column, show hidden files (#key("Ctrl", "H")),
   whether #key("F7") opens the folder it makes, and the phasing cursor: its outline fades in and out, solid again after each move, at the speed and thickness
   you choose.
@@ -1012,7 +1010,7 @@ Settings are stored in Qommander's data folder under `~/.local/share`, the accep
 #image("img/lockup-on-light.svg", width: 5cm)
 
 Qommander is made by *Daniel Sandberg* (QutritLogic) and *Claude* (Opus 5.5), an AI model made by Anthropic. It's written in Rust
-with Tauri 2. Contact: #link("mailto:qutritlogic@proton.me")[qutritlogic\@proton.me]. Website, with new
+with egui. Contact: #link("mailto:qutritlogic@proton.me")[qutritlogic\@proton.me]. Website, with new
 versions: #link("https://qutrit.se/qommander/")[qutrit.se/qommander].
 
 *Found a problem?* #ui[Report a problem…] in #ui[About Qommander] (or in the command palette, #key("F1"))

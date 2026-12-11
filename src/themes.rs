@@ -16,7 +16,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Emitter, Manager};
+use crate::bus::{AppHandle, Emitter, Manager};
 
 /// The theme's keys, and the CSS variables they set.
 const KEYS: [(&str, &str); 14] = [
@@ -99,18 +99,18 @@ const WHITE: Rgb = Rgb(255.0, 255.0, 255.0);
 #[serde(rename_all = "camelCase")]
 pub struct UserTheme {
     /// `user:<file name without extension>`
-    id: String,
-    name: String,
-    file: String,
-    dark: bool,
+    pub id: String,
+    pub name: String,
+    pub file: String,
+    pub dark: bool,
     /// CSS variable and colour.
-    vars: Vec<(String, String)>,
+    pub vars: Vec<(String, String)>,
     /// Readability notes about colours the theme sets.
-    notes: Vec<String>,
+    pub notes: Vec<String>,
     /// Why the file can't be used; then `vars` is empty.
-    error: Option<String>,
+    pub error: Option<String>,
     /// For a theme that comes with Qommander: who made it and its licence (`file` is empty).
-    credit: Option<String>,
+    pub credit: Option<String>,
 }
 
 /// Themes that come with Qommander: kitty theme files from kitty-themes, kept as they are
@@ -412,7 +412,6 @@ fn load(path: &Path) -> Option<UserTheme> {
 }
 
 /// The themes that come with Qommander (in `BUNDLED`'s order, by name), then the user's, by name.
-#[tauri::command(async)]
 pub fn user_themes() -> Vec<UserTheme> {
     let mut list: Vec<UserTheme> = std::fs::read_dir(themes_dir())
         .into_iter()
@@ -425,7 +424,6 @@ pub fn user_themes() -> Vec<UserTheme> {
 }
 
 /// Opens the themes folder in the file manager of the desktop, making it first.
-#[tauri::command(async)]
 pub fn open_themes_folder() -> Result<String, String> {
     let dir = themes_dir();
     std::fs::create_dir_all(&dir).map_err(crate::fsops::err)?;
@@ -433,7 +431,6 @@ pub fn open_themes_folder() -> Result<String, String> {
 }
 
 /// Writes the colours shown now as a theme file, `name`.toml (made unique), and returns its id.
-#[tauri::command(async)]
 pub fn save_theme(name: String, dark: bool, vars: HashMap<String, String>) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {

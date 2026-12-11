@@ -260,6 +260,13 @@ pub fn error_from(stderr: &str, stdout: &str) -> io::Error {
         .unwrap_or("proton-drive failed without saying why")
         .to_string();
     let low = line.to_lowercase();
+    // The sign-in is kept in the desktop's keyring: when that can't be reached, signing in
+    // again doesn't help ("Failed to load session from secrets … org.freedesktop.secrets").
+    if low.contains("secrets") || low.contains("keyring") {
+        return io::Error::other(format!(
+            "Proton Drive's program couldn't reach the keyring where it keeps your sign-in. Is the desktop's keyring running? ({line})"
+        ));
+    }
     let signed_out = ["log in", "login", "sign in", "signed in", "logged in", "unauthori", "authenticat", "session"]
         .iter()
         .any(|w| low.contains(w));
@@ -648,14 +655,13 @@ pub fn size(path: &str) -> io::Result<(u64, u64)> {
 
 #[derive(Serialize)]
 pub struct Status {
-    installed: bool,
-    path: Option<String>,
-    version: Option<String>,
+    pub installed: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
 }
 
 /// Whether the program is there (`cli`: the one chosen in Preferences, empty for any), and,
 /// with `version`, which version (that takes a second, so only Preferences asks).
-#[tauri::command(async)]
 pub fn proton_status(cli: Option<String>, version: bool) -> Status {
     *CHOSEN.lock().unwrap() = cli.filter(|c| !c.trim().is_empty()).map(|c| crate::fsops::expand(c.trim()));
     let Some(path) = self::cli() else { return Status { installed: false, path: None, version: None } };
@@ -664,7 +670,6 @@ pub fn proton_status(cli: Option<String>, version: bool) -> Status {
 }
 
 /// Signs in: the program opens the browser and waits until that is done (10 minutes at most).
-#[tauri::command(async)]
 pub fn proton_sign_in() -> Result<(), String> {
     let child = command(&["auth", "login"]).map_err(|e| e.to_string())?.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     finish(child, &mut |_| true, Some(Duration::from_secs(600))).map(|_| ()).map_err(|e| e.to_string())?;
@@ -749,6 +754,8 @@ mod tests {
         let e = error_from("\u{1b}[31mPlease log in first: run auth login\u{1b}[0m\n", "");
         assert!(e.to_string().starts_with(SIGNED_OUT), "{e}");
         assert!(!e.to_string().contains('\u{1b}'));
+        let keyring = error_from("Failed to load session from secrets (ensure you have secrets available): Error calling StartServiceByName for org.freedesktop.secrets: Timeout was reached", "");
+        assert!(keyring.to_string().contains("keyring") && !keyring.to_string().starts_with(SIGNED_OUT), "{keyring}");
         assert_eq!(error_from("", "").to_string(), "proton-drive failed without saying why");
         assert!(failed_items(r#"[{"uid":"a","ok":true}]"#).is_ok());
         assert_eq!(failed_items(r#"[{"uid":"a","ok":true},{"uid":"b","ok":false,"error":"locked"}]"#).unwrap_err().to_string(), "locked");

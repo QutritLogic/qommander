@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use realfft::RealFftPlanner;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use crate::bus::{AppHandle, Emitter, State};
 
 use crate::audiolevels::{self, WavFormat};
 
@@ -52,7 +52,7 @@ fn pactl(args: &[&str]) -> Result<String, String> {
         .args(args)
         .env("LC_ALL", "C")
         .output()
-        .map_err(|e| format!("can't run pactl ({e}); is pulseaudio-utils installed?"))?;
+        .map_err(|e| format!("can't run pactl ({e}); install it with {}", crate::system::install_hint("pulseaudio-utils", "libpulse")))?;
     if !out.status.success() {
         return Err(format!("pactl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -94,7 +94,6 @@ fn parse_sources(listing: &str, output: bool, default: &str) -> Vec<Source> {
 }
 
 /// The outputs, then the inputs, each with the default one marked.
-#[tauri::command(async)]
 pub fn rec_sources() -> Result<Vec<Source>, String> {
     let sink = pactl(&["get-default-sink"]).unwrap_or_default();
     let source = pactl(&["get-default-source"]).unwrap_or_default();
@@ -371,6 +370,38 @@ impl Meters {
     }
 }
 
+/// Third-octave levels in dBFS of the last `FFT` samples of `mono` (fewer are padded with
+/// silence), for an analyser of sound already in memory (the audio quick view).
+pub fn bands_of(mono: &[f32], rate: u32) -> Vec<f32> {
+    thread_local! {
+        static FFT_PLAN: (Arc<dyn realfft::RealToComplex<f32>>, Vec<f32>, f64) = {
+            let fft = realfft::RealFftPlanner::<f32>::new().plan_fft_forward(FFT);
+            let window: Vec<f32> = (0..FFT).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / FFT as f64).cos()) as f32).collect();
+            let power = window.iter().map(|&w| (w as f64) * (w as f64)).sum();
+            (fft, window, power)
+        };
+    }
+    FFT_PLAN.with(|(fft, window, power)| {
+        let tail = &mono[mono.len().saturating_sub(FFT)..];
+        let mut input = vec![0f32; FFT];
+        for (i, v) in tail.iter().enumerate() {
+            let k = FFT - tail.len() + i;
+            input[k] = v * window[k];
+        }
+        let mut spectrum = fft.make_output_vec();
+        if fft.process(&mut input, &mut spectrum).is_err() {
+            return Vec::new();
+        }
+        band_levels(&spectrum, rate, *power)
+    })
+}
+
+/// The ISO names of the bands `bands_of` measures, lowest first.
+pub const BAND_NAMES: [&str; 29] = [
+    "31.5", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315", "400", "500", "630", "800", "1k", "1.25k", "1.6k", "2k", "2.5k", "3.15k",
+    "4k", "5k", "6.3k", "8k", "10k", "12.5k", "16k", "20k",
+];
+
 /// Third-octave band levels from a one-sided spectrum of a window with power `window_power`
 /// (the sum of its squares): a full-scale sine reads 0 dB.
 fn band_levels(spectrum: &[realfft::num_complex::Complex<f32>], rate: u32, window_power: f64) -> Vec<f32> {
@@ -487,7 +518,7 @@ fn unique(path: &Path) -> PathBuf {
 }
 
 /// A finished recording.
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Done {
     /// The last file written (the only one unless the recording passed 4 GB).
@@ -672,7 +703,6 @@ struct Ended {
 /// Opens the recorder on `source`, keeping the zero-based `keep` channels of its `channels`.
 /// It listens from now on; nothing is written until `rec_record`. Returns the session number
 /// that its events carry.
-#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn rec_open(app: AppHandle, state: State<'_, Recorder>, source: String, output: bool, channels: u32, keep: Vec<usize>, rate: u32) -> Result<u64, String> {
     let mut slot = state.0.lock().unwrap();
@@ -707,7 +737,6 @@ pub fn rec_open(app: AppHandle, state: State<'_, Recorder>, source: String, outp
 }
 
 /// Closes the recorder; a recording still running is finished first.
-#[tauri::command(async)]
 pub fn rec_close(state: State<'_, Recorder>) -> Result<Option<Done>, String> {
     let session = state.0.lock().unwrap().take();
     let Some(s) = session else { return Ok(None) };
@@ -718,7 +747,6 @@ pub fn rec_close(state: State<'_, Recorder>) -> Result<Option<Done>, String> {
 
 /// Starts recording into `dir`/`name`.wav (or "name (2).wav"… if it exists), as `format`:
 /// "int16", "int24" or "float32". Returns the file's path.
-#[tauri::command(async)]
 pub fn rec_record(state: State<'_, Recorder>, dir: String, name: String, format: String) -> Result<String, String> {
     let slot = state.0.lock().unwrap();
     let s = slot.as_ref().ok_or("the recorder isn't open")?;
@@ -753,7 +781,6 @@ pub fn rec_record(state: State<'_, Recorder>, dir: String, name: String, format:
 
 /// Pauses (true) or continues (false) the recording, in the same file. Off the main thread: a
 /// stop that is flushing holds the recorder, and the window mustn't wait for it.
-#[tauri::command(async)]
 pub fn rec_pause(state: State<'_, Recorder>, pause: bool) -> Result<(), String> {
     let slot = state.0.lock().unwrap();
     let s = slot.as_ref().ok_or("the recorder isn't open")?;
@@ -762,7 +789,6 @@ pub fn rec_pause(state: State<'_, Recorder>, pause: bool) -> Result<(), String> 
 }
 
 /// Stops the recording and closes its file; the recorder keeps listening.
-#[tauri::command(async)]
 pub fn rec_stop(state: State<'_, Recorder>) -> Result<Option<Done>, String> {
     let slot = state.0.lock().unwrap();
     let s = slot.as_ref().ok_or("the recorder isn't open")?;
@@ -815,6 +841,8 @@ Sink #57
         m.feed(&x, false, |_| {});
         let bands = m.bands();
         assert_eq!(bands.len(), 29);
+        let direct = bands_of(&x, 48000);
+        assert!(direct[15].abs() < 0.5, "1 kHz band {}", direct[15]);
         assert!(bands[15].abs() < 0.5, "1 kHz band {}", bands[15]);
         assert!(bands[10] < -60.0 && bands[20] < -60.0);
     }

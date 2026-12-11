@@ -122,7 +122,6 @@ fn folder_tracks(dir: &Path, out: &mut Vec<Track>) {
 }
 
 /// The tracks of the given files, folders (everything below them) and playlists, in order.
-#[tauri::command(async)]
 pub fn music_tracks(paths: Vec<String>) -> Result<Vec<Track>, String> {
     let mut out = Vec::new();
     for p in paths {
@@ -143,7 +142,6 @@ pub fn music_tracks(paths: Vec<String>) -> Result<Vec<Track>, String> {
 }
 
 /// The track's embedded cover picture as a data: URL, if it has one.
-#[tauri::command(async)]
 pub fn music_cover(path: String) -> Result<Option<String>, String> {
     let p = expand(&path);
     if !crate::viewer::is_regular(&p) {
@@ -202,7 +200,6 @@ pub(crate) fn file_uri(p: &Path) -> String {
 }
 
 /// Writes the queue as an extended M3U playlist in UTF-8 (.m3u8), which other players read too.
-#[tauri::command(async)]
 pub fn music_save_playlist(path: String, tracks: Vec<Track>) -> Result<(), String> {
     let p = expand(&path);
     let dir = p.parent().unwrap_or(Path::new("/")).to_path_buf();

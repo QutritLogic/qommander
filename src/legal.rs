@@ -18,7 +18,6 @@ fn accepted_file() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| "/tmp".into()).join("qommander/disclaimer-accepted")
 }
 
-#[tauri::command]
 pub fn legal_text(which: String) -> Result<String, String> {
     Ok(match which.as_str() {
         "disclaimer" => include_str!("../DISCLAIMER.md").into(),
@@ -29,12 +28,10 @@ pub fn legal_text(which: String) -> Result<String, String> {
 }
 
 /// Whether the current disclaimer has been accepted on this computer.
-#[tauri::command]
 pub fn disclaimer_accepted() -> bool {
     fs::read_to_string(accepted_file()).ok().and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|v| v >= DISCLAIMER_VERSION)
 }
 
-#[tauri::command]
 pub fn accept_disclaimer() -> Result<(), String> {
     let f = accepted_file();
     fs::create_dir_all(f.parent().unwrap()).map_err(err)?;
@@ -42,11 +39,10 @@ pub fn accept_disclaimer() -> Result<(), String> {
 }
 
 /// Writes the built-in PDF to the cache folder and opens it in the default PDF viewer.
-#[tauri::command]
-pub fn open_user_guide(app: tauri::AppHandle) -> Result<(), String> {
+pub fn open_user_guide(app: crate::bus::AppHandle) -> Result<(), String> {
     let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("qommander");
     fs::create_dir_all(&dir).map_err(err)?;
-    let path = dir.join(format!("qommander-user-guide-{}.pdf", app.package_info().version));
+    let path = dir.join(format!("qommander-user-guide-{}.pdf", app.version()));
     if fs::read(&path).ok().as_deref() != Some(GUIDE) {
         fs::write(&path, GUIDE).map_err(err)?;
     }
