@@ -95,6 +95,10 @@ pub enum Cmd {
     ZoomReset,
     UserGuide,
     About,
+    ReportProblem,
+    Disclaimer,
+    Licence,
+    Licences,
     GoToFile,
     FileColors,
     AudioPlay,
@@ -266,7 +270,11 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::FileColors), "File colours", &[]),
             (Some(Cmd::Help), "Command palette", &[]),
             (Some(Cmd::UserGuide), "User guide (PDF)", &[]),
+            (Some(Cmd::ReportProblem), "Report a problem (opens a form on GitHub)", &[]),
             (Some(Cmd::About), "About Qommander", &[]),
+            (Some(Cmd::Disclaimer), "Disclaimer", &[]),
+            (Some(Cmd::Licence), "Licence", &[]),
+            (Some(Cmd::Licences), "Third-party licences", &[]),
             (Some(Cmd::Quit), "Exit", &[]),
         ],
     ),
@@ -1054,18 +1062,12 @@ pub fn run(app: &mut App, cmd: Cmd) {
         ZoomIn => step_zoom(app, 1),
         ZoomOut => step_zoom(app, -1),
         ZoomReset => step_zoom(app, 0),
-        UserGuide => {
-            let h = app.handle.clone();
-            app.spawn(
-                move || crate::legal::open_user_guide(h),
-                |app, r| {
-                    if let Err(e) = r {
-                        app.error(e);
-                    }
-                },
-            );
-        }
-        About => app.dialogs.push(Dialog::about()),
+        UserGuide => super::legal::user_guide(app),
+        About => super::legal::about(app),
+        ReportProblem => super::legal::report(app),
+        Disclaimer => super::legal::disclaimer(app, false),
+        Licence => super::legal::text(app, "license"),
+        Licences => super::legal::text(app, "licences"),
     }
 }
 

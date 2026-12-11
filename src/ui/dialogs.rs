@@ -98,7 +98,7 @@ pub enum Kind {
     Failures(Box<super::jobs::Failures>),
     JobFiles(Box<super::jobs::JobFiles>),
     Preferences(Box<super::prefs::Prefs>),
-    About,
+    Legal(Box<super::legal::Legal>),
 }
 
 pub struct Dialog {
@@ -204,9 +204,6 @@ impl Dialog {
         super::prefs::dialog(app)
     }
 
-    pub fn about() -> Dialog {
-        Dialog { title: "About Qommander".into(), kind: Kind::About }
-    }
 }
 
 pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
@@ -227,7 +224,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         .inner_margin(egui::Margin::symmetric(18, 16))
         .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 50, spread: 0, color: egui::Color32::from_black_alpha(128) });
     let title = RichText::new(&d.title).font(super::fonts::semibold_at(15.0)).color(t.text);
-    let prefs_size = matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_) | Kind::JobFiles(_) | Kind::Rename(_) | Kind::Output(_)).then(|| super::prefs::size(ctx));
+    let prefs_size = (matches!(d.kind, Kind::Preferences(_) | Kind::Pick(_) | Kind::Find(_) | Kind::JobFiles(_) | Kind::Rename(_) | Kind::Output(_))
+        || matches!(&d.kind, Kind::Legal(l) if super::legal::width(l, ctx.content_rect().width()).is_none()))
+    .then(|| super::prefs::size(ctx));
     // Esc on an open drop-down list closes the list, not the dialog.
     let popup_open = egui::Popup::is_any_open(ctx) || app.menu.is_some();
     // Dialogs opened while this one draws go on top of it.
@@ -240,6 +239,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
             }
             None if matches!(d.kind, Kind::Transfer { .. }) => ui.set_width(710.0),
             None if matches!(d.kind, Kind::Colors(_)) => ui.set_width(560.0),
+            None if let Kind::Legal(l) = &d.kind => ui.set_width(super::legal::width(l, ctx.content_rect().width()).unwrap_or(620.0)),
             // The web window's dialog: at least 440 px with its padding and border.
             None => ui.set_width(if wide { 620.0 } else { 402.0 }),
         }
@@ -252,6 +252,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     });
     // Find files takes Esc itself while it searches (it stops the search).
     let busy = matches!(&d.kind, Kind::Find(f) if f.busy()) || matches!(&d.kind, Kind::Tool(t) if t.busy());
+    let busy = busy || matches!(&d.kind, Kind::Legal(l) if !super::legal::closable(l));
     if matches!(outcome, Outcome::Keep) && !busy && !popup_open && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
         outcome = Outcome::Close;
     }
@@ -413,18 +414,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         Kind::Fuzzy(f) => return super::finders::draw_fuzzy(app, ui, f),
         Kind::Pick(p) => return super::picklist::draw(app, ui, p, cmds),
         Kind::Preferences(p) => return super::prefs::show(app, ui, p),
-        Kind::About => {
-            ui.label(RichText::new(format!("Qommander {}", env!("CARGO_PKG_VERSION"))).strong());
-            ui.label("A two-panel file manager for Linux, by QutritLogic.");
-            ui.label("Copyright © 2026 Daniel Sandberg. Free software under the GNU GPL, version 3 or later.");
-            ui.hyperlink_to("qutrit.se/qommander", "https://qutrit.se/qommander/");
-            ui.add_space(4.0);
-            ui.label(RichText::new("This is the native build (Rust + egui), a work in progress.").color(theme.muted));
-            ui.add_space(8.0);
-            if ui.button("Close").clicked() || enter {
-                return Outcome::Close;
-            }
-        }
+        Kind::Legal(l) => return super::legal::draw(app, ui, l),
     }
     Outcome::Keep
 }

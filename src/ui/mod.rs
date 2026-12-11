@@ -27,6 +27,7 @@ mod rename;
 mod usermenu;
 mod cmdline;
 mod dnd;
+mod legal;
 mod prefs;
 mod widgets;
 mod picklist;
@@ -207,6 +208,7 @@ impl App {
             app.load_dir_or_home(i, path, opts);
         }
         music::init(&mut app);
+        legal::check_disclaimer(&mut app);
         app
     }
 
