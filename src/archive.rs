@@ -257,7 +257,7 @@ fn seven_zip() -> io::Result<Command> {
             return Ok(Command::new(prog));
         }
     }
-    Err(other("7z, RAR and ISO archives need the 7z program (sudo apt install 7zip)"))
+    Err(other(format!("7z, RAR and ISO archives need the 7z program ({})", crate::system::install_hint("7zip", "7zip"))))
 }
 
 /// `7z l -slt` prints one "Key = value" block per entry.

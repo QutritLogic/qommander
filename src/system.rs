@@ -365,15 +365,38 @@ pub fn edit_path(path: String) -> Result<(), String> {
     edit_local(&p)
 }
 
-/// Opens a file here in the editor: $QOMMANDER_EDITOR, or the desktop's text editor.
+/// Opens a file here in the editor: $QOMMANDER_EDITOR, else a desktop text editor, else
+/// $VISUAL or $EDITOR (in a terminal when it is one that runs there, like nvim), else xdg-open.
 pub fn edit_local(p: &Path) -> Result<(), String> {
+    let cwd = parent_or_root(p);
     // The variable may hold options too ("code --wait"), so it runs through sh.
     if let Some(custom) = std::env::var("QOMMANDER_EDITOR").ok().filter(|c| !c.trim().is_empty()) {
         let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(format!("{custom} \"$1\"")).arg("sh").arg(p).current_dir(parent_or_root(p));
+        cmd.arg("-c").arg(format!("{custom} \"$1\"")).arg("sh").arg(p).current_dir(cwd);
         return spawn(cmd).map_err(err);
     }
-    spawn_first(&["xed", "gnome-text-editor", "gedit", "xdg-open"], Some(p), parent_or_root(p))
+    match spawn_first(&["xed", "gnome-text-editor", "gedit", "kate", "mousepad", "pluma"], Some(p), cwd) {
+        Ok(()) => return Ok(()),
+        Err(e) if !e.starts_with("none of") => return Err(e),
+        Err(_) => {}
+    }
+    let env_editor = ["VISUAL", "EDITOR"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
+    if let Some(ed) = env_editor {
+        let mut argv: Vec<String> = ed.split_whitespace().map(String::from).collect();
+        argv.push(p.to_string_lossy().into_owned());
+        if runs_in_terminal(&argv[0]) {
+            return in_terminal(&argv, cwd, terminal_pref());
+        }
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..]).current_dir(cwd);
+        return spawn(cmd).map_err(err);
+    }
+    spawn_first(&["xdg-open"], Some(p), cwd)
+}
+
+/// Editors that need a terminal to run in.
+fn runs_in_terminal(program: &str) -> bool {
+    matches!(program.rsplit('/').next().unwrap_or(program), "nvim" | "vim" | "vi" | "nano" | "micro" | "hx" | "helix" | "kak" | "ne" | "emacsclient" | "mg" | "joe")
 }
 
 /// Folders ranked by zoxide (`zoxide query -l -s`: "score path" lines), if it is installed,
@@ -395,6 +418,43 @@ pub fn existing_dirs(paths: Vec<String>) -> Vec<String> {
     paths.into_iter().filter(|p| Path::new(p).is_dir()).collect()
 }
 
+/// The terminal set in Preferences → Programs (empty: the desktop's), kept here for the
+/// editor, which runs in a terminal when it is one like nvim.
+static TERMINAL_PREF: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_terminal_pref(command: &str) {
+    *TERMINAL_PREF.write().unwrap() = command.trim().to_string();
+}
+
+fn terminal_pref() -> Option<String> {
+    Some(TERMINAL_PREF.read().unwrap().clone()).filter(|c| !c.is_empty())
+}
+
+/// Terminals to try, in order: the desktop's (Cinnamon's or GNOME's setting), $TERMINAL (as
+/// Omarchy and other tiling setups set it), xdg-terminal-exec, then common ones by name.
+fn terminal_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    out.extend(default_terminal());
+    out.extend(std::env::var("TERMINAL").ok().filter(|t| !t.trim().is_empty()));
+    for t in [
+        "xdg-terminal-exec",
+        "x-terminal-emulator",
+        "gnome-terminal",
+        "ptyxis",
+        "konsole",
+        "xfce4-terminal",
+        "alacritty",
+        "ghostty",
+        "kitty",
+        "foot",
+        "wezterm",
+        "xterm",
+    ] {
+        out.push(t.to_string());
+    }
+    out
+}
+
 /// The desktop's default terminal (System Settings → Preferred Applications), e.g. "kitty".
 /// Cinnamon keeps its own key; GNOME's is the fallback for other desktops.
 pub fn default_terminal() -> Option<String> {
@@ -410,8 +470,8 @@ pub fn open_terminal(dir: String, command: Option<String>) -> Result<(), String>
         cmd.arg("-c").arg(command).current_dir(&cwd);
         return spawn(cmd).map_err(err);
     }
-    // The default terminal's exec may hold options of its own ("kitty --single-instance").
-    if let Some(t) = default_terminal() {
+    // A terminal's command may hold options of its own ("kitty --single-instance").
+    for t in terminal_candidates() {
         let mut words = t.split_whitespace();
         let mut cmd = Command::new(words.next().unwrap_or_default());
         cmd.args(words).current_dir(&cwd);
@@ -421,15 +481,18 @@ pub fn open_terminal(dir: String, command: Option<String>) -> Result<(), String>
             Err(e) => return Err(err(e)),
         }
     }
-    spawn_first(&["x-terminal-emulator", "gnome-terminal", "xfce4-terminal", "konsole", "xterm"], None, &cwd)
+    Err("no terminal could be started; choose one in Preferences → Programs".into())
 }
 
-/// The option that makes a terminal run the program given after it (with its arguments), by
-/// the terminal's name; "-e" (what x-terminal-emulator promises) for the rest.
+/// What makes a terminal run the program given after it (with its arguments), by the
+/// terminal's name; "-e" (what x-terminal-emulator promises) for the rest. Can be empty
+/// (xdg-terminal-exec takes the command as it is) or two words (wezterm).
 fn exec_option(program: &str) -> &'static str {
     match program.rsplit('/').next().unwrap_or(program) {
-        "gnome-terminal" | "kgx" | "ptyxis" | "kitty" | "foot" | "ghostty" => "--",
+        "gnome-terminal" | "kgx" | "ptyxis" | "kitty" | "foot" => "--",
         "xfce4-terminal" | "mate-terminal" | "terminator" | "tilix" => "-x",
+        "wezterm" => "start --",
+        "xdg-terminal-exec" => "",
         _ => "-e",
     }
 }
@@ -442,30 +505,30 @@ pub fn run_in_terminal(script: String, dir: String, command: Option<String>) -> 
     let wrapped = format!(
         "{script}\nstatus=$?\nprintf '\\n[Finished with exit status %s. Press Enter to close.] ' \"$status\"\nread _ignored"
     );
-    let shell = ["sh", "-c", wrapped.as_str()];
-    if let Some(custom) = command.filter(|c| !c.trim().is_empty()) {
+    let shell = ["sh", "-c", wrapped.as_str()].map(String::from);
+    in_terminal(&shell, &cwd, command.filter(|c| !c.trim().is_empty()))
+}
+
+/// Runs `argv` in a terminal in `cwd`: `custom` (from Preferences, run through `sh`, so it may
+/// have options), else the first of `terminal_candidates` that starts.
+fn in_terminal(argv: &[String], cwd: &Path, custom: Option<String>) -> Result<(), String> {
+    if let Some(custom) = custom {
         let program = custom.split_whitespace().next().unwrap_or_default();
         let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(format!("{custom} {} \"$@\"", exec_option(program))).arg("sh").args(shell).current_dir(&cwd);
+        cmd.arg("-c").arg(format!("{custom} {} \"$@\"", exec_option(program))).arg("sh").args(argv).current_dir(cwd);
         return spawn(cmd).map_err(err);
     }
-    let mut terminals: Vec<(String, String)> = Vec::new();
-    if let Some(t) = default_terminal() {
-        let arg = gsettings_terminal("exec-arg").unwrap_or_else(|| exec_option(t.split_whitespace().next().unwrap_or_default()).to_string());
-        terminals.push((t, arg));
-    }
-    for t in ["x-terminal-emulator", "gnome-terminal", "xfce4-terminal", "konsole", "xterm"] {
-        terminals.push((t.to_string(), exec_option(t).to_string()));
-    }
-    for (program, arg) in &terminals {
-        // The default terminal's exec may hold options of its own ("kitty --single-instance").
+    let desktop = default_terminal();
+    for program in terminal_candidates() {
+        // The desktop's own setting says how its terminal runs a command.
+        let arg = match &desktop {
+            Some(d) if *d == program => gsettings_terminal("exec-arg"),
+            _ => None,
+        }
+        .unwrap_or_else(|| exec_option(program.split_whitespace().next().unwrap_or_default()).to_string());
         let mut words = program.split_whitespace();
         let mut cmd = Command::new(words.next().unwrap_or_default());
-        cmd.args(words).current_dir(&cwd);
-        if !arg.is_empty() {
-            cmd.arg(arg);
-        }
-        cmd.args(shell);
+        cmd.args(words).args(arg.split_whitespace()).args(argv).current_dir(cwd);
         match spawn(cmd) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -485,6 +548,31 @@ fn gsettings_terminal(key: &str) -> Option<String> {
         })
 }
 
+/// How to install a package here, from /etc/os-release: `deb` is the Debian/Ubuntu/Mint name,
+/// `arch` the Arch one (also Omarchy, Manjaro, EndeavourOS); others get the bare name.
+pub fn install_hint(deb: &str, arch: &str) -> String {
+    let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    install_hint_for(&os, deb, arch)
+}
+
+fn install_hint_for(os_release: &str, deb: &str, arch: &str) -> String {
+    let ids: Vec<String> = os_release
+        .lines()
+        .filter_map(|l| l.strip_prefix("ID=").or_else(|| l.strip_prefix("ID_LIKE=")))
+        .flat_map(|v| v.trim_matches('"').split_whitespace().map(str::to_lowercase).collect::<Vec<_>>())
+        .collect();
+    let is = |id: &str| ids.iter().any(|i| i == id);
+    if is("arch") {
+        format!("sudo pacman -S {arch}")
+    } else if is("debian") || is("ubuntu") {
+        format!("sudo apt install {deb}")
+    } else if is("fedora") {
+        format!("sudo dnf install {deb}")
+    } else {
+        format!("the {deb} package")
+    }
+}
+
 /// Runs a line from the command line through `sh -c` in the panel's directory.
 pub fn run_command(command: String, cwd: String) -> Result<(), String> {
     let mut cmd = Command::new("sh");
@@ -495,6 +583,26 @@ pub fn run_command(command: String, cwd: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_hints_follow_the_distribution() {
+        let mint = "NAME=\"Linux Mint\"\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\n";
+        let omarchy = "NAME=\"Arch Linux\"\nID=arch\n";
+        let endeavour = "ID=endeavouros\nID_LIKE=arch\n";
+        assert_eq!(install_hint_for(mint, "pulseaudio-utils", "libpulse"), "sudo apt install pulseaudio-utils");
+        assert_eq!(install_hint_for(omarchy, "pulseaudio-utils", "libpulse"), "sudo pacman -S libpulse");
+        assert_eq!(install_hint_for(endeavour, "7zip", "7zip"), "sudo pacman -S 7zip");
+        assert_eq!(install_hint_for("ID=nixos\n", "7zip", "7zip"), "the 7zip package");
+    }
+
+    #[test]
+    fn terminals_run_commands_their_own_way() {
+        assert_eq!(exec_option("ghostty"), "-e");
+        assert_eq!(exec_option("/usr/bin/alacritty"), "-e");
+        assert_eq!(exec_option("wezterm"), "start --");
+        assert_eq!(exec_option("xdg-terminal-exec"), "");
+        assert!(runs_in_terminal("/usr/bin/nvim") && !runs_in_terminal("code"));
+    }
 
     #[test]
     fn percent_decoding_takes_two_hex_digits_only() {

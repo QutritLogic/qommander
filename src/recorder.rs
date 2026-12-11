@@ -52,7 +52,7 @@ fn pactl(args: &[&str]) -> Result<String, String> {
         .args(args)
         .env("LC_ALL", "C")
         .output()
-        .map_err(|e| format!("can't run pactl ({e}); is pulseaudio-utils installed?"))?;
+        .map_err(|e| format!("can't run pactl ({e}); install it with {}", crate::system::install_hint("pulseaudio-utils", "libpulse")))?;
     if !out.status.success() {
         return Err(format!("pactl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
     }

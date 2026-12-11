@@ -38,6 +38,9 @@ install -D -m 644 licenses/rust.md "$doc/licenses/rust.md"
 install -D -m 644 licenses/syntaxes.md "$doc/licenses/syntaxes.md"
 install -D -m 644 resources/user-guide.pdf "$doc/user-guide.pdf"
 
+# The Ubuntu fonts, used only where the system has none of its own (see THIRD-PARTY-NOTICES.md).
+for f in packaging/fonts/*; do install -D -m 644 "$f" "$root/usr/share/qommander/fonts/$(basename "$f")"; done
+
 size=$(du -sk "$root/usr" | cut -f1)
 cat > "$root/DEBIAN/control" <<EOF
 Package: qommander

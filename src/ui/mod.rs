@@ -208,6 +208,7 @@ impl App {
             app.load_dir_or_home(i, path, opts);
         }
         music::init(&mut app);
+        crate::system::set_terminal_pref(&app.settings.terminal);
         // The transparent window of 0.39.0 is gone: its settings are dropped.
         for k in ["translucent", "opacity"] {
             app.settings.rest.remove(k);
@@ -1071,17 +1072,35 @@ fn install_fonts(ctx: &egui::Context) {
         let out = std::process::Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
         std::fs::read(String::from_utf8(out.stdout).ok()?.trim()).ok()
     };
+    // fc-match always answers, with a stand-in when the font is missing (Noto Sans on Arch):
+    // only a font of this family counts.
+    let find_family = |pattern: &str, family: &str| -> Option<Vec<u8>> {
+        let out = std::process::Command::new("fc-match").args(["-f", "%{family}\n%{file}", pattern]).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let (fam, file) = text.split_once('\n')?;
+        fam.split(',').any(|f| f.trim() == family).then(|| std::fs::read(file.trim()).ok()).flatten()
+    };
+    // Else the copies the packages bring (packaging/fonts), next to the binary's share folder.
+    let packaged = |file: &str| -> Option<Vec<u8>> {
+        let exe = std::env::current_exe().ok()?;
+        let local = exe.parent()?.parent()?.join("share/qommander/fonts").join(file);
+        std::fs::read(local).or_else(|_| std::fs::read(std::path::Path::new("/usr/share/qommander/fonts").join(file))).ok()
+    };
     let mut fonts = egui::FontDefinitions::default();
     // The web window's fonts: Ubuntu (variable: one file, the weight chosen per family) and
     // Ubuntu Mono, with DejaVu and Noto for the symbols they lack.
     let at = |weight: f32| FontTweak { coords: VariationCoords::new([("wght", weight)]), ..Default::default() };
-    let sans = find("Ubuntu:style=Regular");
+    let sans = find_family("Ubuntu:style=Regular", "Ubuntu").or_else(|| packaged("Ubuntu[wdth,wght].ttf"))
+        // Last, the system's own sans-serif (asking for Ubuntu gets an odd stand-in, e.g. a maths font).
+        .or_else(|| find("sans-serif"));
     for (name, weight) in [("sans", 400.0), ("sans-medium", 500.0), ("sans-semibold", 600.0), ("sans-bold", 700.0)] {
         if let Some(data) = &sans {
             fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data.clone()).tweak(at(weight))));
         }
     }
-    if let Some(data) = find("Ubuntu Mono:style=Regular").or_else(|| find("DejaVu Sans Mono")) {
+    if let Some(data) =
+        find_family("Ubuntu Mono:style=Regular", "Ubuntu Mono").or_else(|| packaged("UbuntuMono[wght].ttf")).or_else(|| find("DejaVu Sans Mono"))
+    {
         fonts.font_data.insert("mono".into(), std::sync::Arc::new(egui::FontData::from_owned(data).tweak(at(400.0))));
     }
     for (name, pattern) in

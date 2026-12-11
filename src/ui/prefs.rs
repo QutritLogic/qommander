@@ -172,6 +172,7 @@ fn cancel(app: &mut App, o: &Settings) {
     s.verify = o.verify.clone();
     s.pack_into = o.pack_into.clone();
     s.terminal = o.terminal.clone();
+    crate::system::set_terminal_pref(&s.terminal);
     s.mkdir_enter = o.mkdir_enter;
     s.space_plays = o.space_plays;
     s.syntax_colors = o.syntax_colors;
@@ -699,6 +700,7 @@ fn programs(app: &mut App, ui: &mut Ui, p: &mut Prefs, theme: &Theme) -> Outcome
     let placeholder = p.terminal_default.as_ref().map_or("System default".to_string(), |t| format!("System default: {t}"));
     labelled_field(ui, theme, "Terminal (F9)", w, |ui| {
         if ui.add(egui::TextEdit::singleline(&mut app.settings.terminal).hint_text(placeholder).desired_width(w)).changed() {
+            crate::system::set_terminal_pref(&app.settings.terminal);
             app.save_soon();
         }
     });

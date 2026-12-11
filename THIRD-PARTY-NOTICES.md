@@ -6,9 +6,14 @@ are listed in `licenses/rust.md` (in the app: F1 → Third-party licences).
 
 ## Fonts
 
-The About splash (`ui/about-splash*.png`) is an image with text set in
+The About splash (`resources/about-splash@2x.png`) is an image with text set in
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk),
-both under the SIL Open Font License 1.1. No font files are included.
+both under the SIL Open Font License 1.1.
+
+The packages include the [Ubuntu font family](https://design.ubuntu.com/font/) (Ubuntu and
+Ubuntu Mono, © 2010–2022 Canonical Ltd), unchanged, in `packaging/fonts/` with its licence
+(`UFL.txt`, the Ubuntu Font Licence 1.0). Qommander uses them only where the system has no
+Ubuntu font of its own; the program itself contains no font files.
 
 ## Syntax definitions
 
