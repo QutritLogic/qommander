@@ -98,7 +98,7 @@ static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("sftp").enable_all().build().expect("tokio runtime")
 });
 
-/// Runs `f` to completion. From inside another runtime (Tauri's), it blocks on a helper thread,
+/// Runs `f` to completion. From inside another async runtime, it blocks on a helper thread,
 /// as a runtime can't be blocked on from within one.
 fn block<F: Future + Send>(f: F) -> F::Output
 where
