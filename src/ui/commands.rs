@@ -510,6 +510,32 @@ fn targets_paths(app: &App) -> Vec<String> {
     t.targets().iter().map(|r| t.full(&r.name)).collect()
 }
 
+/// Shift+F2: in each panel, selects the files missing on the other side or newer than there
+/// (2 s leeway for FAT times; the same time but another size counts too), as 0.39.0 does.
+fn compare(app: &mut App) {
+    use std::collections::HashMap;
+    let files = |t: &super::pane::Tab| -> HashMap<String, (i64, u64)> { t.rows().filter(|r| !r.is_dir && !r.up).map(|r| (r.name.clone(), (r.mtime, r.size))).collect() };
+    let (left, right) = (files(app.panes[0].tab()), files(app.panes[1].tab()));
+    let newer = |mine: &HashMap<String, (i64, u64)>, theirs: &HashMap<String, (i64, u64)>| -> Vec<String> {
+        mine.iter()
+            .filter(|(n, (t, s))| theirs.get(*n).is_none_or(|(ot, os)| *t > ot + 2 || ((t - ot).abs() <= 2 && s != os)))
+            .map(|(n, _)| n.clone())
+            .collect()
+    };
+    let (a, b) = (newer(&left, &right), newer(&right, &left));
+    let (na, nb) = (a.len(), b.len());
+    for (i, names) in [(0, a), (1, b)] {
+        let t = app.panes[i].tab_mut();
+        t.selected.clear();
+        t.selected.extend(names);
+    }
+    app.toast(if na + nb > 0 {
+        format!("Selected {na} file(s) left and {nb} right that are newer or missing on the other side")
+    } else {
+        "Directories contain identical files".to_string()
+    });
+}
+
 fn describe(rows: &[super::pane::Row]) -> String {
     if rows.len() == 1 { format!("“{}”", rows[0].name) } else { format!("{} items", rows.len()) }
 }
@@ -805,7 +831,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         RecRecord => super::recorder::record(app, false),
         RecStop => super::recorder::stop(app),
         MultiRename => super::rename::open(app),
-        Compare => app.toast("Not in this test build yet: it comes later in the native version."),
+        Compare => compare(app),
         AudioPlay => super::audio::toggle_play(app),
         AudioLoop => super::audio::toggle_loop(app),
         Pack => super::tools::pack_dialog(app),
