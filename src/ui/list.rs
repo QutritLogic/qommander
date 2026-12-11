@@ -187,21 +187,21 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     let n = app.panes[pi].tabs.len();
     for i in 0..n {
         let t = &app.panes[pi].tabs[i];
-        let mut label = if let Some(l) = &t.list {
+        let label = if let Some(l) = &t.list {
             format!("Results ({})", l.len())
         } else {
             let b = fmt::base_name(&t.path);
             if b.is_empty() { "/".to_string() } else { b.to_string() }
         };
-        if t.pinned {
-            label = format!("📌 {label}");
-        }
+        // 0.39.0's "📌 " at 10 px came from the colour emoji font, which egui can't draw: the pin
+        // is painted instead, in the same room.
+        let pin_w = if t.pinned { 13.0 } else { 0.0 };
         let current = i == app.panes[pi].cur;
         // The tab being dragged: at half opacity (0.39.0's .tab.dragging).
         let dim = |c: Color32| if super::dnd::dragging_tab(app, pi, i) { c.gamma_multiply(0.5) } else { c };
         let color = dim(if current { theme.text } else { theme.muted });
         let g = galley(ui, &label, font.clone(), color, 160.0);
-        let w = g.size().x + 20.0;
+        let w = g.size().x + 20.0 + pin_w;
         let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0), vec2(w, h - 4.0));
         if r.min.x > rect.max.x {
             break;
@@ -216,7 +216,10 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
             drag_tab = Some(i);
         }
         rects.push(r);
-        ui.painter().galley(pos2(r.min.x + 10.0, r.center().y - g.size().y / 2.0), g, color);
+        if pin_w > 0.0 {
+            paint_pin(ui.painter(), pos2(r.min.x + 10.0, r.center().y - 5.0), dim(Color32::WHITE));
+        }
+        ui.painter().galley(pos2(r.min.x + 10.0 + pin_w, r.center().y - g.size().y / 2.0), g, color);
         let resp = resp.on_hover_text(format!("{}{}", t.path, if t.pinned { " (pinned)" } else { "" }));
         if resp.double_clicked() {
             action = Some((i, "dup"));
@@ -281,6 +284,18 @@ fn tab_bar(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme) {
     if let Some((i, what)) = action {
         tab_action(app, pi, i, what);
     }
+}
+
+/// A red pushpin in a 10 × 10 px box at `at` (top left), leaning like the emoji: the needle to
+/// the bottom left, the head to the top right. `tint` is white, or dimmed for a dragged tab.
+fn paint_pin(p: &egui::Painter, at: Pos2, tint: Color32) {
+    let k = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), tint.a());
+    let o = at.to_vec2();
+    p.line_segment([pos2(0.8, 9.2) + o, pos2(4.6, 5.4) + o], Stroke::new(1.3, k(Color32::from_rgb(0x9e, 0xa7, 0xb0))));
+    // The body: a short wide disc across the needle, then the round head.
+    p.line_segment([pos2(2.6, 4.2) + o, pos2(5.8, 7.4) + o], Stroke::new(2.2, k(Color32::from_rgb(0xb7, 0x1c, 0x1c))));
+    p.circle_filled(pos2(6.6, 3.4) + o, 2.9, k(Color32::from_rgb(0xe5, 0x39, 0x35)));
+    p.circle_filled(pos2(5.9, 2.6) + o, 0.9, k(Color32::from_rgb(0xff, 0x8a, 0x80)));
 }
 
 /// What a click or the tab menu does to tab `i` of panel `pi`.
