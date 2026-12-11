@@ -25,6 +25,7 @@ mod viewer;
 mod docs;
 mod rename;
 mod usermenu;
+mod cmdline;
 mod prefs;
 mod widgets;
 mod picklist;
@@ -98,6 +99,10 @@ pub struct App {
     pub audio_resume: Option<f64>,
     pub jobs: jobs::JobList,
     cmdline: String,
+    /// Where ↑↓ are in the command line history (its length: past the newest).
+    cmd_pos: usize,
+    /// Where to put the command line's caret next frame (in chars).
+    cmd_caret: Option<usize>,
     cmd_focus: bool,
     /// When state was last changed and not yet saved.
     dirty: Option<Instant>,
@@ -163,6 +168,8 @@ impl App {
             audio_resume: None,
             jobs: jobs::JobList::default(),
             cmdline: String::new(),
+            cmd_pos: 0,
+            cmd_caret: None,
             cmd_focus: false,
             dirty: None,
             reload_at: [None, None],
@@ -772,7 +779,49 @@ impl App {
                 shown = format!("…{}", shown.chars().skip(2).collect::<String>());
             }
             ui.label(egui::RichText::new(shown).font(font.clone()).color(self.theme.muted)).on_hover_text(path);
+            let id = egui::Id::unique("qommander-cmdline");
+            // Keys the line takes before the text field sees them: ↑↓ history, Tab completes
+            // (or goes back to the panels when the line is empty), Alt+H the history list, Esc
+            // clears and goes back to the panels.
+            if ui.memory(|m| m.has_focus(id)) && self.menu.is_none() {
+                let none = egui::Modifiers::NONE;
+                let (up, down, tab, back_tab, hist, esc) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(none, Key::ArrowUp),
+                        i.consume_key(none, Key::ArrowDown),
+                        i.consume_key(none, Key::Tab),
+                        i.consume_key(egui::Modifiers::SHIFT, Key::Tab),
+                        i.consume_key(egui::Modifiers::ALT, Key::H),
+                        i.consume_key(none, Key::Escape),
+                    )
+                });
+                if hist {
+                    // Alt+H comes as text too; it isn't typed.
+                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("h"))));
+                }
+                if up || down {
+                    cmdline::step(self, if up { -1 } else { 1 });
+                }
+                if tab && !self.cmdline.trim().is_empty() {
+                    let caret = egui::TextEdit::load_state(ui.ctx(), id)
+                        .and_then(|s| s.cursor.char_range())
+                        .map_or(self.cmdline.chars().count(), |r| r.primary.index.into());
+                    let at = egui::pos2(ui.cursor().min.x, ui.max_rect().min.y);
+                    cmdline::complete(self, caret, at);
+                } else if tab || back_tab || esc {
+                    if esc {
+                        self.cmdline.clear();
+                    }
+                    ui.memory_mut(|m| m.surrender_focus(id));
+                }
+                if hist {
+                    cmdline::history(self);
+                }
+            }
             let edit = egui::TextEdit::singleline(&mut self.cmdline)
+                .id(id)
+                // Tab and Esc stay with the line (completion, clearing) instead of moving focus.
+                .event_filter(egui::EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true })
                 .font(font)
                 .hint_text("Command (Ctrl+E) — runs via sh in the active directory; “cd dir” navigates")
                 .desired_width(f32::INFINITY);
@@ -781,12 +830,19 @@ impl App {
                 r.request_focus();
                 self.cmd_focus = false;
             }
+            if let Some(c) = self.cmd_caret.take()
+                && let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), id)
+            {
+                s.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(c))));
+                s.store(ui.ctx(), id);
+            }
+            if r.gained_focus() && self.cmdline.is_empty() {
+                self.cmd_pos = self.settings.cmd_history.len();
+            }
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 let line = std::mem::take(&mut self.cmdline);
                 commands::run_command_line(self, line);
-            }
-            if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                r.surrender_focus();
+                self.cmd_pos = self.settings.cmd_history.len();
             }
         });
     }

@@ -73,6 +73,7 @@ pub enum Cmd {
     FolderHistory,
     FocusPath,
     FocusCmd,
+    CmdHistory,
     NameToCmd,
     PathToCmd,
     CopyPaths,
@@ -207,6 +208,8 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::RecRecord), "Recorder: record, pause, continue", &[]),
             (Some(Cmd::RecStop), "Recorder: stop and save", &[]),
             (Some(Cmd::FocusCmd), "Command line", &[]),
+            (Some(Cmd::CmdHistory), "Command line history", &[]),
+            (None, "Complete a file name in the command line", &["Tab"]),
             (Some(Cmd::NameToCmd), "Name to command line", &[]),
             (Some(Cmd::PathToCmd), "Full path to command line", &[]),
         ],
@@ -345,6 +348,7 @@ fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
         (K::B, C, Favourite),
         (K::L, C, FocusPath),
         (K::E, C, FocusCmd),
+        (K::H, A, CmdHistory),
         (K::Enter, C, NameToCmd),
         (K::Enter, cs(), PathToCmd),
         (K::C, cs(), CopyPaths),
@@ -982,6 +986,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             app.pane_mut().path_focus = true;
         }
         FocusCmd => app.cmd_focus = true,
+        CmdHistory => super::cmdline::history(app),
         NameToCmd | PathToCmd => {
             if let Some(r) = app.tab().cursor_row().filter(|r| !r.up) {
                 let text = if cmd == PathToCmd { app.tab().full(&r.name) } else { r.name.clone() };

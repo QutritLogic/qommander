@@ -52,11 +52,13 @@ pub struct Menu {
     size: Option<egui::Vec2>,
     /// Opened this frame: the click that opened it doesn't close it.
     fresh: bool,
+    /// Opens upwards from `at` (over the command line).
+    pub above: bool,
 }
 
 impl Menu {
     pub fn new(at: Pos2) -> Menu {
-        Menu { lines: vec![], at, cur: None, filter: String::new(), width: None, size: None, fresh: true }
+        Menu { lines: vec![], at, cur: None, filter: String::new(), width: None, size: None, fresh: true, above: false }
     }
 
     pub fn item(&mut self, label: &str, key: &str, action: impl Fn(&mut App) + 'static) -> &mut Entry {
@@ -213,6 +215,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     // Kept inside the window, as 0.39.0 does: 6 px from its edges.
     let mut at = m.at;
+    if m.above {
+        // Its height is known after the first frame, drawn out of sight.
+        at.y = m.size.map_or(screen.max.y + 50.0, |s| m.at.y - s.y - 4.0);
+        if m.size.is_none() {
+            ctx.request_repaint();
+        }
+    }
     if let Some(size) = m.size {
         at.x = at.x.min(screen.max.x - size.x - 6.0).max(screen.min.x + 6.0);
         at.y = at.y.min(screen.max.y - size.y - 6.0).max(screen.min.y + 6.0);
