@@ -23,6 +23,7 @@ pub mod theme;
 mod tools;
 mod viewer;
 mod docs;
+mod rename;
 mod prefs;
 mod widgets;
 mod picklist;

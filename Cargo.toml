@@ -8,6 +8,7 @@ repository = "https://github.com/QutritLogic/qommander"
 homepage = "https://qutrit.se/qommander/"
 
 [dependencies]
+regex-lite = "0.1"
 base64 = "0.23.1"
 blake3 = "1.8.7"
 bzip2 = "0.6.1"
