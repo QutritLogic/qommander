@@ -218,6 +218,7 @@ fn play(app: &mut App, t: f64) {
     let from = ((t * rate) as u64).clamp(start, end.saturating_sub(1).max(start));
     let span = Span { from, start, end, looping };
     v.paused_at = from as f64 / rate;
+    super::music::pause_for_preview(app);
     if let Err(e) = app.handle.state::<Clip>().play(pcm, span) {
         app.error(e);
     }

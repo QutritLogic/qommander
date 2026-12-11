@@ -105,6 +105,15 @@ pub enum Cmd {
     ChecksumVerify,
     GoToFolder,
     Popular,
+    MusicPlay,
+    MusicEnqueue,
+    MusicToggle,
+    MusicNext,
+    MusicPrev,
+    MusicQueue,
+    MusicFull,
+    MusicSpectrum,
+    MusicLevels,
 }
 
 /// One palette row: the command (None for a shortcut that only works in the panels, shown grey),
@@ -189,6 +198,21 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::FocusCmd), "Command line", &[]),
             (Some(Cmd::NameToCmd), "Name to command line", &[]),
             (Some(Cmd::PathToCmd), "Full path to command line", &[]),
+        ],
+    ),
+    (
+        "Music",
+        &[
+            (Some(Cmd::MusicPlay), "Play the selected music (one file: the folder from there on); folders and .m3u playlists too", &[]),
+            (Some(Cmd::MusicEnqueue), "Add the selected music to the queue", &[]),
+            (Some(Cmd::MusicToggle), "Play or pause the music", &[]),
+            (Some(Cmd::MusicNext), "Next track", &[]),
+            (Some(Cmd::MusicPrev), "Previous track (or back to the start)", &[]),
+            (Some(Cmd::MusicQueue), "Show the queue in the other panel", &[]),
+            (Some(Cmd::MusicFull), "Music player: the queue in the whole window (Esc returns)", &[]),
+            (Some(Cmd::MusicSpectrum), "Music player: show or hide the spectrum", &[]),
+            (Some(Cmd::MusicLevels), "Music player: show or hide the level meters and loudness", &[]),
+            (None, "Play a playlist (.m3u, .m3u8)", &["Enter"]),
         ],
     ),
     (
@@ -331,6 +355,13 @@ fn keymap() -> Vec<(Key, Modifiers, Cmd)> {
         (K::K, cs(), ChecksumVerify),
         (K::C, A, GoToFolder),
         (K::ArrowDown, A, Popular),
+        (K::Enter, A, MusicPlay),
+        (K::Q, A, MusicEnqueue),
+        (K::M, A, MusicToggle),
+        (K::N, A, MusicNext),
+        (K::B, A, MusicPrev),
+        (K::Q, Modifiers { alt: true, shift: true, ..Default::default() }, MusicQueue),
+        (K::M, Modifiers { alt: true, shift: true, ..Default::default() }, MusicFull),
     ]
 }
 
@@ -494,6 +525,11 @@ fn open_cursor(app: &mut App) {
         super::tools::verify_file(app, path, r.name);
         return;
     }
+    // A playlist plays in the music player.
+    if super::music::is_playlist(&r.name) && app.tab().archive.is_none() && !fmt::is_remote(&path) {
+        super::music::start(app, vec![path], false, None);
+        return;
+    }
     if fmt::is_remote(&path) && app.tab().archive.is_none() {
         super::servers::edit_remote(app, path, true);
         return;
@@ -574,10 +610,21 @@ pub fn run(app: &mut App, cmd: Cmd) {
         SelBottom => move_cursor(app, isize::MAX, true),
         Open => open_cursor(app),
         Parent => go_parent(app),
+        // In music mode the file panel is hidden: Tab has nowhere to go.
+        SwitchPane if app.music.full => {}
         SwitchPane => {
             let o = app.other();
             app.set_active(o);
         }
+        MusicPlay => super::music::play_selection(app, false),
+        MusicEnqueue => super::music::play_selection(app, true),
+        MusicToggle => super::music::toggle(app),
+        MusicNext => super::music::next(app),
+        MusicPrev => super::music::prev(app),
+        MusicQueue => super::music::toggle_queue(app, None),
+        MusicFull => super::music::toggle_full(app),
+        MusicSpectrum => super::music::toggle_analysis(app, true),
+        MusicLevels => super::music::toggle_analysis(app, false),
         Back => go_history(app, -1),
         Forward => go_history(app, 1),
         Home => app.load_dir(a, "~".into(), LoadOpts::default()),
@@ -764,6 +811,9 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         QuickView => {
             let o = app.other();
+            if app.panes[o].queue_view {
+                super::music::toggle_queue(app, Some(false));
+            }
             app.panes[o].quick_view = !app.panes[o].quick_view;
             app.quick.stale = true;
         }

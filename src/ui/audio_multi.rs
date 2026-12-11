@@ -208,6 +208,7 @@ fn play_row(app: &mut App, i: usize, t: f64) {
     m.paused_at = t;
     let span = Span { from, start: 0, end: frames, looping };
     // The playing row keeps its samples for the clip; the clip holds its own reference.
+    super::music::pause_for_preview(app);
     if let Err(e) = app.handle.state::<Clip>().play(pcm, span) {
         app.error(e);
     }

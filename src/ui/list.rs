@@ -19,6 +19,15 @@ const GAP: f32 = 8.0;
 /// Both panels side by side, with the splitter between them.
 pub fn draw_panes(app: &mut App, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
     let full = ui.available_rect_before_wrap();
+    // Music mode: only the queue's panel, over the whole width.
+    if app.music.full
+        && let Some(pi) = app.panes.iter().position(|p| p.queue_view)
+    {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full).id_salt(("pane", pi)));
+        draw_pane(app, &mut child, pi, cmds);
+        ui.allocate_rect(full, Sense::hover());
+        return;
+    }
     let split = app.settings.split.clamp(0.15, 0.85);
     let gap = 6.0;
     let left_w = ((full.width() - gap) * split).round();
@@ -53,7 +62,9 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
     let theme = app.theme.clone();
     let active = app.active == pi;
     let rect = ui.max_rect();
-    ui.painter().rect(rect, 8.0, theme.pane, Stroke::new(1.0, if active { theme.accent } else { theme.border }), egui::StrokeKind::Inside);
+    let full = app.music.full && app.panes[pi].queue_view;
+    let frame = if active && !full { theme.accent } else { theme.border };
+    ui.painter().rect(rect, 8.0, theme.pane, Stroke::new(1.0, frame), egui::StrokeKind::Inside);
     // Any click in the panel makes it the active one (quick view excepted: it shows the other's file).
     if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !app.panes[pi].quick_view {
         app.set_active(pi);
@@ -63,8 +74,22 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
     ui.set_clip_rect(inner);
     ui.spacing_mut().item_spacing.y = 0.0;
 
-    tab_bar(app, &mut ui, pi, &theme);
-    path_bar(app, &mut ui, pi, &theme);
+    if !full {
+        tab_bar(app, &mut ui, pi, &theme);
+        path_bar(app, &mut ui, pi, &theme);
+    }
+    if app.panes[pi].queue_view {
+        let avail = ui.available_rect_before_wrap();
+        let status_h = 22.0;
+        let list_rect = Rect::from_min_max(avail.min, pos2(avail.max.x, avail.max.y - status_h));
+        let status_rect = Rect::from_min_max(pos2(avail.min.x, avail.max.y - status_h), avail.max);
+        // Inside 0.39.0's .qview, padded 10 px.
+        let mut q = ui.new_child(egui::UiBuilder::new().max_rect(list_rect.shrink(10.0)));
+        q.set_clip_rect(list_rect);
+        super::music::draw_queue(app, &mut q, pi);
+        status_line(&ui, status_rect, &theme, &super::music::queue_status(app));
+        return;
+    }
     if app.panes[pi].filter_open || app.panes[pi].filter_editing || !app.panes[pi].tab().filter.is_empty() {
         filter_bar(app, &mut ui, pi, &theme);
     }
@@ -734,6 +759,8 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
 struct MenuInfo {
     /// One entry (the cursor's, or the one selected), and whether it is a folder.
     one: Option<bool>,
+    /// Music files, playlists or folders (their music) on this computer.
+    music: bool,
     archive: bool,
     sum_file: bool,
 }
@@ -747,6 +774,9 @@ impl MenuInfo {
         };
         MenuInfo {
             one: one.as_ref().map(|r| r.is_dir),
+            music: t.archive.is_none()
+                && !fmt::is_remote(&t.path)
+                && t.targets().iter().any(|r| !r.up && (r.is_dir || super::music::is_music(&r.name) || super::music::is_playlist(&r.name))),
             archive: one.as_ref().is_some_and(|r| !r.is_dir && crate::archive::kind_of(&r.name).is_some()),
             sum_file: one.as_ref().is_some_and(|r| !r.is_dir && super::tools::sum_of_name(&r.name).is_some()),
         }
@@ -770,6 +800,11 @@ fn row_menu(m: &MenuInfo, pi: usize, at: Pos2) -> super::menu::Menu {
     }
     menu.cmd("View", "F3", Cmd::View);
     menu.cmd("Edit", "F4", Cmd::Edit);
+    if m.music {
+        menu.sep();
+        menu.cmd("Play", "Alt+Enter", Cmd::MusicPlay);
+        menu.cmd("Add to queue", "Alt+Q", Cmd::MusicEnqueue);
+    }
     menu.sep();
     menu.cmd("Copy to other panel…", "F5", Cmd::Copy);
     menu.cmd("Move to other panel…", "F6", Cmd::Move);

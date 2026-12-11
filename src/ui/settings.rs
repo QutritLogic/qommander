@@ -189,18 +189,20 @@ pub fn save(stored: &Stored) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
-/// The state the web UI (0.39 and older) kept in WebKitGTK's page storage: an SQLite file in
-/// ~/.local/share/se.qutrit.qommander/localstorage, values stored as UTF-16. Read only.
-fn migrate() -> Option<String> {
+/// One value of the web UI's page storage (see `migrate`).
+pub fn read_web_key(key: &str) -> Option<String> {
     let dir = dirs::data_dir()?.join("se.qutrit.qommander").join("localstorage");
     let db = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "localstorage"))?;
     let conn = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let read = |key: &str| -> Option<String> {
-        let bytes: Vec<u8> = conn.query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |r| r.get(0)).ok()?;
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        String::from_utf16(&units).ok()
-    };
-    let text = read("qommander-state").or_else(|| read("xcommander-state"))?;
+    let bytes: Vec<u8> = conn.query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |r| r.get(0)).ok()?;
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    String::from_utf16(&units).ok()
+}
+
+/// The state the web UI (0.39 and older) kept in WebKitGTK's page storage: an SQLite file in
+/// ~/.local/share/se.qutrit.qommander/localstorage, values stored as UTF-16. Read only.
+fn migrate() -> Option<String> {
+    let text = read_web_key("qommander-state").or_else(|| read_web_key("xcommander-state"))?;
     serde_json::from_str::<Value>(&text).ok()?;
     Some(text)
 }

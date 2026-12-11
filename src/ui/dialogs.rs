@@ -280,8 +280,11 @@ pub(super) fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, _theme: &super:
 
 /// A field's label: small and muted, 3 px above the field.
 pub(super) fn field_label(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.0), egui::Sense::hover());
-    let g = ui.painter().layout(text.to_string(), egui::FontId::proportional(12.0), theme.muted, r.width());
+    // 17 px a line; a long label (a path) wraps onto more lines.
+    let w = ui.available_width();
+    let g = ui.painter().layout(text.to_string(), egui::FontId::proportional(12.0), theme.muted, w);
+    let lines = g.rows.len().max(1) as f32;
+    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 17.0 * lines), egui::Sense::hover());
     ui.painter().galley(egui::pos2(r.min.x, r.center().y - g.size().y / 2.0), g, theme.muted);
 }
 

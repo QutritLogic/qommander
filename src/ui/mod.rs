@@ -26,6 +26,7 @@ mod prefs;
 mod widgets;
 mod picklist;
 mod menu;
+mod music;
 
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;
@@ -77,6 +78,7 @@ pub struct App {
     pub dialogs: Vec<Dialog>,
     /// The open pop-up menu (row, tab, Places).
     pub menu: Option<menu::Menu>,
+    pub music: music::Music,
     /// Where Places opens for each panel: under its ☰ button, under its path.
     pub anchors: [[egui::Pos2; 2]; 2],
     pub viewer: Option<viewer::Viewer>,
@@ -144,6 +146,7 @@ impl App {
             toasts: Vec::new(),
             dialogs: Vec::new(),
             menu: None,
+            music: music::Music::default(),
             anchors: [[egui::Pos2::ZERO; 2]; 2],
             viewer: None,
             quick: viewer::Quick::default(),
@@ -183,6 +186,7 @@ impl App {
             let opts = LoadOpts { focus: if i == active { focus.clone() } else { None }, silent: true, ..Default::default() };
             app.load_dir_or_home(i, path, opts);
         }
+        music::init(&mut app);
         app
     }
 
@@ -525,6 +529,7 @@ impl App {
                 }
             }
             "themes-changed" => self.reload_themes(),
+            "player-track" | "player-position" | "player-ended" | "player-error" | "player-meter" | "mpris" => music::event(self, &e.name, &e.payload),
             "search-result" | "search-done" => finders::search_event(self, &e.name, &e.payload),
             "remote-edit" => servers::remote_edit_event(self, &e.payload),
             "checksum-progress" | "checksum-done" => tools::checksum_event(self, &e.name, &e.payload),
@@ -567,6 +572,9 @@ impl App {
         // An open menu takes the keys (Esc closes it).
         if typing || !self.dialogs.is_empty() || self.viewer.is_some() || self.menu.is_some() || egui::Popup::is_any_open(ctx) {
             return cmds;
+        }
+        if self.pane().queue_view {
+            return music::queue_keys(self, ctx);
         }
         let events = ctx.input(|i| i.events.clone());
         let mut consumed = Vec::new();
@@ -878,12 +886,23 @@ impl eframe::App for App {
             });
         let r = top.response.rect;
         ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, border));
-        egui::Panel::bottom("fkeys").show_separator_line(false).frame(bar(egui::Margin { left: 6, right: 6, top: 0, bottom: 6 })).show(ui, |ui| {
-            self.fkeys(ui, &mut cmds);
-        });
-        egui::Panel::bottom("cmdline").show_separator_line(false).frame(bar(egui::Margin { left: 8, right: 8, top: 0, bottom: 4 })).show(ui, |ui| {
-            self.command_line(ui);
-        });
+        // Music mode: the queue's panel takes the window, the command line and keys step aside.
+        let full = self.music.full && self.panes.iter().any(|p| p.queue_view);
+        if !full {
+            egui::Panel::bottom("fkeys").show_separator_line(false).frame(bar(egui::Margin { left: 6, right: 6, top: 0, bottom: 6 })).show(ui, |ui| {
+                self.fkeys(ui, &mut cmds);
+            });
+            egui::Panel::bottom("cmdline").show_separator_line(false).frame(bar(egui::Margin { left: 8, right: 8, top: 0, bottom: 4 })).show(ui, |ui| {
+                self.command_line(ui);
+            });
+        }
+        // The music bar (#music), above the command line: margin 0 8 6 (8 below in music mode).
+        if self.music.active() {
+            let m = egui::Margin { left: 8, right: 8, top: 0, bottom: if full { 8 } else { 6 } };
+            egui::Panel::bottom("music").show_separator_line(false).frame(bar(m)).show(ui, |ui| {
+                music::bar(self, ui);
+            });
+        }
         egui::CentralPanel::default().frame(bar(egui::Margin::same(6))).show(ui, |ui| {
             list::draw_panes(self, ui, &mut cmds);
         });
@@ -905,6 +924,8 @@ impl eframe::App for App {
             viewer::update_quick(self);
         }
         self.update_title(&ctx);
+        music::sync_mpris(self, false);
+        music::flush(self, false);
 
         if let Some(t) = self.dirty
             && t.elapsed() > Duration::from_millis(400)
@@ -941,6 +962,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        music::exit(self);
         self.save_now();
         self.handle.state::<crate::recorder::Recorder>().shut();
         self.handle.state::<crate::player::Player>().shut();
