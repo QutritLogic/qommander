@@ -284,35 +284,32 @@ pub(super) fn peaks(pcm: &Pcm, s0: f64, s1: f64, columns: usize) -> Vec<Vec<(f32
         .collect()
 }
 
-/// Width and gap of a waveform bar, in points.
-const BAR: f32 = 3.0;
-const BAR_GAP: f32 = 2.0;
-
-/// How many bars fit across `width` points.
-pub(super) fn bar_count(width: f32) -> usize {
-    (((width + BAR_GAP) / (BAR + BAR_GAP)).floor() as usize).max(1)
+/// How many columns a waveform `width` points wide has: one per physical pixel, as 0.39.0 drew it.
+pub(super) fn column_count(ctx: &egui::Context, width: f32) -> usize {
+    ((width * ctx.pixels_per_point()).round() as usize).max(1)
 }
 
-/// A lane of a waveform as separate bars, one per (min, max, rms) of `bars`, which has
-/// `bar_count(lane width)` of them: the peaks faint, the RMS core solid, in `played`
-/// up to `played_x` and `rest` after. The edges sit on whole pixels, so no seams show.
-pub(super) fn draw_bars(painter: &egui::Painter, left: f32, mid: f32, k: f32, bars: &[(f32, f32, f32)], played_x: f32, played: Color32, rest: Color32) {
+/// A lane of a waveform, one column per physical pixel from `cols` (min, max, rms, of
+/// `column_count` of them): the peaks at 40 %, the RMS core solid, in `played` up to
+/// `played_x` and `rest` after. One mesh without feathering, so neighbours leave no seams.
+pub(super) fn draw_columns(painter: &egui::Painter, left: f32, mid: f32, amp: f32, cols: &[(f32, f32, f32)], played_x: f32, played: Color32, rest: Color32) {
     let ppp = painter.ctx().pixels_per_point();
-    let snap = |v: f32| (v * ppp).round() / ppp;
     let px = 1.0 / ppp;
-    for (i, &(lo, hi, rms)) in bars.iter().enumerate() {
-        let x0 = snap(left + i as f32 * (BAR + BAR_GAP));
-        let x1 = snap(left + i as f32 * (BAR + BAR_GAP) + BAR).max(x0 + px);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let left = snap(left);
+    let mut mesh = egui::Mesh::default();
+    for (i, &(lo, hi, rms)) in cols.iter().enumerate() {
+        let x0 = left + i as f32 * px;
         let col = if x0 < played_x { played } else { rest };
         let (hi, lo) = (hi.clamp(-1.0, 1.0), lo.clamp(-1.0, 1.0));
-        let top = snap(mid - hi * k);
-        let bottom = snap(mid - lo * k).max(top + px);
-        painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, top..=bottom), 0.0, col.gamma_multiply(0.4));
-        let (ct, cb) = (snap(mid - rms.min(hi) * k), snap(mid + rms.min(-lo) * k));
-        if cb > ct {
-            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, ct..=cb), 0.0, col);
+        for core in [false, true] {
+            let (t, b) = if core { (rms.min(hi), (-rms).max(lo)) } else { (hi, lo) };
+            let top = snap(mid - t * amp);
+            let bottom = snap(mid - b * amp).max(top + px);
+            mesh.add_colored_rect(Rect::from_x_y_ranges(x0..=x0 + px, top..=bottom), if core { col } else { col.gamma_multiply(0.4) });
         }
     }
+    painter.add(mesh);
 }
 
 pub(super) fn fmt_time(t: f64) -> String {
@@ -480,8 +477,9 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                 painter.text(rect.center(), egui::Align2::CENTER_CENTER, n, FontId::proportional(12.0), theme.muted);
             }
         } else {
-            if v.peaks.as_ref().is_none_or(|(k, _)| *k != key) {
-                v.peaks = Some((key, peaks(&pcm, s * rate, e * rate, bar_count(rect.width()))));
+            let n = column_count(ui.ctx(), rect.width());
+            if v.peaks.as_ref().is_none_or(|(k, l)| *k != key || l.first().is_some_and(|c| c.len() != n)) {
+                v.peaks = Some((key, peaks(&pcm, s * rate, e * rate, n)));
             }
             let lanes = &v.peaks.as_ref().unwrap().1;
             let lane_h = rect.height() / lanes.len().max(1) as f32;
@@ -510,7 +508,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                     continue;
                 }
                 let played_x = if started { px } else { rect.left() };
-                draw_bars(&painter, rect.left(), mid, k, lane, played_x, theme.accent, theme.fade(theme.text, 0.45));
+                draw_columns(&painter, rect.left(), mid, lane_h / 2.0 - 2.0, lane, played_x, theme.accent, theme.fade(theme.text, 0.45));
             }
         }
     } else {
@@ -971,6 +969,5 @@ mod tests {
         assert_eq!(lohi(peaks(&pcm, 0.0, 4.0, 2)), vec![(0.0, 0.5), (-0.25, 1.0)]);
         assert_eq!(lohi(peaks(&pcm, 1.0, 3.0, 2)), vec![(0.0, 0.5), (-0.25, 0.5)]);
         assert!((peaks(&pcm, 0.0, 4.0, 2)[0][0].2 - 0.125f32.sqrt()).abs() < 1e-6);
-        assert_eq!(bar_count(298.0), 60);
     }
 }
