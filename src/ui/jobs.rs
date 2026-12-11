@@ -314,7 +314,9 @@ fn speed(j: &Job) -> Option<f64> {
 /// The jobs panel, as 0.39.0 draws it: cards at the lower right, 400 px wide, 8 px apart. Each
 /// has what it does and its buttons (↑↓ while queued, pause, cancel), a bar, the counts and the
 /// speed, a graph of the speed, and the file it is on.
-pub fn draw(app: &mut App, ctx: &egui::Context) {
+/// `music_top`: where the music bar starts, when it shows; the cards stay above it, so its
+/// buttons can still be reached.
+pub fn draw(app: &mut App, ctx: &egui::Context, music_top: Option<f32>) {
     if app.jobs.jobs.is_empty() {
         return;
     }
@@ -329,7 +331,8 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(89) });
-    egui::Area::new(egui::Id::unique("jobs")).anchor(egui::Align2::RIGHT_BOTTOM, [-14.0, -80.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+    let lift = music_top.map_or(80.0, |top| (screen.bottom() - top + 8.0).max(80.0));
+    egui::Area::new(egui::Id::unique("jobs")).anchor(egui::Align2::RIGHT_BOTTOM, [-14.0, -lift]).order(egui::Order::Foreground).show(ctx, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         for j in &app.jobs.jobs {
             frame.show(ui, |ui| {
