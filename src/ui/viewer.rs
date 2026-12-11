@@ -401,7 +401,7 @@ fn text_rows(ui: &mut egui::Ui, theme: &Theme, n: usize, numbers: bool, wrap: bo
         if step != 0.0 {
             let sid = ui.scope_id().with(id).with("offset");
             let cur: f32 = ui.data(|d| d.get_temp(sid)).unwrap_or(0.0);
-            let max = (n as f32 * row_h - ui.available_height()).max(0.0);
+            let max = (n as f32 * row_h + 20.0 - ui.available_height()).max(0.0);
             let to = (if step == f32::MIN {
                 0.0
             } else if step == f32::MAX {
@@ -446,12 +446,15 @@ fn text_rows(ui: &mut egui::Ui, theme: &Theme, n: usize, numbers: bool, wrap: bo
             ui.add_space(10.0);
         })
     } else {
-        area.show_rows(ui, row_h, n, |ui, range| {
+        // Only the lines in view are laid out; the content is exactly the lines plus the
+        // 10 px padding above and below (egui's show_rows would count item spacing in).
+        area.show_viewport(ui, |ui, view| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if range.start == 0 {
-                ui.add_space(10.0);
-            }
-            for i in range {
+            ui.set_min_height(n as f32 * row_h + 20.0);
+            let first = (((view.min.y - 10.0) / row_h).floor().max(0.0) as usize).min(n);
+            let last = ((((view.max.y - 10.0) / row_h).ceil().max(0.0)) as usize + 1).min(n);
+            ui.add_space(10.0 + first as f32 * row_h);
+            for i in first..last {
                 draw_line(ui, i);
             }
         })
