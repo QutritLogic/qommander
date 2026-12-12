@@ -74,7 +74,7 @@ impl Clip {
         self.stop();
         let channels = pcm.channels.len().clamp(1, 8);
         let child = Command::new("pw-cat")
-            .args(["--playback", "--format", "f32", "--latency", "60ms", "--media-category", "Playback", "--media-role", "Music"])
+            .args(["--playback", "--raw", "--format", "f32", "--latency", "60ms", "--media-category", "Playback", "--media-role", "Music"])
             .args(["--rate", &pcm.rate.to_string(), "--channels", &channels.to_string(), "-P", "{ media.name = \"Qommander quick view\" }", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

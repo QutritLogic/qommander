@@ -261,7 +261,7 @@ impl Shaper {
 impl Output {
     fn open(rate: u32, channels: usize, volume: f32) -> Result<Output, String> {
         let mut child = Command::new("pw-cat")
-            .args(["--playback", "--format", "f32", "--latency", "100ms", "--media-category", "Playback", "--media-role", "Music"])
+            .args(["--playback", "--raw", "--format", "f32", "--latency", "100ms", "--media-category", "Playback", "--media-role", "Music"])
             .args(["--rate", &rate.to_string(), "--channels", &channels.to_string(), "-P", "{ media.name = \"Qommander music\" }", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
