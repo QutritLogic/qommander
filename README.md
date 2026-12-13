@@ -45,7 +45,8 @@ jobs queue per disk.</td>
 
 ## Install
 
-Download the `.deb` (Ubuntu, Mint, Debian) or the AppImage (other distributions) from
+Download the `.deb` (Ubuntu, Mint, Debian), the Arch package (Arch, Omarchy) or the AppImage (other
+distributions) from
 **[qutrit.se/qommander](https://qutrit.se/qommander/#download)**, or build it from source as described under
 [Development](#development).
 
@@ -265,6 +266,17 @@ Nemo offers **Open With → Qommander** plus the two right-click actions above. 
 (`xdg-mime default qommander.desktop inode/directory`). An AppImage can be built with
 `packaging/build-appimage.sh` (needs [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) and its appimage plugin).
 
+### Install as an Arch package
+
+```bash
+cd packaging/arch && makepkg -f   # → packaging/arch/qommander-<version>-1-x86_64.pkg.tar.zst
+sudo pacman -U qommander-<version>-1-x86_64.pkg.tar.zst
+```
+
+The PKGBUILD builds this source tree and installs the same files as the `.deb`. Build it on an up-to-date
+Arch system, since the package links against that system's libraries. `makepkg` writes the version from
+`Cargo.toml` into `pkgver` in the PKGBUILD.
+
 `qommander <folder>` (or a `file://` URI, or a file path, which opens its folder with the cursor on it) opens that
 location in the active panel.
 
@@ -309,6 +321,7 @@ icons/
 packaging/
   qommander.desktop   menu entry template used by the packages
   build-deb.sh, build-appimage.sh   the .deb and the AppImage
+  arch/PKGBUILD       the Arch package
   fonts/              the Ubuntu fonts, installed for systems without them
 docs/
   user-guide.typ, img/ the user guide (Typst) and its screenshots; build.sh writes resources/user-guide.pdf
@@ -337,7 +350,7 @@ licence isn't on the accepted list in `licenses/about.toml`.
 
 ### Releasing
 
-`packaging/build-deb.sh` makes the `.deb` and `packaging/build-appimage.sh` the AppImage. They are published on qutrit.se with `publish-qommander.sh` in the website repository.
+`packaging/build-deb.sh` makes the `.deb`, `packaging/build-appimage.sh` the AppImage and `packaging/arch/PKGBUILD` the Arch package (on Arch). They are published on qutrit.se with `publish-qommander.sh` in the website repository.
 
 ## Licence
 

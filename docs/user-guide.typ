@@ -151,7 +151,13 @@ Qommander replaces xcommander and keeps its settings.
   sudo apt install ./qommander_<version>_amd64.deb
   ```
 
-/ Other Linux: Fedora 40, Arch, openSUSE Tumbleweed and other 64-bit distributions from 2024 on. Download the
+/ Arch Linux: Arch, Omarchy, EndeavourOS, Manjaro, 64-bit. Install the `.pkg.tar.zst` package from a terminal
+  in the folder you downloaded it to, then start Qommander from the applications menu:
+  ```sh
+  sudo pacman -U qommander-<version>-1-x86_64.pkg.tar.zst
+  ```
+
+/ Other Linux: Fedora 40, openSUSE Tumbleweed and other 64-bit distributions from 2024 on. Download the
   AppImage, make it executable and start it; nothing is installed. If it doesn't start, install FUSE 2
   (`libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
   ```sh
@@ -159,7 +165,7 @@ Qommander replaces xcommander and keeps its settings.
   ./qommander_<version>_x86_64.AppImage
   ```
 
-The `.deb` package also adds *Open in Qommander* to the right-click menu of folders in Nemo, the file manager
+The `.deb` and Arch packages also add *Open in Qommander* to the right-click menu of folders in Nemo, the file manager
 of Linux Mint. If Qommander is already running, a folder you open this way, or with `qommander <folder>`
 in a terminal, opens as a new tab in the running window.
 

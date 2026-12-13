@@ -1,0 +1,64 @@
+# Copyright (C) 2026 Daniel Sandberg
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Arch Linux package (Arch, Omarchy, EndeavourOS, Manjaro), built from this source tree.
+# It installs the same files as packaging/build-deb.sh. Build it on an up-to-date Arch system:
+#   cd packaging/arch && makepkg -f
+pkgname=qommander
+pkgver=0.40.1
+pkgrel=1
+pkgdesc="Keyboard-driven dual-pane file manager"
+arch=('x86_64')
+url="https://qutrit.se/qommander/"
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxkbcommon'
+         'libxkbcommon-x11' 'sqlite' 'xz' 'hicolor-icon-theme')
+optdepends=('wayland: native Wayland windows'
+            'pipewire: audio playback and recording in quick view'
+            '7zip: 7z, RAR and ISO archives'
+            'udisks2: mounting drives')
+makedepends=('cargo')
+options=('!lto' '!debug')
+
+_repo="$(realpath "$startdir/../..")"
+
+# The version of the app, from Cargo.toml.
+pkgver() {
+  sed -n 's/^version = "\(.*\)"/\1/p' "$_repo/Cargo.toml" | head -1
+}
+
+build() {
+  cd "$_repo"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$_repo"
+  install -Dm755 target/release/qommander "$pkgdir/usr/bin/qommander"
+
+  local icons="$pkgdir/usr/share/icons/hicolor" png size
+  for png in icons/[0-9]*x[0-9]*.png; do
+    size=$(basename "$png" .png)
+    install -Dm644 "$png" "$icons/$size/apps/qommander.png"
+  done
+  install -Dm644 icons/icon.png "$icons/512x512/apps/qommander.png"
+  install -Dm644 icons/qommander.svg "$icons/scalable/apps/qommander.svg"
+
+  install -d "$pkgdir/usr/share/applications"
+  sed -e "s|{{comment}}|$pkgdesc|" -e "s|{{exec}}|qommander|" -e 's/{{icon}}/qommander/' \
+    packaging/qommander.desktop > "$pkgdir/usr/share/applications/qommander.desktop"
+
+  local action
+  for action in packaging/*.nemo_action; do
+    install -Dm644 "$action" "$pkgdir/usr/share/nemo/actions/$(basename "$action")"
+  done
+
+  local doc="$pkgdir/usr/share/doc/qommander" f
+  for f in LICENSE DISCLAIMER.md THIRD-PARTY-NOTICES.md; do install -Dm644 "$f" "$doc/$f"; done
+  install -Dm644 licenses/rust.md "$doc/licenses/rust.md"
+  install -Dm644 licenses/syntaxes.md "$doc/licenses/syntaxes.md"
+  install -Dm644 resources/user-guide.pdf "$doc/user-guide.pdf"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  # The Ubuntu fonts, used only where the system has none of its own (see THIRD-PARTY-NOTICES.md).
+  for f in packaging/fonts/*; do install -Dm644 "$f" "$pkgdir/usr/share/qommander/fonts/$(basename "$f")"; done
+}
