@@ -12,7 +12,7 @@ post_install() {
 
 post_upgrade() {
   # Only for an upgrade that brings the icons for the first time.
-  if [[ $(vercmp "$2" 0.40.3) -lt 0 ]]; then
+  if [[ $(vercmp "$2" 0.41.0) -lt 0 ]]; then
     _omarchy_icons
   fi
 }
