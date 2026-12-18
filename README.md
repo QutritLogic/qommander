@@ -277,6 +277,11 @@ The PKGBUILD builds this source tree and installs the same files as the `.deb`. 
 Arch system, since the package links against that system's libraries. `makepkg` writes the version from
 `Cargo.toml` into `pkgver` in the PKGBUILD.
 
+`packaging/aur/` is the same package for the AUR: it builds a release's source from GitHub instead. For a
+release, set `pkgver` and `pkgrel=1`, run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO` there, build it
+with `makepkg -f` to check, then commit `PKGBUILD`, `.SRCINFO` and `qommander.install` to the AUR repository
+(`ssh://aur@aur.archlinux.org/qommander.git`).
+
 `qommander <folder>` (or a `file://` URI, or a file path, which opens its folder with the cursor on it) opens that
 location in the active panel.
 
@@ -321,7 +326,8 @@ icons/
 packaging/
   qommander.desktop   menu entry template used by the packages
   build-deb.sh, build-appimage.sh   the .deb and the AppImage
-  arch/PKGBUILD       the Arch package
+  arch/PKGBUILD       the Arch package, built from this source tree
+  aur/                the same for the AUR, built from a release's source (PKGBUILD, .SRCINFO, qommander.install)
   omarchy/icons/      the icon drawn for Omarchy's icon sets (Papercraft, Arcade) in the desktop's theme
   fonts/              the Ubuntu fonts, installed for systems without them
 docs/

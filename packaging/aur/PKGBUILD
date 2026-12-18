@@ -1,0 +1,80 @@
+# Maintainer: Daniel Sandberg <qutritlogic@proton.me>
+#
+# Qommander for the AUR, built from the release's source on GitHub. packaging/arch/PKGBUILD builds
+# a checkout instead; both install the same files. After changing this file, run
+#   makepkg --printsrcinfo > .SRCINFO
+# and copy both to the AUR repository (ssh://aur@aur.archlinux.org/qommander.git).
+
+pkgname=qommander
+pkgver=0.40.2
+pkgrel=1
+pkgdesc="Keyboard-driven dual-pane file manager"
+arch=('x86_64')
+url="https://qutrit.se/qommander/"
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxkbcommon'
+         'libxkbcommon-x11' 'sqlite' 'xz' 'hicolor-icon-theme')
+optdepends=('wayland: native Wayland windows'
+            'pipewire: audio playback and recording in quick view'
+            '7zip: 7z, RAR and ISO archives'
+            'udisks2: mounting drives')
+makedepends=('cargo')
+options=('!lto' '!debug')
+install=qommander.install
+source=("$pkgname-$pkgver.tar.gz::https://github.com/QutritLogic/qommander/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('5691d4994ff5292ff353c8874a48e4f955b8922d8fc44fdeb19871e8cc6addf6')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # Paths of code generated during the build end up in panic messages: not the build folder's.
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build"
+  cargo build --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/qommander "$pkgdir/usr/bin/qommander"
+
+  local icons="$pkgdir/usr/share/icons/hicolor" png size
+  for png in icons/[0-9]*x[0-9]*.png; do
+    size=$(basename "$png" .png)
+    install -Dm644 "$png" "$icons/$size/apps/qommander.png"
+  done
+  install -Dm644 icons/icon.png "$icons/512x512/apps/qommander.png"
+  install -Dm644 icons/qommander.svg "$icons/scalable/apps/qommander.svg"
+  # Omarchy's icon sets draw the icon in the desktop's theme once these are copied to
+  # ~/.config/omarchy/icons (qommander.install says how); a package can't put them there.
+  # Releases before 0.40.3 have none.
+  local set
+  for set in packaging/omarchy/icons/*/; do
+    [[ -f $set/qommander.svg.tpl ]] || continue
+    install -Dm644 "$set/qommander.svg.tpl" "$pkgdir/usr/share/qommander/omarchy/icons/$(basename "$set")/qommander.svg.tpl"
+  done
+
+  install -d "$pkgdir/usr/share/applications"
+  sed -e "s|{{comment}}|$pkgdesc|" -e "s|{{exec}}|qommander|" -e 's/{{icon}}/qommander/' \
+    packaging/qommander.desktop > "$pkgdir/usr/share/applications/qommander.desktop"
+
+  local action
+  for action in packaging/*.nemo_action; do
+    install -Dm644 "$action" "$pkgdir/usr/share/nemo/actions/$(basename "$action")"
+  done
+
+  local doc="$pkgdir/usr/share/doc/qommander" f
+  for f in LICENSE DISCLAIMER.md THIRD-PARTY-NOTICES.md; do install -Dm644 "$f" "$doc/$f"; done
+  install -Dm644 licenses/rust.md "$doc/licenses/rust.md"
+  install -Dm644 licenses/syntaxes.md "$doc/licenses/syntaxes.md"
+  install -Dm644 resources/user-guide.pdf "$doc/user-guide.pdf"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  # The Ubuntu fonts, used only where the system has none of its own (see THIRD-PARTY-NOTICES.md).
+  for f in packaging/fonts/*; do install -Dm644 "$f" "$pkgdir/usr/share/qommander/fonts/$(basename "$f")"; done
+}

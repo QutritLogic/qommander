@@ -1,0 +1,18 @@
+# On Omarchy: how to have the dock draw Qommander's icon in the desktop's theme.
+_omarchy_icons() {
+  [[ -d /usr/share/qommander/omarchy/icons ]] || return 0
+  command -v omarchy-theme-set-icons >/dev/null 2>&1 || return 0
+  echo "On Omarchy, Qommander's icon can follow the theme. Once, as your own user:"
+  echo "  cp -r /usr/share/qommander/omarchy/icons/. ~/.config/omarchy/icons/ && omarchy-theme-set-icons"
+}
+
+post_install() {
+  _omarchy_icons
+}
+
+post_upgrade() {
+  # Only for an upgrade that brings the icons for the first time.
+  if [[ $(vercmp "$2" 0.40.3) -lt 0 ]]; then
+    _omarchy_icons
+  fi
+}
