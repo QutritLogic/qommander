@@ -899,6 +899,16 @@ monospace font on Omarchy, whatever the theme, and changes with it when you pick
 (#ui[Appearance → Font] in the Omarchy menu). Bitmap fonts such as Terminus can't be drawn, so with one of those it
 stays Ubuntu Mono.
 
+Omarchy draws the icons of the apps it knows in the theme's colours. The Arch package brings Qommander's icon
+drawn for Omarchy's Papercraft and Arcade icon sets; copy it to your icons folder once, and it changes with the
+theme from then on:
+```sh
+cp -r /usr/share/qommander/omarchy/icons/. ~/.config/omarchy/icons/
+omarchy-theme-set-icons
+```
+If the icon doesn't change, a copy of the old one from an earlier install may be in the way: delete
+`~/.local/share/icons/hicolor/scalable/apps/qommander.svg` and run the second command again.
+
 #pagebreak(weak: true)
 = Keyboard shortcuts
 

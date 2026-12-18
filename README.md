@@ -322,6 +322,7 @@ packaging/
   qommander.desktop   menu entry template used by the packages
   build-deb.sh, build-appimage.sh   the .deb and the AppImage
   arch/PKGBUILD       the Arch package
+  omarchy/icons/      the icon drawn for Omarchy's icon sets (Papercraft, Arcade) in the desktop's theme
   fonts/              the Ubuntu fonts, installed for systems without them
 docs/
   user-guide.typ, img/ the user guide (Typst) and its screenshots; build.sh writes resources/user-guide.pdf
