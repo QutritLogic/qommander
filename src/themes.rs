@@ -522,6 +522,16 @@ pub fn omarchy_theme() -> Option<UserTheme> {
     omarchy_theme_in(&omarchy_dir())
 }
 
+/// Whether this is the Omarchy desktop: then monospace text uses its font (`fc-match monospace`).
+pub fn is_omarchy() -> bool {
+    omarchy_dir().join("theme").is_dir()
+}
+
+/// The fontconfig file `omarchy-font-set` writes the desktop's monospace font to.
+fn omarchy_fonts_conf() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| crate::fsops::expand("~/.config")).join("fontconfig/fonts.conf")
+}
+
 /// Opens the themes folder in the file manager of the desktop, making it first.
 pub fn open_themes_folder() -> Result<String, String> {
     let dir = themes_dir();
@@ -601,8 +611,9 @@ fn theme_text(name: &str, dark: bool, vars: &HashMap<String, String>) -> String 
 #[derive(Default)]
 pub struct ThemeWatch(std::sync::Mutex<Option<notify::RecommendedWatcher>>);
 
-/// Watches the themes folder (made if missing), and on Omarchy the desktop's theme, and tells
-/// the page when a theme changes. Omarchy writes `theme.generation` once a new theme is in place.
+/// Watches the themes folder (made if missing), and on Omarchy the desktop's theme and font, and
+/// tells the page when a theme or the font changes. Omarchy writes `theme.generation` once a new
+/// theme is in place, and the font to fontconfig's `fonts.conf`.
 pub fn watch(app: &AppHandle) {
     use notify::{RecursiveMode, Watcher};
     let dir = themes_dir();
@@ -611,11 +622,19 @@ pub fn watch(app: &AppHandle) {
     }
     let handle = app.clone();
     let themes = dir.clone();
+    let fonts_conf = omarchy_fonts_conf();
+    let font_file = fonts_conf.clone();
     let Ok(mut watcher) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(e) = res else { return };
+        if e.kind.is_access() {
+            return;
+        }
         let ours = |p: &PathBuf| p.starts_with(&themes) || p.file_name().is_some_and(|n| n == "theme.generation");
-        if !e.kind.is_access() && e.paths.iter().any(ours) {
+        if e.paths.iter().any(ours) {
             let _ = handle.emit("themes-changed", ());
+        }
+        if e.paths.contains(&font_file) {
+            let _ = handle.emit("fonts-changed", ());
         }
     }) else {
         return;
@@ -623,6 +642,12 @@ pub fn watch(app: &AppHandle) {
     let omarchy = omarchy_dir();
     if omarchy.is_dir() {
         let _ = watcher.watch(&omarchy, RecursiveMode::NonRecursive);
+        // The folder, as the file is written anew; made if missing, as omarchy-font-set does.
+        if let Some(fontconfig) = fonts_conf.parent()
+            && std::fs::create_dir_all(fontconfig).is_ok()
+        {
+            let _ = watcher.watch(fontconfig, RecursiveMode::NonRecursive);
+        }
     }
     if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok()
         && let Some(state) = app.try_state::<ThemeWatch>()

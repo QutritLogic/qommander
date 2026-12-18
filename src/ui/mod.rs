@@ -114,6 +114,8 @@ pub struct App {
     dirty: Option<Instant>,
     /// Pending folder reloads from watchers: pane and when.
     reload_at: [Option<Instant>; 2],
+    /// When to load the fonts again after Omarchy's font changed (once its file is written).
+    fonts_at: Option<Instant>,
     load_tokens: u64,
     /// The D-Bus connection that keeps this the only Qommander (see `crate::instance`).
     _instance: Option<zbus::blocking::Connection>,
@@ -181,6 +183,7 @@ impl App {
             cmd_focus: false,
             dirty: None,
             reload_at: [None, None],
+            fonts_at: None,
             load_tokens: 0,
             _instance: instance,
             title: String::new(),
@@ -560,6 +563,7 @@ impl App {
                 }
             }
             "themes-changed" => self.reload_themes(),
+            "fonts-changed" => self.fonts_at = Some(Instant::now() + Duration::from_millis(300)),
             "player-track" | "player-position" | "player-ended" | "player-error" | "player-meter" | "mpris" => music::event(self, &e.name, &e.payload),
             "rec-meter" | "rec-ended" => recorder::event(self, &e.name, &e.payload),
             "search-result" | "search-done" => finders::search_event(self, &e.name, &e.payload),
@@ -921,6 +925,14 @@ impl eframe::App for App {
         finders::close_finished(self);
         servers::finish_dropped(self);
         let now = Instant::now();
+        if let Some(at) = self.fonts_at {
+            if at <= now {
+                self.fonts_at = None;
+                install_fonts(&ctx);
+            } else {
+                ctx.request_repaint_after(at - now);
+            }
+        }
         for pi in 0..2 {
             if let Some(at) = self.reload_at[pi] {
                 if at <= now {
@@ -1101,7 +1113,18 @@ fn install_fonts(ctx: &egui::Context) {
             fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data.clone()).tweak(at(weight))));
         }
     }
-    if let Some(data) =
+    // On Omarchy, the desktop's monospace font (omarchy-font-set), as its terminals and bar use;
+    // not a bitmap font (Terminus), which egui loads but draws nothing with.
+    let outline = |pattern: &str| -> Option<Vec<u8>> {
+        let out = std::process::Command::new("fc-match").args(["-f", "%{outline}\n%{file}", pattern]).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let (outline, file) = text.split_once('\n')?;
+        (outline.trim() == "True").then(|| std::fs::read(file.trim()).ok()).flatten()
+    };
+    let desktop_mono = crate::themes::is_omarchy().then(|| outline("monospace")).flatten();
+    if let Some(data) = desktop_mono {
+        fonts.font_data.insert("mono".into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+    } else if let Some(data) =
         find_family("Ubuntu Mono:style=Regular", "Ubuntu Mono").or_else(|| packaged("UbuntuMono[wght].ttf")).or_else(|| find("DejaVu Sans Mono"))
     {
         fonts.font_data.insert("mono".into(), std::sync::Arc::new(egui::FontData::from_owned(data).tweak(at(400.0))));

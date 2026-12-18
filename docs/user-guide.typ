@@ -894,6 +894,11 @@ light or dark, and the terminal colours for selected files, links and the palett
 from those and made readable, as for kitty themes. A theme without `colors.toml` is read from its `kitty.conf`.
 To keep one theme whatever the desktop uses, pick any theme other than #ui[System].
 
+Text Qommander shows in a monospace font (paths, the command line, the viewer, attributes) uses the desktop's
+monospace font on Omarchy, whatever the theme, and changes with it when you pick another one
+(#ui[Appearance → Font] in the Omarchy menu). Bitmap fonts such as Terminus can't be drawn, so with one of those it
+stays Ubuntu Mono.
+
 #pagebreak(weak: true)
 = Keyboard shortcuts
 
