@@ -4,7 +4,7 @@
 # It installs the same files as packaging/build-deb.sh. Build it on an up-to-date Arch system:
 #   cd packaging/arch && makepkg -f
 pkgname=qommander
-pkgver=0.40.1
+pkgver=0.40.2
 pkgrel=1
 pkgdesc="Keyboard-driven dual-pane file manager"
 arch=('x86_64')
