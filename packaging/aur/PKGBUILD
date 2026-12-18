@@ -6,7 +6,7 @@
 # and copy both to the AUR repository (ssh://aur@aur.archlinux.org/qommander.git).
 
 pkgname=qommander
-pkgver=0.40.2
+pkgver=0.41.0
 pkgrel=1
 pkgdesc="Keyboard-driven dual-pane file manager"
 arch=('x86_64')
@@ -22,7 +22,7 @@ makedepends=('cargo')
 options=('!lto' '!debug')
 install=qommander.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/QutritLogic/qommander/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('5691d4994ff5292ff353c8874a48e4f955b8922d8fc44fdeb19871e8cc6addf6')
+sha256sums=('1b117eb27dcc6d0eb95243a670be1ce64cc0e07665875b2ecc55000fdf1dc9d8')
 
 prepare() {
   cd "$pkgname-$pkgver"
