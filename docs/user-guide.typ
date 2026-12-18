@@ -839,7 +839,8 @@ there when the dialog opened.
 
 #shot("preferences.jpg", [Preferences: the colour themes, with a preview of the one chosen, and zoom.], width: 85%)
 
-/ Appearance: eleven colour themes, among them #ui[System], which follows the desktop's light or dark mode;
+/ Appearance: eleven colour themes, among them #ui[System], which follows the desktop's light or dark mode, and on
+  Omarchy the desktop's theme (@omarchy-theme);
   32 more under #ui[More themes] (15 of them light), made by others for the kitty terminal, with each one's
   author and licence shown when you pick it; and your own (@own-themes). #key("↑") and #key("↓") or a click in the list change the theme at once. #key("F"), or a click on a theme's ☆, makes it a favourite: favourites are listed first. Zoom goes
   from 67 to 250 %. Zoom also works with #key("Ctrl", "+"), #key("Ctrl", "−"), #key("Ctrl", "0") and
@@ -883,6 +884,15 @@ the palette has `red`, `orange`, `green`, `cyan`, `blue`, `purple` and `pink`. C
 `#rgb`. Save the file and Qommander shows the change at once. Colours it mixes are made readable; colours you
 set are kept as they are, and the list notes the ones that are hard to read (text needs a contrast of about
 4.5:1). A file with a mistake is listed with what is wrong, and isn't used.
+
+=== Omarchy's theme <omarchy-theme>
+
+On #link("https://omarchy.org")[Omarchy], #ui[System] uses the desktop's theme and is listed with its name, such
+as #ui[System (Omarchy: Nord)]. When you switch the desktop's theme, Qommander changes with it at once. It
+reads the theme's `colors.toml` in `~/.local/state/omarchy/current/theme`: the background, foreground and accent,
+light or dark, and the terminal colours for selected files, links and the palette. The other colours are mixed
+from those and made readable, as for kitty themes. A theme without `colors.toml` is read from its `kitty.conf`.
+To keep one theme whatever the desktop uses, pick any theme other than #ui[System].
 
 #pagebreak(weak: true)
 = Keyboard shortcuts

@@ -163,9 +163,9 @@ distributions) from
   started, and Ctrl+Shift+J makes the current folder that point
 - Drag the bar between the panels to resize them; double-click it to make them equal
 - Drag and drop between panels (Shift = move), a context menu, and copy/cut/paste between folders
-- 11 colour themes (Preferences: Ctrl+, or **Preferences** in the toolbar): System (follows Mint light/dark), Dracula,
-  Catppuccin Mocha and Latte, Tokyo Night, Gruvbox Dark, One Dark Pro, Rosé Pine, Kanagawa, Everforest Dark
-  and Solarized Dark. Palettes are shared with P12 Librarian; credits are in `THIRD-PARTY-NOTICES.md`
+- 11 colour themes (Preferences: Ctrl+, or **Preferences** in the toolbar): System (follows Mint light/dark, or Omarchy's
+  theme as it switches), Dracula, Catppuccin Mocha and Latte, Tokyo Night, Gruvbox Dark, One Dark Pro, Rosé Pine,
+  Kanagawa, Everforest Dark and Solarized Dark. Palettes are shared with P12 Librarian; credits are in `THIRD-PARTY-NOTICES.md`
 - File colours by name mask (e.g. `*.iso;*.img` in orange), edited under Preferences → File colours; none by default.
   Each theme has seven colours picked for readability with it, which rules use by name, so they follow the theme;
   custom colours stay fixed. Presets fill in rules for common file types, downloads or media. The first matching rule
