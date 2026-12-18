@@ -135,7 +135,7 @@ impl Theme {
         let want = if id == "system" && !system_dark { "system-light" } else { id };
         super::builtin_themes::BUILT_IN.iter().find(|t| t.0 == want).map(|(tid, name, dark, vals)| {
             let id = if *tid == "system-light" { "system" } else { tid };
-            let name = if id == "system" { "System (Mint light or dark)" } else { name };
+            let name = if id == "system" { SYSTEM_NAME } else { name };
             Theme::from_values(id, name, *dark, vals.map(rgb))
         })
     }
@@ -223,25 +223,44 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
+/// The System theme's name where it follows the desktop's light or dark mode.
+const SYSTEM_NAME: &str = "System (Mint light or dark)";
+
 /// Every theme to choose from: (id, name) of the built-in ones, then the bundled and user ones.
 pub struct Catalogue {
     pub user: Vec<crate::themes::UserTheme>,
+    /// On Omarchy, the desktop's current theme, which System follows.
+    pub omarchy: Option<crate::themes::UserTheme>,
 }
 
 impl Catalogue {
     pub fn load() -> Catalogue {
-        Catalogue { user: crate::themes::user_themes() }
+        Catalogue { user: crate::themes::user_themes(), omarchy: crate::themes::omarchy_theme() }
+    }
+
+    /// The System theme's name: "System (Omarchy: Nord)" on Omarchy.
+    pub fn system_name(&self) -> String {
+        match &self.omarchy {
+            Some(t) if t.name.is_empty() => "System (Omarchy)".into(),
+            Some(t) => format!("System (Omarchy: {})", t.name),
+            None => SYSTEM_NAME.into(),
+        }
     }
 
     pub fn names(&self) -> Vec<(String, String)> {
         let built = super::builtin_themes::BUILT_IN.iter().filter(|t| t.0 != "system-light").map(|t| {
-            let name = if t.0 == "system" { "System (Mint light or dark)" } else { t.1 };
-            (t.0.to_string(), name.to_string())
+            let name = if t.0 == "system" { self.system_name() } else { t.1.to_string() };
+            (t.0.to_string(), name)
         });
         built.chain(self.user.iter().filter(|t| t.error.is_none()).map(|t| (t.id.clone(), t.name.clone()))).collect()
     }
 
     pub fn theme(&self, id: &str, system_dark: bool) -> Theme {
+        if id == "system"
+            && let Some(t) = self.omarchy.as_ref().filter(|t| t.error.is_none())
+        {
+            return Theme::from_vars("system", &self.system_name(), t.dark, &t.vars);
+        }
         if let Some(t) = Theme::built_in(id, system_dark) {
             return t;
         }
@@ -283,7 +302,30 @@ mod tests {
         assert!(dark.dark && !light.dark);
         assert_eq!(light.id, "system");
         assert_eq!(hex(dark.accent), "#1f9ede");
-        assert_eq!(Catalogue { user: vec![] }.names().len(), 11);
+        assert_eq!(Catalogue { user: vec![], omarchy: None }.names().len(), 11);
+    }
+
+    #[test]
+    fn system_follows_omarchy() {
+        let nord = crate::themes::UserTheme {
+            id: "system".into(),
+            name: "Nord".into(),
+            file: String::new(),
+            dark: true,
+            vars: vec![("--bg-pane".into(), "#2e3440".into()), ("--accent".into(), "#81a1c1".into())],
+            notes: vec![],
+            error: None,
+            credit: None,
+        };
+        let c = Catalogue { user: vec![], omarchy: Some(nord.clone()) };
+        assert_eq!(c.names()[0], ("system".to_string(), "System (Omarchy: Nord)".to_string()));
+        let t = c.theme("system", false);
+        assert_eq!((t.name.as_str(), t.dark, hex(t.pane), hex(t.accent)), ("System (Omarchy: Nord)", true, "#2e3440".into(), "#81a1c1".into()));
+        // Other themes are kept whatever the desktop uses.
+        assert_eq!(c.theme("dracula", false).id, "dracula");
+        // A theme Qommander can't read: System follows the desktop's light or dark, as elsewhere.
+        let broken = Catalogue { user: vec![], omarchy: Some(crate::themes::UserTheme { error: Some("x".into()), ..nord }) };
+        assert_eq!(hex(broken.theme("system", true).accent), "#1f9ede");
     }
 
     #[test]

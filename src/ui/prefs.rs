@@ -248,8 +248,8 @@ struct Entry {
 fn entries(app: &App) -> Vec<Entry> {
     let favs = &app.settings.theme_favs;
     let built = super::builtin_themes::BUILT_IN.iter().filter(|t| t.0 != "system-light").map(|t| {
-        let name = if t.0 == "system" { "System (Mint light or dark)" } else { t.1 };
-        (t.0.to_string(), name.to_string(), "Themes", false)
+        let name = if t.0 == "system" { app.themes.system_name() } else { t.1.to_string() };
+        (t.0.to_string(), name, "Themes", false)
     });
     let user = app.themes.user.iter().map(|t| {
         let name = if t.error.is_some() { format!("{} (can’t be used)", t.name) } else { t.name.clone() };
@@ -315,7 +315,7 @@ fn appearance(app: &mut App, ui: &mut Ui, p: &mut Prefs, theme: &Theme) -> Outco
     let side = Rect::from_min_max(pos2(list.max.x + 14.0, area.min.y), pos2(area.max.x, area.max.y));
     theme_list(app, ui, p, theme, list, &all);
     let preview_h = preview(ui, side, &app.theme);
-    if let Some(u) = app.themes.user.iter().find(|t| t.id == p.at) {
+    if let Some(u) = app.themes.user.iter().chain(&app.themes.omarchy).find(|t| t.id == p.at) {
         let r = Rect::from_min_max(pos2(side.min.x, side.min.y + preview_h + 10.0), side.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
         child.spacing_mut().item_spacing.y = 6.0;
