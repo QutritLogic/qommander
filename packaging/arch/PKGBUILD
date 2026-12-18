@@ -1,7 +1,8 @@
 # Copyright (C) 2026 Daniel Sandberg
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Arch Linux package (Arch, Omarchy, EndeavourOS, Manjaro), built from this source tree.
-# It installs the same files as packaging/build-deb.sh. Build it on an up-to-date Arch system:
+# It installs the same files as packaging/build-deb.sh, plus Omarchy's icon drawings. Build it on
+# an up-to-date Arch system:
 #   cd packaging/arch && makepkg -f
 pkgname=qommander
 pkgver=0.40.2
@@ -42,6 +43,12 @@ package() {
   done
   install -Dm644 icons/icon.png "$icons/512x512/apps/qommander.png"
   install -Dm644 icons/qommander.svg "$icons/scalable/apps/qommander.svg"
+  # Omarchy's icon sets draw the icon in the desktop's theme once these are copied to
+  # ~/.config/omarchy/icons (the user guide says how); a package can't put them there.
+  local set
+  for set in packaging/omarchy/icons/*/; do
+    install -Dm644 "$set/qommander.svg.tpl" "$pkgdir/usr/share/qommander/omarchy/icons/$(basename "$set")/qommander.svg.tpl"
+  done
 
   install -d "$pkgdir/usr/share/applications"
   sed -e "s|{{comment}}|$pkgdesc|" -e "s|{{exec}}|qommander|" -e 's/{{icon}}/qommander/' \
