@@ -224,7 +224,7 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// The System theme's name where it follows the desktop's light or dark mode.
-const SYSTEM_NAME: &str = "System (Mint light or dark)";
+const SYSTEM_NAME: &str = "System (follows light or dark)";
 
 /// Every theme to choose from: (id, name) of the built-in ones, then the bundled and user ones.
 pub struct Catalogue {

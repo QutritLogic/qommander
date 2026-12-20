@@ -124,7 +124,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, pl: &mut PickList, cmds: &mut Vec<Cmd>) 
                     resp.scroll_to_me(None);
                 }
             }
-            let fg = if it.info { theme.muted } else { theme.text };
+            // A shortcut that only works in the panels reads as normal text (grey would say it
+            // can't be used), with a small "in the panels" note by its keys.
+            let fg = theme.text;
             let mut x = rect.min.x;
             let mut right = rect.max.x - 10.0;
             if grouped {
@@ -153,6 +155,12 @@ pub fn draw(app: &mut App, ui: &mut Ui, pl: &mut PickList, cmds: &mut Vec<Cmd>) 
             } else {
                 for k in it.keys.iter().rev() {
                     right -= paint_kbd(ui, right, cy, k, &theme) + 6.0;
+                }
+                if it.info {
+                    let g = p.layout_no_wrap("in the panels".into(), FontId::proportional(11.0), theme.muted);
+                    right -= g.size().x + 4.0;
+                    p.galley(pos2(right, cy - g.size().y / 2.0), g, theme.muted);
+                    right -= 6.0;
                 }
                 right += 6.0;
             }

@@ -2,10 +2,23 @@
 // Build: docs/build.sh (needs the `typst` CLI). Output goes to resources/user-guide.pdf,
 // which is built into the app and opens with Shift+F1.
 
-#let version = "0.41.0"
-#let accent = rgb("#3d6fd8")
-#let muted = rgb("#6b7380")
-#let soft = rgb("#eef2f8")
+#let version = "0.41.1"
+// Nord (nordtheme.com), as the icon and the QutritLogic mark use it on light backgrounds: Polar Night
+// for text, Snow Storm for fills and rules, Frost #5E81AC for accents (the mark's lit top run), and
+// Aurora for the callouts' stripes. Frost's lighter blues and Aurora green are too pale for text on
+// paper, so they only ever colour bars and stripes.
+#let nord0 = rgb("#2E3440")   // Polar Night: text
+#let nord3 = rgb("#4C566A")   // Polar Night: muted text
+#let nord4 = rgb("#D8DEE9")   // Snow Storm: rules and frames
+#let nord5 = rgb("#E5E9F0")   // Snow Storm: key caps
+#let nord6 = rgb("#ECEFF4")   // Snow Storm: fills
+#let nord8 = rgb("#88C0D0")   // Frost: link underlines
+#let nord10 = rgb("#5E81AC")  // Frost: accent
+#let nord11 = rgb("#BF616A")  // Aurora red
+#let nord14 = rgb("#A3BE8C")  // Aurora green
+#let accent = nord10
+#let muted = nord3
+#let soft = nord6
 
 #set document(title: "Qommander — User Guide", author: "Daniel Sandberg and Claude")
 #set page(
@@ -19,48 +32,81 @@
     ]
   },
 )
-#set text(font: ("Ubuntu", "DejaVu Sans"), size: 10.5pt, lang: "en")
+#set text(font: ("Ubuntu", "DejaVu Sans"), size: 10.5pt, lang: "en", fill: nord0)
 #set par(justify: false, leading: 0.65em, spacing: 1em)
 #show raw: set text(font: ("FiraCode Nerd Font Mono", "Fira Code", "DejaVu Sans Mono"), size: 9.5pt, ligatures: false, discretionary-ligatures: false, features: (calt: 0))
-#show raw.where(block: true): block.with(fill: soft, inset: 8pt, radius: 4pt, width: 100%)
+#set raw(theme: "nord-light.tmTheme")
+#show raw.where(block: true): block.with(fill: soft, stroke: (left: 2pt + nord4), inset: 8pt, radius: (right: 4pt), width: 100%)
 #set heading(numbering: "1.1")
+// A chapter opens as the mark does: a short Frost run above the title, the number in Frost, the
+// title in Polar Night.
 #show heading.where(level: 1): it => {
-  set text(16pt, fill: accent)
-  block(above: 2em, below: 1em, it)
+  set text(16pt, fill: nord0, weight: "bold")
+  block(above: 2.2em, below: 1em, sticky: true, {
+    box(width: 1.6cm, height: 3pt, fill: accent, radius: 1.5pt)
+    v(0.45em)
+    if it.numbering != none {
+      text(fill: accent, counter(heading).display(it.numbering))
+      h(0.6em)
+    }
+    it.body
+  })
 }
-#show heading.where(level: 2): set text(12.5pt)
-#show link: set text(fill: accent)
+#show heading.where(level: 2): it => {
+  set text(12.5pt, fill: nord0, weight: "bold")
+  block(above: 1.6em, below: 0.8em, sticky: true, {
+    if it.numbering != none {
+      text(fill: accent, counter(heading).display(it.numbering))
+      h(0.5em)
+    }
+    it.body
+  })
+}
+#show heading.where(level: 3): set text(11pt, fill: nord0)
+#show link: it => underline(stroke: 0.8pt + nord8, offset: 2pt, text(fill: accent, it))
+#show strong: set text(fill: nord0)
+#set table(stroke: 0.5pt + nord4)
+#show table.cell.where(y: 0): set text(fill: nord0)
+#set list(marker: text(fill: accent, sym.bullet))
+#set enum(numbering: n => text(fill: accent, str(n) + "."))
+#show outline.entry.where(level: 1): it => {
+  set text(fill: nord0, weight: "bold")
+  v(0.4em)
+  it
+}
 
-// A key or key combination.
+// A key or key combination: a Snow Storm cap with a Polar Night label.
 #let key(..keys) = {
   let cap(k) = box(
-    stroke: 0.6pt + muted,
+    fill: nord5,
+    stroke: 0.6pt + nord4,
     inset: (x: 3pt, y: 1.5pt),
     outset: (y: 1.5pt),
     radius: 2pt,
-    text(8.5pt, font: ("FiraCode Nerd Font Mono", "DejaVu Sans Mono"), k),
+    text(8.5pt, fill: nord0, font: ("FiraCode Nerd Font Mono", "DejaVu Sans Mono"), k),
   )
-  keys.pos().map(cap).join([+])
+  keys.pos().map(cap).join(text(fill: muted)[+])
 }
 
 // A button, menu item or field in the app.
-#let ui(label) = text(weight: "bold", label)
+#let ui(label) = text(weight: "bold", fill: nord0, label)
 
-// Highlighted boxes.
-#let callout(title, color, body) = block(
-  fill: color.lighten(88%),
+// Highlighted boxes: Snow Storm, with the colour in a stripe on the left. The titles stay in
+// Polar Night (Aurora green is too pale to read as text), except Important's red.
+#let callout(title, color, title-color, body) = block(
+  fill: soft,
   stroke: (left: 3pt + color),
   inset: (x: 10pt, y: 8pt),
   width: 100%,
   radius: (right: 4pt),
-)[#text(weight: "bold", fill: color, title) \ #body]
-#let tip(body) = callout("Tip", rgb("#2e9e5b"), body)
-#let note(body) = callout("Note", accent, body)
-#let warning(body) = callout("Important", rgb("#d0453a"), body)
+)[#text(weight: "bold", fill: title-color, title) \ #body]
+#let tip(body) = callout("Tip", nord14, nord0, body)
+#let note(body) = callout("Note", accent, nord0, body)
+#let warning(body) = callout("Important", nord11, nord11.darken(15%), body)
 
-// A screenshot with a thin frame.
+// A screenshot with a thin Snow Storm frame.
 #let shot(file, caption, width: 100%) = figure(
-  box(width: width, stroke: 0.6pt + muted.lighten(40%), radius: 3pt, clip: true, image("img/" + file, width: 100%)),
+  box(width: width, stroke: 0.6pt + nord4, radius: 3pt, clip: true, image("img/" + file, width: 100%)),
   caption: caption,
   supplement: none,
   numbering: none,
@@ -93,8 +139,7 @@
     #image("img/lockup-on-light.svg", width: 4.2cm)
     #v(0.5cm)
     #text(9.5pt, fill: muted)[
-      Version #version · December 2026 \
-      Tested on Linux Mint 22 (Cinnamon)
+      Version #version · December 2026
     ]
   ]
 ]
@@ -175,7 +220,8 @@ and `xdg-open` to open files in their programs.
 
 == The first start
 
-The first time Qommander starts, it shows the disclaimer. Read it, tick the box and click #ui[I agree]; or
+The first time Qommander starts, it shows #ui[Before you start]: the gist in three lines, then the full
+disclaimer. Read it, tick the box and click #ui[I agree]; or
 click #ui[Quit] to close it without using it. You are asked again only if the disclaimer changes. You can read
 it again any time from the command palette (#key("F1"), then #ui[Disclaimer]) or from #ui[About Qommander].
 
@@ -185,16 +231,23 @@ it again any time from the command palette (#key("F1"), then #ui[Disclaimer]) or
 
 #shot("main.jpg", [Two panels, the left one with two tabs. Two files are selected on the right (amber).])
 
-- *Toolbar* at the top: refresh, hidden files, back and forward, up, home, and the most used tools.
-  #ui[Preferences] and #ui[?] (the command palette) are on the right.
+- *Toolbar* at the top: refresh, #ui[Hidden] (show hidden files), back and forward, up, home, the most used
+  tools and #ui[● Recorder]. #ui[Preferences] and #ui[?] (the command palette) are on the right.
+  #ui[Hidden], #ui[Quick view] and #ui[● Recorder] are outlined in the accent colour while they're on.
 - *Two panels*, each with its tabs, the folder's path (click it to type a path) and the free space on that drive.
-  The active panel has a coloured frame; #key("Tab") switches panels.
+  The active panel has a coloured frame and a filled cursor; the other panel's cursor is a faint outline.
+  #key("Tab") switches panels.
 - *Columns:* name, extension, size, date and attributes. Click a heading to sort by it, again for the other
   way round. Folders always come first.
-- *Status line* under each panel: how many files and folders are selected, and their size.
+- *Status line* under each panel: how many folders and files there are and their size, or, once you select
+  some, how many of them are selected and their size.
 - *Command line* at the bottom: type a command and press #key("Enter") to run it in the panel's folder.
   `cd folder` changes the panel's folder instead.
-- *Function key bar:* the F-key commands, also clickable.
+- *Function key bar:* the F-key commands from #key("F2") Rename to #key("F10") Exit, also clickable.
+  #key("F8") #ui[Trash] moves to the Trash; #key("Shift", "F8") deletes permanently.
+- *Messages* appear for a few seconds at the bottom of the window. Errors stay longer, and leave a red
+  #ui[⚠] with their number in the toolbar until you look at them. Click it, or choose #ui[Messages] in the
+  command palette, to see the notes and errors of the session; #key("Enter") copies one.
 
 Drag the gap between the panels to resize them; double-click it to make them equal. The layout, tabs and
 settings are restored the next time you start Qommander.
@@ -333,7 +386,7 @@ options, such as `code --wait`), otherwise `xed`, `gnome-text-editor` or `gedit`
 
 == Folder sizes
 
-Folders show `<DIR>` until you ask for their size: #key("Space") on a folder, or #key("Alt", "Shift", "Enter")
+Folders show a dash (#ui[—]) in the size column until you ask for their size: #key("Space") on a folder, or #key("Alt", "Shift", "Enter")
 for every folder in the panel. The status line then adds them up.
 
 == Checksums <checksums>
@@ -422,7 +475,8 @@ archive plays straight from the archive.
 
 / Waveform: one lane per channel. Faint peaks with a solid RMS core, grey until played and coloured once
   played. The mouse wheel zooms around the pointer, down to single samples; #key("Shift")+wheel scrolls; #ui[Fit]
-  shows the whole file again. While playing, the view follows the playhead.
+  shows the whole file again. While playing, the view follows the playhead. #ui[?] beside the buttons under
+  the waveform lists these mouse actions.
 / Playing: click anywhere in the waveform to play from there. #key("Space") or #key("Ctrl", "P") plays or pauses,
   #key("Ctrl", "Shift", "P") loops seamlessly. With #ui[Auto-play] on, each audio file starts playing as soon as
   the cursor reaches it, which is handy for auditioning samples. While audio is shown, #key("Space") doesn't
@@ -481,8 +535,8 @@ the cursor through the files plays each in turn. Deselect the files to go back t
 
 == Recording (Ctrl+Shift+R) <recorder>
 
-#key("Ctrl", "Shift", "R"), or #ui[● Recorder] in the function key bar, turns the *other* panel into a recorder
-(and closes it again; the button turns red while recording). It records what you hear, that is whatever
+#key("Ctrl", "Shift", "R"), or #ui[● Recorder] in the toolbar, turns the *other* panel into a recorder
+(and closes it again; the button reads #ui[● Recording] in red while it records). It records what you hear, that is whatever
 the computer plays to an output, or an input such as a microphone or an audio interface's inputs. Recordings
 go into the folder of the active panel, shown after the name; move around in that panel to choose another
 folder.
@@ -651,15 +705,16 @@ other side or missing there. Copy them over with #key("F5") to bring the two fol
 
 == Multi-rename (Ctrl+M)
 
-#key("Ctrl", "M") renames all selected files by a pattern, with a live preview. Names that would collide are
-marked in red, and #ui[Rename] stays blocked until they're fixed.
+#key("Ctrl", "M"), or #ui[Multi-rename…] in the toolbar, renames all selected files by a pattern, with a live
+preview. Names that would collide are marked in red, and #ui[Rename] stays blocked until they're fixed. The
+codes below are also buttons under the masks: a click puts one into the name mask where the caret is.
 
 #shot("multi-rename.jpg", [Renaming holiday photos by date with a two-digit counter.], width: 85%)
 
 #table(
   columns: (auto, 1fr),
   inset: 5pt,
-  stroke: 0.5pt + muted.lighten(50%),
+  stroke: 0.5pt + nord4,
   table.header([*Mask*], [*Becomes*]),
   [`[N]`], [The old name, without extension.],
   [`[N2-5]` `[N3]` `[N2-]`], [Characters 2 to 5; the 3rd character; from the 2nd on.],
@@ -834,8 +889,8 @@ user menu doesn't work in a panel that shows a server, and file macros can't rea
 
 = Settings
 
-#key("Ctrl", ",") or #ui[Preferences] in the toolbar. Changes apply at once; #ui[Cancel] puts back what was
-there when the dialog opened.
+#key("Ctrl", ",") or #ui[Preferences] in the toolbar. Changes apply at once; #ui[Done] keeps them and
+#ui[Cancel] puts back what was there when the dialog opened.
 
 #shot("preferences.jpg", [Preferences: the colour themes, with a preview of the one chosen, and zoom.], width: 85%)
 

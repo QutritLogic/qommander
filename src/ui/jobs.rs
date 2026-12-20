@@ -396,15 +396,30 @@ pub fn draw(app: &mut App, ctx: &egui::Context, music_top: Option<f32>) {
                 };
                 ui.add_space(6.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 3.0, theme.bg);
                 let fill = if j.state == "paused" { theme.selected } else { theme.accent };
-                ui.painter().rect_filled(egui::Rect::from_min_max(r.min, pos2(r.min.x + r.width() * frac.clamp(0.0, 1.0), r.max.y)), 3.0, fill);
+                let bar = |r: egui::Rect, frac: f32| {
+                    ui.painter().rect_filled(r, 3.0, theme.bg);
+                    ui.painter().rect_filled(egui::Rect::from_min_max(r.min, pos2(r.min.x + r.width() * frac.clamp(0.0, 1.0), r.max.y)), 3.0, fill);
+                };
+                if j.verify && j.total_bytes > 0 {
+                    // Two parts with a gap, copying then verifying, so a finished copy that is
+                    // being checked doesn't read as half done.
+                    let half = (r.width() - 4.0) / 2.0;
+                    let tb = j.total_bytes as f32;
+                    bar(egui::Rect::from_min_size(r.min, vec2(half, r.height())), j.done_bytes as f32 / tb);
+                    bar(egui::Rect::from_min_size(pos2(r.max.x - half, r.min.y), vec2(half, r.height())), j.verified_bytes as f32 / tb);
+                } else {
+                    bar(r, frac);
+                }
                 ui.add_space(4.0);
                 // Counts on the left, speed on the right.
                 let counts = if j.state == "scanning" {
                     format!("{} files · {} so far", fmt::thousands(j.total_files), fmt::size(j.total_bytes))
                 } else {
                     let mut c = format!("{}/{} files · {} of {}", j.done_files, j.total_files, fmt::size(j.done_bytes), fmt::size(j.total_bytes));
+                    if j.verify && j.done_bytes > 0 {
+                        c.push_str(&format!(" · {} verified", fmt::size(j.verified_bytes)));
+                    }
                     if j.failed > 0 {
                         c.push_str(&format!(" · {} failed", j.failed));
                     }
@@ -421,7 +436,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context, music_top: Option<f32>) {
                 if !queued {
                     ui.add_space(4.0);
                     let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::hover());
-                    graph(ui.painter(), g, &j.speeds, theme.accent);
+                    graph(ui.painter(), g, &j.speeds, theme.accent, super::theme::mix(theme.muted, theme.text, 0.35));
                     ui.add_space(2.0);
                 }
                 // The file it is on, 11 px; a long path loses its start.
@@ -457,28 +472,39 @@ pub fn draw(app: &mut App, ctx: &egui::Context, music_top: Option<f32>) {
     }
 }
 
-/// The speed over time: a line in the accent with its area faintly filled.
-fn graph(p: &egui::Painter, r: egui::Rect, values: &[f64], accent: egui::Color32) {
+/// The speed over time, drawn as the QutritLogic mark draws its wave: a stepped line with
+/// rounded joins in a quiet colour, and the highest step in the accent. The samples are averaged
+/// into at most 24 steps so the steps read as steps.
+fn graph(p: &egui::Painter, r: egui::Rect, values: &[f64], accent: egui::Color32, line: egui::Color32) {
     if values.len() < 2 {
         return;
     }
-    let max = values.iter().cloned().fold(0.0, f64::max) * 1.15;
-    let max = if max > 0.0 { max } else { 1.0 };
-    let pts: Vec<egui::Pos2> = values
-        .iter()
-        .enumerate()
-        .map(|(i, v)| pos2(r.min.x + i as f32 / (values.len() - 1) as f32 * r.width(), r.max.y - (*v / max) as f32 * r.height()))
+    let steps = values.len().min(24);
+    let avg: Vec<f64> = (0..steps)
+        .map(|k| {
+            let (a, b) = (k * values.len() / steps, ((k + 1) * values.len() / steps).max(k * values.len() / steps + 1));
+            values[a..b].iter().sum::<f64>() / (b - a) as f64
+        })
         .collect();
-    let mut area = pts.clone();
-    area.push(r.right_bottom());
-    area.push(r.left_bottom());
-    let fill = accent.gamma_multiply(0.18);
-    // Filled as strips, since the area isn't convex.
-    for w in pts.windows(2) {
-        let quad = vec![w[0], w[1], pos2(w[1].x, r.max.y), pos2(w[0].x, r.max.y)];
-        p.add(egui::Shape::convex_polygon(quad, fill, egui::Stroke::NONE));
+    let max = avg.iter().cloned().fold(0.0, f64::max) * 1.15;
+    let max = if max > 0.0 { max } else { 1.0 };
+    let w = r.width() / steps as f32;
+    let y = |v: f64| (r.max.y - 1.0 - (v / max) as f32 * (r.height() - 2.0)).round() + 0.5;
+    let mut pts = Vec::with_capacity(steps * 2);
+    for (k, v) in avg.iter().enumerate() {
+        let x0 = r.min.x + k as f32 * w;
+        pts.push(pos2(x0, y(*v)));
+        pts.push(pos2(x0 + w, y(*v)));
     }
-    p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, accent)));
+    for k in 0..steps {
+        let rect = egui::Rect::from_min_max(pos2(pts[2 * k].x, pts[2 * k].y), pos2(pts[2 * k + 1].x, r.max.y));
+        p.rect_filled(rect, 0.0, accent.gamma_multiply(0.10));
+    }
+    p.add(egui::epaint::PathShape::line(pts.clone(), egui::epaint::PathStroke::new(1.5, line)));
+    // The peak step, as the mark's top bar.
+    if let Some(k) = (0..steps).max_by(|a, b| avg[*a].total_cmp(&avg[*b])) {
+        p.line_segment([pts[2 * k], pts[2 * k + 1]], egui::Stroke::new(2.5, accent));
+    }
 }
 
 /// One line; when too wide, the start gives way to "…".

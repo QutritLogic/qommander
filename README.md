@@ -319,7 +319,8 @@ src/
   watch.rs    per-panel inotify watchers
   legal.rs    built-in user guide, licence and disclaimer; first-start acceptance
 resources/
-  about-splash@2x.png  About dialog splash; user-guide.pdf, built from docs/
+  splash/      the About splash's text as masks, tinted with the theme, and the QutritLogic mark
+  user-guide.pdf  built from docs/
 icons/
   qommander.svg, qommander-small.svg    master icon, and a simplified one for 16–32 px
   16x16.png … 256x256.png, icon.png       PNG renders; icon.png (512 px) is the window icon

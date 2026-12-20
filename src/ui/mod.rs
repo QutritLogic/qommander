@@ -55,6 +55,17 @@ struct Toast {
     until: Instant,
 }
 
+/// A toast kept after it fades, for the message history.
+pub struct Message {
+    pub text: String,
+    pub error: bool,
+    /// Seconds since the epoch.
+    pub at: i64,
+}
+
+/// How many past messages the history keeps.
+const MESSAGES_KEPT: usize = 100;
+
 /// Options for loading a folder.
 #[derive(Default, Clone)]
 pub struct LoadOpts {
@@ -82,6 +93,10 @@ pub struct App {
     themes: Catalogue,
     system_dark: bool,
     toasts: Vec<Toast>,
+    /// Every toast of this session, oldest first, and how many errors came since the history
+    /// was last opened (shown as a mark in the toolbar).
+    pub messages: Vec<Message>,
+    pub unseen_errors: usize,
     pub dialogs: Vec<Dialog>,
     /// The open pop-up menu (row, tab, Places).
     pub menu: Option<menu::Menu>,
@@ -162,6 +177,8 @@ impl App {
             themes,
             system_dark,
             toasts: Vec::new(),
+            messages: Vec::new(),
+            unseen_errors: 0,
             dialogs: Vec::new(),
             menu: None,
             music: music::Music::default(),
@@ -234,11 +251,21 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
-        self.toasts.push(Toast { text: text.into(), error: false, until: Instant::now() + Duration::from_millis(3000) });
+        self.push_toast(text.into(), false, 3000);
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
-        self.toasts.push(Toast { text: text.into(), error: true, until: Instant::now() + Duration::from_millis(6000) });
+        self.push_toast(text.into(), true, 6000);
+    }
+
+    fn push_toast(&mut self, text: String, error: bool, ms: u64) {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        self.messages.push(Message { text: text.clone(), error, at });
+        if self.messages.len() > MESSAGES_KEPT {
+            self.messages.remove(0);
+        }
+        self.unseen_errors += error as usize;
+        self.toasts.push(Toast { text, error, until: Instant::now() + Duration::from_millis(ms) });
     }
 
     pub fn save_soon(&mut self) {
@@ -714,39 +741,64 @@ impl App {
             };
             b(ui, "⟳", "Refresh (Ctrl+R)", Cmd::Refresh, cmds);
             let hidden = self.settings.show_hidden;
-            let dot = egui::Button::new(".*").with_class_if(style::ON, hidden);
+            let dot = egui::Button::new("Hidden").with_class_if(style::ON, hidden);
             if ui.add(dot).on_hover_text("Show hidden files (Ctrl+H)").clicked() {
                 cmds.push(Cmd::ToggleHidden);
             }
             sep(ui);
             b(ui, "←", "Back (Alt+←)", Cmd::Back, cmds);
             b(ui, "→", "Forward (Alt+→)", Cmd::Forward, cmds);
-            b(ui, "↑", "Parent directory (Backspace)", Cmd::Parent, cmds);
-            b(ui, "⌂", "Home (Ctrl+`)", Cmd::Home, cmds);
+            b(ui, "↑", "Parent folder (Backspace)", Cmd::Parent, cmds);
+            b(ui, "⌂", "Home folder (Ctrl+`)", Cmd::Home, cmds);
             sep(ui);
             b(ui, "Find", "Find files (Ctrl+Shift+F / Alt+F7)", Cmd::Search, cmds);
-            b(ui, "Rename…", "Multi-rename tool (Ctrl+M)", Cmd::MultiRename, cmds);
-            b(ui, "Compare", "Compare directories (Shift+F2)", Cmd::Compare, cmds);
-            b(ui, "Quick view", "Quick view (Ctrl+Q)", Cmd::QuickView, cmds);
+            b(ui, "Multi-rename…", "Rename several files by a pattern (Ctrl+M)", Cmd::MultiRename, cmds);
+            b(ui, "Compare", "Compare folders (Shift+F2)", Cmd::Compare, cmds);
+            // A toggle, shown on while either panel shows quick view.
+            let qv = self.panes.iter().any(|p| p.quick_view);
+            if ui.add(egui::Button::new("Quick view").with_class_if(style::ON, qv)).on_hover_text("Quick view (Ctrl+Q)").clicked() {
+                cmds.push(Cmd::QuickView);
+            }
             b(ui, "⇄", "Swap panels (Ctrl+U)", Cmd::Swap, cmds);
-            b(ui, "Terminal", "Terminal here (F9)", Cmd::Terminal, cmds);
+            sep(ui);
+            // The recorder: a red dot, filled while it records, the button on while it's open.
+            let (rec_open, recording, rec_tip) = recorder::fkey(self);
+            // The dot is always red; the word turns red too while it records.
+            let mut job = egui::text::LayoutJob::default();
+            let font = egui::FontId::proportional(13.0);
+            job.append("● ", 0.0, egui::TextFormat::simple(font.clone(), self.theme.danger));
+            let (word, col) = if recording { ("Recording", self.theme.danger) } else { ("Recorder", self.theme.text) };
+            job.append(word, 0.0, egui::TextFormat::simple(font, col));
+            let rec = egui::Button::new(job).with_class_if(style::ON, rec_open);
+            if ui.add(rec).on_hover_text(rec_tip).clicked() {
+                cmds.push(Cmd::Recorder);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 b(ui, "?", "Commands and keyboard shortcuts (F1)", Cmd::Help, cmds);
-                b(ui, "Preferences", "Preferences — themes, zoom, file list, file colours, copy defaults (Ctrl+,)", Cmd::Preferences, cmds);
+                b(ui, "Preferences", "Preferences: themes, zoom, file list, file colours, copy defaults (Ctrl+,)", Cmd::Preferences, cmds);
+                // Errors fade after a few seconds; this mark stays until the history is opened.
+                if self.unseen_errors > 0 {
+                    let n = self.unseen_errors;
+                    let text = egui::RichText::new(format!("⚠ {n}")).color(self.theme.danger);
+                    let tip = if n == 1 { "1 error since you last looked: show messages".to_string() } else { format!("{n} errors since you last looked: show messages") };
+                    if ui.button(text).on_hover_text(tip).clicked() {
+                        cmds.push(Cmd::Messages);
+                    }
+                }
             });
         });
     }
 
     fn fkeys(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let keys = [
+            ("F2", "Rename", "Rename (F2)", Cmd::Rename),
             ("F3", "View", "View (F3)", Cmd::View),
             ("F4", "Edit", "Edit (F4)", Cmd::Edit),
-            ("F5", "Copy", "Copy (F5)", Cmd::Copy),
-            ("F6", "Move", "Move or rename (F6)", Cmd::Move),
-            ("F7", "NewFolder", "New folder (F7)", Cmd::MkDir),
-            ("F8", "Delete", "Delete (F8)", Cmd::Delete),
-            ("F9", "Terminal", "Terminal (F9)", Cmd::Terminal),
-            ("●", "Recorder", "", Cmd::Recorder),
+            ("F5", "Copy", "Copy to the other panel (F5)", Cmd::Copy),
+            ("F6", "Move", "Move to the other panel, or rename (F6)", Cmd::Move),
+            ("F7", "New folder", "New folder (F7)", Cmd::MkDir),
+            ("F8", "Trash", "Move to Trash (F8); Shift+F8 deletes permanently", Cmd::Delete),
+            ("F9", "Terminal", "Terminal here (F9)", Cmd::Terminal),
             ("F10", "Exit", "Exit (F10)", Cmd::Quit),
         ];
         let t = self.theme.clone();
@@ -757,31 +809,22 @@ impl App {
         let w = ((full - gap * (n - 1.0)) / n).floor();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            let (rec_open, recording, rec_tip) = recorder::fkey(self);
             for (k, label, tip, cmd) in keys {
-                let rec = k == "●";
-                let tip = if rec { rec_tip } else { tip };
                 let resp = ui.add_sized([w, 26.0], egui::Button::new("").with_class(style::BOXED)).on_hover_text(tip);
-                // 0.39.0: outlined in the accent while the recorder is open, red while it records.
-                if rec && recording {
-                    ui.painter().rect_filled(resp.rect, 5.0, t.danger);
-                } else if rec && rec_open {
-                    ui.painter().rect_stroke(resp.rect, 5.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-                }
-                let label_col = if rec && recording { t.bg } else { t.text };
+                // Its text is painted, so screen readers get the name here.
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} ({k})")));
                 // The key in its little box (the stylesheet's kbd), then the name.
                 let kbd_font = egui::FontId::monospace(11.0);
-                let key_col = if rec && recording { t.bg } else if rec { t.danger } else { t.muted };
-                let kg = ui.painter().layout_no_wrap(k.to_string(), kbd_font, key_col);
-                let lg = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), label_col);
+                let kg = ui.painter().layout_no_wrap(k.to_string(), kbd_font, t.muted);
+                let lg = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), t.text);
                 let kw = kg.size().x + 8.0;
                 let total = kw + 4.0 + lg.size().x;
                 let x0 = (resp.rect.center().x - total / 2.0).round();
                 let cy = resp.rect.center().y;
                 let kr = egui::Rect::from_min_size(egui::pos2(x0, (cy - 8.0).round()), egui::vec2(kw, 16.0));
                 ui.painter().rect_stroke(kr, 4.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-                ui.painter().galley(egui::pos2(kr.min.x + 4.0, kr.center().y - kg.size().y / 2.0), kg, key_col);
-                ui.painter().galley(egui::pos2(kr.max.x + 4.0, cy - lg.size().y / 2.0), lg, label_col);
+                ui.painter().galley(egui::pos2(kr.min.x + 4.0, kr.center().y - kg.size().y / 2.0), kg, t.muted);
+                ui.painter().galley(egui::pos2(kr.max.x + 4.0, cy - lg.size().y / 2.0), lg, t.text);
                 if resp.clicked() {
                     cmds.push(cmd);
                 }
@@ -845,7 +888,7 @@ impl App {
                 // Tab and Esc stay with the line (completion, clearing) instead of moving focus.
                 .event_filter(egui::EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true })
                 .font(font)
-                .hint_text("Command (Ctrl+E) — runs via sh in the active directory; “cd dir” navigates")
+                .hint_text("Run a command in this folder (Ctrl+E)")
                 .desired_width(f32::INFINITY);
             let r = ui.add(edit);
             if self.cmd_focus {

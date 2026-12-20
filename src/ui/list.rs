@@ -122,7 +122,7 @@ fn draw_pane(app: &mut App, ui: &mut egui::Ui, pi: usize, cmds: &mut Vec<Cmd>) {
         file_list(app, &mut l, pi, &theme, cmds);
         let t = app.panes[pi].tab();
         let s = t.totals();
-        let mut text = format!("{} / {} in {} / {} files, {} / {} folders selected", fmt::size(s[0]), fmt::size(s[1]), s[2], s[3], s[4], s[5]);
+        let mut text = status_text(&s);
         if s[6] > 0 {
             text.push_str(&format!(" · {} hidden by the filter", s[6]));
         }
@@ -628,6 +628,18 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
     let out = scroll.show_viewport(&mut list_ui, |ui, viewport| {
         let total = vec2(ui.available_width(), n as f32 * ROW_H);
         let (area, resp) = ui.allocate_exact_size(total, Sense::click_and_drag());
+        // The rows are painted, so screen readers get the panel and its cursor here.
+        resp.widget_info(|| {
+            let t = app.panes[pi].tab();
+            let at = t.cursor_row().map_or(String::new(), |r| {
+                let kind = if r.up { "parent folder" } else if r.is_dir { "folder" } else { "file" };
+                let name = if r.up { ".." } else { r.name.as_str() };
+                let sel = if t.selected.contains(&r.name) { ", selected" } else { "" };
+                format!(": {name}, {kind}{sel}")
+            });
+            let side = if pi == 0 { "Left" } else { "Right" };
+            egui::WidgetInfo::labeled(egui::Role::ListBox, true, format!("{side} panel, {}{at}", t.path))
+        });
         let first = ((viewport.min.y / ROW_H).floor().max(0.0)) as usize;
         let last = (((viewport.max.y / ROW_H).ceil()) as usize + 1).min(n);
         let t = app.panes[pi].tab();
@@ -678,12 +690,16 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
             let row_rect = Rect::from_min_size(pos2(area.min.x, y), vec2(area.width(), ROW_H));
             let cursor = i == t.cursor;
             if cursor {
+                // The active panel's cursor is the strongest thing in the window: a firm accent
+                // fill and an outline that phases but never goes below 40 %. The other panel's
+                // only marks its place, in the border colour, so it doesn't draw the eye.
                 if is_active {
-                    painter.rect_filled(row_rect, 3.0, super::style::accent_soft(theme));
-                    let c = theme.accent.gamma_multiply(outline_alpha);
-                    painter.rect_stroke(row_rect, 3.0, Stroke::new(cursor_w, c), egui::StrokeKind::Inside);
+                    painter.rect_filled(row_rect, 3.0, theme.accent.gamma_multiply(0.32));
+                    let c = theme.accent.gamma_multiply(0.4 + 0.6 * outline_alpha);
+                    painter.rect_stroke(row_rect, 3.0, Stroke::new(cursor_w.max(1.5), c), egui::StrokeKind::Inside);
                 } else {
-                    painter.rect_stroke(row_rect, 3.0, Stroke::new(cursor_w, theme.muted), egui::StrokeKind::Inside);
+                    let c = super::theme::mix(theme.border, theme.muted, 0.35);
+                    painter.rect_stroke(row_rect, 3.0, Stroke::new(1.0, c), egui::StrokeKind::Inside);
                 }
             }
             let selected = t.selected.contains(&r.name);
@@ -743,7 +759,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
                 let g = galley(ui, &r.ext, small.clone(), muted, x1 - x0);
                 painter.galley(pos2(x0, cy - g.size().y / 2.0), g, muted);
             }
-            let size = if r.is_dir { t.dir_sizes.get(&r.name).map(|s| fmt::size(*s)).unwrap_or_else(|| "<DIR>".into()) } else { fmt::size(r.size) };
+            let size = if r.is_dir { t.dir_sizes.get(&r.name).map(|s| fmt::size(*s)).unwrap_or_else(|| "—".into()) } else { fmt::size(r.size) };
             let size_color = if selected {
                 theme.selected
             } else if r.is_dir {
@@ -1038,4 +1054,38 @@ fn reading_card(ui: &egui::Ui, body: Rect, path: &str, count: u64, el: f32, them
     p.hline((r.min.x + 18.0)..=(r.max.x - 18.0), hy, Stroke::new(1.0, theme.border));
     let hw = g_hint.size().x;
     p.galley(pos2(r.center().x - hw / 2.0, hy + 8.0), g_hint, theme.muted);
+}
+
+/// The status line's counts from `Tab::totals`: what is here when nothing is selected, else
+/// how much of it is ("3 of 15 selected, 1.2 MB of 7.4 MB").
+fn status_text(s: &[u64; 7]) -> String {
+    let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let (sel, all) = (s[2] + s[4], s[3] + s[5]);
+    if all == 0 {
+        "Empty folder".to_string()
+    } else if sel == 0 {
+        let mut parts = Vec::new();
+        if s[5] > 0 {
+            parts.push(count(s[5], "folder", "folders"));
+        }
+        if s[3] > 0 {
+            parts.push(count(s[3], "file", "files"));
+        }
+        format!("{}, {}", parts.join(", "), fmt::size(s[1]))
+    } else {
+        format!("{sel} of {all} selected, {} of {}", fmt::size(s[0]), fmt::size(s[1]))
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::status_text;
+
+    #[test]
+    fn says_what_is_here_or_what_is_selected() {
+        assert_eq!(status_text(&[0, 7600, 0, 1, 0, 14, 0]), "14 folders, 1 file, 7.4 KB");
+        assert_eq!(status_text(&[0, 0, 0, 0, 0, 0, 0]), "Empty folder");
+        assert_eq!(status_text(&[0, 0, 0, 0, 0, 1, 0]), "1 folder, 0 B");
+        assert_eq!(status_text(&[1200, 7600, 2, 3, 1, 12, 0]), "3 of 15 selected, 1.2 KB of 7.4 KB");
+    }
 }

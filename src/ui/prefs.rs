@@ -134,10 +134,11 @@ pub fn show(app: &mut App, ui: &mut Ui, p: &mut Prefs) -> Outcome {
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        if ui.add(egui::Button::new("Close").with_class(style::PRIMARY)).clicked() {
+        // Changes apply as they are made: Done keeps them, Cancel puts back what was there.
+        if ui.add(egui::Button::new("Done").with_class(style::PRIMARY)).clicked() {
             outcome = Outcome::Close;
         }
-        if ui.button("Cancel").clicked() {
+        if ui.button("Cancel").on_hover_text("Put back the settings as they were when Preferences opened").clicked() {
             cancel(app, &p.original);
             outcome = Outcome::Close;
         }
@@ -505,8 +506,8 @@ fn preview(ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
     // (kind, name, ext, size, date, file colour): kind 0 up, 1 dir, 2 cursor dir, 3 selected, 4 coloured, 5 link, 6 plain.
     let rows: [(u8, &str, &str, &str, &str, usize); 10] = [
         (0, "..", "", "", "", 0),
-        (1, "website", "", "<DIR>", "2026-12-01", 0),
-        (2, "sample-tools", "", "<DIR>", "2026-12-08", 0),
+        (1, "website", "", "—", "2026-12-01", 0),
+        (2, "sample-tools", "", "—", "2026-12-08", 0),
         (3, "mix-final", "wav", "48 MB", "2026-12-06", 0),
         (3, "mix-draft", "wav", "47 MB", "2026-12-05", 0),
         (4, "mint-22.3", "iso", "2.9 GB", "2026-11-20", 1),
@@ -552,7 +553,7 @@ fn preview(ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
     let status = Rect::from_min_max(pos2(x0, y), pos2(x1, y + 22.0));
     p.rect_filled(status, 0.0, t.pane);
     p.hline(status.x_range(), y + 0.5, Stroke::new(1.0, t.border));
-    text(pos2(cx0, y + 11.5), "95 MB in 2 / 9 files selected", f12.clone(), t.muted);
+    text(pos2(cx0, y + 11.5), "2 of 9 selected, 95 MB of 3.2 GB", f12.clone(), t.muted);
     y += 29.0;
     // Code, in the syntax colours.
     let code = Rect::from_min_max(pos2(x0, y), pos2(x1, y + 63.0));

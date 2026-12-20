@@ -1236,7 +1236,7 @@ pub fn draw_queue(app: &mut App, ui: &mut egui::Ui, pi: usize) {
                 Color32::TRANSPARENT
             };
             p.rect(r, 5.0, if resp.hovered() { theme.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if on { theme.text } else { theme.muted });
+            p.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if on { theme.accent } else { theme.muted });
             if resp.on_hover_text(format!("{} the {}", if on { "Hide" } else { "Show" }, label.to_lowercase())).clicked() {
                 act = Some(which);
             }

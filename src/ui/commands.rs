@@ -71,6 +71,7 @@ pub enum Cmd {
     OpenInOther,
     SyncOther,
     FolderHistory,
+    Messages,
     FocusPath,
     FocusCmd,
     CmdHistory,
@@ -128,7 +129,7 @@ pub enum Cmd {
     MusicLevels,
 }
 
-/// One palette row: the command (None for a shortcut that only works in the panels, shown grey),
+/// One palette row: the command (None for a shortcut that only works in the panels, so marked),
 /// its description and keys beyond those in the key table.
 pub type PaletteRow = (Option<Cmd>, &'static str, &'static [&'static str]);
 
@@ -203,6 +204,7 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
         "Tools",
         &[
             (Some(Cmd::Terminal), "Terminal here", &[]),
+            (Some(Cmd::Messages), "Messages: the notes and errors shown at the bottom of the window", &[]),
             (Some(Cmd::UserMenu), "User menu: your own commands (%f, %s, %d… macros)", &[]),
             (Some(Cmd::UserMenuEdit), "Edit the user menu", &[]),
             (Some(Cmd::Search), "Find files", &[]),
@@ -974,6 +976,10 @@ pub fn run(app: &mut App, cmd: Cmd) {
             app.load_dir(o, p, LoadOpts::default());
         }
         FolderHistory => app.dialogs.push(Dialog::folder_history(app)),
+        Messages => {
+            app.unseen_errors = 0;
+            app.dialogs.push(Dialog::messages(app));
+        }
         Places => {
             let a = app.active;
             let at = app.menu_anchor(a, true);
