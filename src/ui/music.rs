@@ -447,7 +447,7 @@ fn save_playlist(app: &mut App) {
     }
     let dir = t.path.clone();
     let names: HashSet<String> = (0..t.len()).map(|i| t.row(i).name.clone()).collect();
-    let label = format!("File name, in {}:", fmt::tilde(&dir));
+    let label = format!("File name, in {}", fmt::tilde(&dir));
     let d = super::dialogs::Dialog::ask_select("Save the queue as a playlist", &label, "Playlist.m3u8", Some("Playlist".len()), move |app, name| {
         let mut name = name.trim().to_string();
         if name.is_empty() {

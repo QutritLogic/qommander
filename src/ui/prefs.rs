@@ -685,10 +685,10 @@ fn transfer(app: &mut App, ui: &mut Ui, theme: &Theme) -> Outcome {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         ui.horizontal_top(|ui| {
-            labelled(ui, theme, "When a file already exists:", w, |ui| changed |= widgets::select(ui, "conflict", &mut app.settings.conflict, &CONFLICTS, w));
-            labelled(ui, theme, "Verify after copying:", w, |ui| changed |= widgets::select(ui, "verify", &mut app.settings.verify, &VERIFY, w));
+            labelled(ui, theme, "When a file already exists", w, |ui| changed |= widgets::select(ui, "conflict", &mut app.settings.conflict, &CONFLICTS, w));
+            labelled(ui, theme, "Verify after copying", w, |ui| changed |= widgets::select(ui, "verify", &mut app.settings.verify, &VERIFY, w));
         });
-        labelled(ui, theme, "Pack archives into (Alt+P):", w, |ui| changed |= widgets::select(ui, "pack-into", &mut app.settings.pack_into, &PACK_INTO, w));
+        labelled(ui, theme, "Pack archives into (Alt+P)", w, |ui| changed |= widgets::select(ui, "pack-into", &mut app.settings.pack_into, &PACK_INTO, w));
     });
     if changed {
         app.save_soon();

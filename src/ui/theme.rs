@@ -171,7 +171,9 @@ impl Theme {
 
     pub fn visuals(&self) -> Visuals {
         let mut v = if self.dark { Visuals::dark() } else { Visuals::light() };
-        v.override_text_color = Some(self.text);
+        // No override_text_color: every widget state's fg_stroke below is the text colour already,
+        // and an override would win over the colour a button's style gives its label (the dark
+        // text on a primary button, the accent on a toggle that is on).
         v.panel_fill = self.bg;
         v.window_fill = self.elev;
         v.extreme_bg_color = self.pane;
