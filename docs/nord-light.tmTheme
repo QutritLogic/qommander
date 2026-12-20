@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Code colours for the user guide (docs/user-guide.typ): Nord for paper. Text in Polar Night
+     (#2E3440), comments in Polar Night grey (#4C566A), strings, keys and keywords in Frost (#5E81AC).
+     Nord's pastel syntax colours are too pale to read on white, so they aren't used. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>name</key>
+  <string>Nord light (user guide)</string>
+  <key>settings</key>
+  <array>
+    <dict>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#2E3440</string>
+        <key>background</key>
+        <string>#ECEFF4</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Comments</string>
+      <key>scope</key>
+      <string>comment, punctuation.definition.comment</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#4C566A</string>
+        <key>fontStyle</key>
+        <string>italic</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Strings</string>
+      <key>scope</key>
+      <string>string, punctuation.definition.string</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#5E81AC</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Keys, sections and keywords</string>
+      <key>scope</key>
+      <string>keyword, storage, entity.name, support.function, meta.mapping.key, variable.other.key, entity.name.tag</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#5E81AC</string>
+        <key>fontStyle</key>
+        <string>bold</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>
