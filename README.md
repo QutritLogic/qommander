@@ -358,7 +358,7 @@ licence isn't on the accepted list in `licenses/about.toml`.
 
 ### Releasing
 
-`packaging/build-deb.sh` makes the `.deb`, `packaging/build-appimage.sh` the AppImage and `packaging/arch/PKGBUILD` the Arch package (on Arch). They are published on qutrit.se with `publish-qommander.sh` in the website repository.
+`packaging/build-deb.sh` makes the `.deb`, `packaging/build-appimage.sh` the AppImage and `packaging/arch/PKGBUILD` the Arch package (on Arch). They are uploaded to the version's GitHub release, which the website links to.
 
 ## Licence
 
