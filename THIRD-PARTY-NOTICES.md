@@ -6,7 +6,7 @@ are listed in `licenses/rust.md` (in the app: F1 → Third-party licences).
 
 ## Fonts
 
-The About splash (`resources/about-splash@2x.png`) is an image with text set in
+The About splash draws its text from images (`resources/splash/`) with text set in
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk),
 both under the SIL Open Font License 1.1.
 
