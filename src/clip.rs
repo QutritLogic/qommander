@@ -74,7 +74,9 @@ impl Clip {
         self.stop();
         let channels = pcm.channels.len().clamp(1, 8);
         let child = Command::new("pw-cat")
-            .args(["--playback", "--raw", "--format", "f32", "--latency", "60ms", "--media-category", "Playback", "--media-role", "Music"])
+            .arg("--playback")
+            .args(crate::pwcat::raw_arg())
+            .args(["--format", "f32", "--latency", "60ms", "--media-category", "Playback", "--media-role", "Music"])
             .args(["--rate", &pcm.rate.to_string(), "--channels", &channels.to_string(), "-P", "{ media.name = \"Qommander quick view\" }", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -162,6 +164,10 @@ struct Feeder {
 fn feed(mut child: Child, pcm: &Pcm, channels: usize, f: &Feeder) {
     let (span, stop, ended) = (f.span, &f.stop, &*f.ended);
     let Some(mut stdin) = child.stdin.take() else { return };
+    if stdin.write_all(&crate::pwcat::header(pcm.rate, channels)).is_err() {
+        ended.store(true, Ordering::Relaxed);
+        return;
+    }
     let rate = pcm.rate as f64;
     let fade = ((FADE * rate) as usize).max(1);
     let frames = pcm.channels.first().map_or(0, Vec::len) as u64;
