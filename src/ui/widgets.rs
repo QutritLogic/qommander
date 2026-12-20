@@ -3,8 +3,8 @@
 
 //! Check boxes, sliders and drop-down lists drawn like the web window's, which took them from
 //! the desktop's toolkit: a 12 px box (white with a grey rim, or blue with a white tick), a thin
-//! track with a round grey thumb, and a dark box with a ▾ for a list. Their colours are the
-//! toolkit's, the same in every theme, as they were.
+//! track with a round grey thumb, and a box with a ▾ for a list. The check boxes and sliders keep
+//! the toolkit's colours, the same in every theme; the drop-down lists take the theme's.
 
 use super::theme::Theme;
 use eframe::egui::{self, Color32, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
@@ -13,9 +13,6 @@ const BLUE: Color32 = Color32::from_rgb(0x35, 0x84, 0xe4);
 const RIM: Color32 = Color32::from_rgb(0x55, 0x5a, 0x61);
 const TRACK: Color32 = Color32::from_rgb(0x45, 0x4a, 0x51);
 const THUMB: Color32 = Color32::from_rgb(0xd2, 0xd2, 0xd2);
-const SELECT_FILL: Color32 = Color32::from_rgb(0x34, 0x34, 0x34);
-const SELECT_RIM: Color32 = Color32::from_rgb(0x36, 0x3d, 0x47);
-const ARROW: Color32 = Color32::from_rgb(0xee, 0xee, 0xec);
 
 /// Faded, as the stylesheet does for options that don't apply (opacity 0.45).
 pub const OFF: f32 = 0.45;
@@ -73,22 +70,26 @@ pub fn slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32, width
     resp
 }
 
-/// How a closed drop-down looks: the toolkit's combo box (0.39.0's page draws `<select>` so).
+/// How a closed drop-down looks: a box in the theme's colours (from the visuals the theme sets:
+/// its raised fill, the hover fill and the border), with the text and a ▾ in the text colour.
 pub fn select_face(ui: &Ui, rect: Rect, text: &str, size: f32, hovered: bool, enabled: bool) {
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(OFF) };
+    let w = &ui.visuals().widgets;
+    let (fill, rim) = if hovered && enabled { (w.hovered.bg_fill, w.hovered.bg_stroke.color) } else { (w.inactive.bg_fill, w.inactive.bg_stroke.color) };
+    let ink = ui.visuals().text_color();
     let p = ui.painter();
-    p.rect_filled(rect, 4.0, fade(SELECT_RIM));
-    p.rect_filled(rect.shrink(1.0), 3.5, fade(if hovered && enabled { Color32::from_rgb(0x3a, 0x3a, 0x3a) } else { SELECT_FILL }));
-    let galley = p.layout(text.to_string(), egui::FontId::proportional(size), fade(ARROW), f32::INFINITY);
+    p.rect_filled(rect, 4.0, fade(rim));
+    p.rect_filled(rect.shrink(1.0), 3.5, fade(fill));
+    let galley = p.layout(text.to_string(), egui::FontId::proportional(size), fade(ink), f32::INFINITY);
     let clip = Rect::from_min_max(rect.min, pos2(rect.max.x - 30.0, rect.max.y));
-    p.with_clip_rect(clip).galley(pos2(rect.min.x + 14.0, rect.center().y - galley.size().y / 2.0), galley, fade(ARROW));
+    p.with_clip_rect(clip).galley(pos2(rect.min.x + 14.0, rect.center().y - galley.size().y / 2.0), galley, fade(ink));
     let c = pos2(rect.max.x - 14.0, rect.center().y + 1.0);
-    p.add(egui::Shape::convex_polygon(vec![pos2(c.x - 5.0, c.y - 3.0), pos2(c.x + 5.0, c.y - 3.0), pos2(c.x, c.y + 2.5)], fade(ARROW), Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(vec![pos2(c.x - 5.0, c.y - 3.0), pos2(c.x + 5.0, c.y - 3.0), pos2(c.x, c.y + 2.5)], fade(ink), Stroke::NONE));
 }
 
 /// The width a drop-down needs for `text`: its padding and arrow around it.
 pub fn select_width_for(ui: &Ui, text: &str, size: f32) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(size), ARROW).size().x + 14.0 + 44.0
+    ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(size), Color32::WHITE).size().x + 14.0 + 44.0
 }
 
 /// A drop-down list `width` wide (33 px high); `value` is one of the options' values.

@@ -717,7 +717,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         SelectPattern | DeselectPattern => {
             let on = cmd == SelectPattern;
             let mask = app.settings.select_mask.clone();
-            app.dialogs.push(Dialog::ask(if on { "Select" } else { "Deselect" }, "Files matching (e.g. *.txt;*.md):", &mask, move |app, text| {
+            app.dialogs.push(Dialog::ask(if on { "Select" } else { "Deselect" }, "Files matching (e.g. *.txt;*.md)", &mask, move |app, text| {
                 let n = app.tab_mut().select_mask(&text, on);
                 app.settings.select_mask = text;
                 app.save_soon();
@@ -751,7 +751,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             }
             let dir = app.tab().path.clone();
             let base_len = r.base.chars().count();
-            let (label, value) = (format!("New name for “{}”:", r.name), r.name.clone());
+            let (label, value) = (format!("New name for “{}”", r.name), r.name.clone());
             app.dialogs.push(Dialog::ask_select("Rename", &label, &value, Some(base_len), move |app, name| {
                 let name = name.trim().to_string();
                 if name.is_empty() || name == r.name {
@@ -804,7 +804,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             let enter = app.settings.mkdir_enter;
             app.dialogs.push(Dialog::ask(
                 if folder { "New folder" } else { "New file" },
-                if folder { "Folder name (a/b/c creates nested folders):" } else { "File name:" },
+                if folder { "Folder name (a/b/c creates nested folders)" } else { "File name" },
                 "",
                 move |app, name| {
                     let name = name.trim().to_string();

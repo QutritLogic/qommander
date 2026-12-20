@@ -941,7 +941,7 @@ fn export_region(app: &mut App) {
     let name = format!("{stem} {}-{}.wav", fmt_time(a).replace(':', "."), fmt_time(b).replace(':', "."));
     let suggestion = fmt::join(if local { &dir } else { &home }, &name);
     let rate = pcm.rate;
-    let text = format!("Save the selection as a {fmt_name} WAV file at {}:", fmt_rate(rate as f64));
+    let text = format!("Save the selection as a {fmt_name} WAV file at {}", fmt_rate(rate as f64));
     let sel = Some(suggestion.chars().count() - 4);
     app.dialogs.push(Dialog::ask_select("Export selection", &text, &suggestion, sel, move |app, dest| {
         let dest = dest.trim().to_string();

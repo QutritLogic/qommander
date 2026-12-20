@@ -772,8 +772,8 @@ both ways, rename, delete, make folders, view and play files, and edit them.
 #key("Ctrl", "N") (or #ui[Connect to server…] in the places menu) asks for the server, the user name and
 port, the folder to start in and, if needed, a private key. With a name under #ui[Name in Places], the server
 is saved and listed under #ui[Servers] in the places menu (#key("Ctrl", "D")), where one click opens it again.
-You can also type an address in the path bar: `sftp://anna@example.com/var/www`, or with a port,
-`sftp://anna@example.com:2222/`. `~` is the folder you log in to.
+You can also type an address in the path bar: `sftp://johndoe@example.com/var/www`, or with a port,
+`sftp://johndoe@example.com:2222/`. `~` is the folder you log in to.
 
 - *Logging in.* Qommander uses your SSH agent first (the desktop unlocks your keys there when you log in), then
   the keys in `~/.ssh`, then asks for a password if the server allows one, or for a key's passphrase.
