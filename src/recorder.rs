@@ -716,7 +716,9 @@ pub fn rec_open(app: AppHandle, state: State<'_, Recorder>, source: String, outp
     }
     let props = if output { "{ stream.capture.sink = true, media.name = \"Qommander recorder\" }" } else { "{ media.name = \"Qommander recorder\" }" };
     let mut child = Command::new("pw-record")
-        .args(["--target", &source, "--raw", "--format", "f32", "--latency", "20ms", "--media-category", "Capture"])
+        .args(["--target", &source])
+        .args(crate::pwcat::raw_arg())
+        .args(["--format", "f32", "--latency", "20ms", "--media-category", "Capture"])
         .args(["--rate", &rate.to_string(), "--channels", &channels.to_string(), "-P", props, "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

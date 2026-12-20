@@ -261,14 +261,17 @@ impl Shaper {
 impl Output {
     fn open(rate: u32, channels: usize, volume: f32) -> Result<Output, String> {
         let mut child = Command::new("pw-cat")
-            .args(["--playback", "--raw", "--format", "f32", "--latency", "100ms", "--media-category", "Playback", "--media-role", "Music"])
+            .arg("--playback")
+            .args(crate::pwcat::raw_arg())
+            .args(["--format", "f32", "--latency", "100ms", "--media-category", "Playback", "--media-role", "Music"])
             .args(["--rate", &rate.to_string(), "--channels", &channels.to_string(), "-P", "{ media.name = \"Qommander music\" }", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("can't start pw-cat ({e}); the music player needs PipeWire (the pipewire-bin package)"))?;
-        let stdin = child.stdin.take().expect("stdin is piped");
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        stdin.write_all(&crate::pwcat::header(rate, channels)).map_err(|e| format!("can't play through pw-cat ({e})"))?;
         // A small pipe (Linux gives 64 KB, about 0.4 s of sound): what is shown is what is heard,
         // and pause and seeking act at once. pw-cat's own buffer covers the rest.
         {

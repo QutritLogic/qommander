@@ -7,13 +7,13 @@ Written in Rust with egui. Free software under the GNU GPL v3 or later.
 **[Download](https://qutrit.se/qommander/#download)** · [User guide (PDF)](resources/user-guide.pdf) ·
 [Website, with a short video](https://qutrit.se/qommander/)
 
-[![Qommander with a folder of samples on the left and quick view on the right, showing a drum loop's waveform, format and levels](docs/img/main-audio.jpg)](https://qutrit.se/qommander/)
+[![Qommander with a folder of samples on the left and quick view on the right, showing a drum loop's waveform, with its Fill section selected and looping, the spectrum and the format](docs/img/main-audio.jpg)](https://qutrit.se/qommander/)
 
 ## Highlights
 
 <table>
 <tr>
-<td width="50%"><img src="docs/img/multi-audio.jpg" alt="Four audio files selected, with their waveforms stacked in quick view"><br>
+<td width="50%"><img src="docs/img/multi-audio.jpg" alt="Seven audio files selected, with their waveforms stacked in quick view"><br>
 <b>See and hear your samples.</b> Quick view draws the waveform and measures peak, true peak and loudness;
 select several files to compare them.</td>
 <td width="50%"><img src="docs/img/music-mode.jpg" alt="Music mode: the queue, the album cover, tags, a spectrum analyser and level meters"><br>
@@ -358,7 +358,7 @@ licence isn't on the accepted list in `licenses/about.toml`.
 
 ### Releasing
 
-`packaging/build-deb.sh` makes the `.deb`, `packaging/build-appimage.sh` the AppImage and `packaging/arch/PKGBUILD` the Arch package (on Arch). They are published on qutrit.se with `publish-qommander.sh` in the website repository.
+`packaging/build-deb.sh` makes the `.deb`, `packaging/build-appimage.sh` the AppImage and `packaging/arch/PKGBUILD` the Arch package (on Arch). They are uploaded to the version's GitHub release, which the website links to.
 
 ## Licence
 

@@ -23,6 +23,7 @@ mod legal;
 mod mpris;
 mod music;
 mod player;
+mod pwcat;
 mod docview;
 mod recorder;
 mod report;
