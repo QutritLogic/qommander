@@ -487,7 +487,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, t: &mut Tool) -> Outcome {
         Tool::SumOne { path, name, size, hash, sum, first } => {
             ui.label(RichText::new(format!("{name} · {}", fmt::size(*size))).strong());
             ui.add_space(4.0);
-            ui.label("Expected hash (paste it from the website or the checksum list):");
+            ui.label("Expected hash (paste it from the website or the checksum list)");
             let r = ui.add(
                 egui::TextEdit::singleline(hash)
                     .hint_text("Leave empty to just calculate the hash")

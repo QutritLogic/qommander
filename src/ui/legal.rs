@@ -37,7 +37,10 @@ fn disclaimer_title(text: &str) -> String {
 
 pub fn disclaimer(app: &mut App, accept: bool) {
     let text = crate::legal::legal_text("disclaimer".into()).unwrap_or_default();
-    push(app, &disclaimer_title(&text), Legal::Disclaimer { accept, agree: false });
+    // On the first start it's the window's first word: plainly what it is for. The document's
+    // own title then heads the text.
+    let title = if accept { "Before you start".to_string() } else { disclaimer_title(&text) };
+    push(app, &title, Legal::Disclaimer { accept, agree: false });
 }
 
 /// On the first start (or when the disclaimer has changed since it was accepted).
@@ -153,18 +156,26 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, l: &mut Legal) -> Outcome {
             let text = crate::legal::legal_text("disclaimer".into()).unwrap_or_default();
             ui.spacing_mut().item_spacing.y = 10.0;
             if *accept {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Qommander copies, moves, overwrites and deletes files, and an operation can't always be undone. Please read and accept the following before using it.",
-                        )
-                        .font(super::fonts::semibold_at(13.0))
+                // The gist in plain words first; the full text below is what is agreed to.
+                ui.label(
+                    RichText::new("Qommander changes and removes files, and not every change can be undone.")
+                        .font(super::fonts::semibold_at(14.0))
                         .color(theme.text),
-                    )
-                    .wrap(),
                 );
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for point in [
+                        "Keep your own backups of anything you care about.",
+                        "Check what an operation will do before you start it.",
+                        "Qommander comes with no warranty; you use it at your own risk.",
+                    ] {
+                        ui.label(RichText::new(format!("•  {point}")).size(13.0).color(theme.text));
+                    }
+                });
+                ui.add_space(2.0);
+                ui.label(RichText::new(disclaimer_title(&text)).font(super::fonts::semibold_at(13.0)).color(theme.muted));
             }
-            text_box(ui, app, screen_h * 0.52, egui::Margin::symmetric(14, 10), |ui| {
+            text_box(ui, app, screen_h * if *accept { 0.42 } else { 0.52 }, egui::Margin::symmetric(14, 10), |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for (head, b) in blocks(&text) {
                     if head {
@@ -177,7 +188,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, l: &mut Legal) -> Outcome {
                 }
             });
             if *accept {
-                super::widgets::check(ui, agree, "I have read and agree to this disclaimer, and I use Qommander at my own risk.", &theme);
+                super::widgets::check(ui, agree, "I have read and agree to the disclaimer above, and I use Qommander at my own risk.", &theme);
             }
             let (mut ok, mut quit) = (false, false);
             ui.add_space(10.0 - ui.spacing().item_spacing.y);

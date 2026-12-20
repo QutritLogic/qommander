@@ -10,7 +10,7 @@ use super::{App, fmt};
 use crate::audiolevels::{Pcm, WavFormat};
 use crate::bus::Manager;
 use crate::clip::{Clip, Span};
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, class::HasClasses};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -672,16 +672,22 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         {
             act = Some(Box::new(toggle_play));
         }
-        if ui.add(egui::Button::new("⟲ Loop").selected(setting(app, "audioLoop"))).on_hover_text("Loop (Ctrl+Shift+P)").clicked() {
+        if ui.add(egui::Button::new("⟲ Loop").with_class_if(super::style::ON, setting(app, "audioLoop"))).on_hover_text("Loop (Ctrl+Shift+P)").clicked() {
             act = Some(Box::new(toggle_loop));
         }
-        if ui.add(egui::Button::new("Spectrogram").selected(spectro)).on_hover_text("Show frequency over time instead of the waveform").clicked() {
+        if ui.add(egui::Button::new("Spectrogram").with_class_if(super::style::ON, spectro)).on_hover_text("Show frequency over time instead of the waveform").clicked() {
             set_setting(app, "audioSpectrogram", !spectro);
         }
         let mut auto = setting(app, "audioAutoplay");
         if ui.checkbox(&mut auto, "Auto-play").on_hover_text("Start playing when the cursor moves to an audio file").changed() {
             set_setting(app, "audioAutoplay", auto);
         }
+        // How to use the waveform, on hover, so it doesn't push the file's details down.
+        ui.add(egui::Button::new(RichText::new("?").color(theme.muted)).frame(false)).on_hover_text(
+            "Click the waveform to play from there; drag to select a part (Play and Loop then keep to it); \
+             Shift+click moves the nearer edge. Click a marker's flag to play it. The wheel zooms, \
+             Shift+wheel scrolls. Ctrl+P plays or pauses, Ctrl+Shift+P loops.",
+        );
         if let Some((a, b)) = v.view {
             ui.label(RichText::new(format!("{:.0}×", v.duration() / (b - a))).size(11.5).color(theme.muted));
             if ui.small_button("Fit").on_hover_text("Show the whole file").clicked() {
@@ -722,14 +728,6 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     if v.bands.show(ui, &theme, levels.as_deref(), 84.0) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
     }
-    ui.label(
-        RichText::new(
-            "Click to play from there, drag to select a part (Play and Loop then keep to it), Shift+click moves the nearer edge. \
-             Click a marker's flag to play it. The wheel zooms, Shift+wheel scrolls. Ctrl+P plays or pauses, Ctrl+Shift+P loops.",
-        )
-        .size(11.0)
-        .color(theme.muted),
-    );
     ui.add_space(6.0);
     egui::ScrollArea::vertical().id_salt("audio-meta").auto_shrink([false, false]).show(ui, |ui| facts(ui, &theme, &v));
     if clip_pos.is_some() || v.spec_busy.is_some() || v.status.is_some() || v.levels.is_none() {

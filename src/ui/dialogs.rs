@@ -20,7 +20,7 @@ pub struct Item {
     pub action: ItemAction,
     /// Delete on the item: removes it (a saved server, a popular folder).
     pub delete: Option<std::rc::Rc<dyn Fn(&mut App)>>,
-    /// Shown grey and not run: a shortcut that only works in the panels.
+    /// Not run, and marked "in the panels": a shortcut that only works in the panels.
     pub info: bool,
     /// A bar on the left, 0–1 (how popular a folder is).
     pub bar: Option<f32>,
@@ -162,7 +162,7 @@ impl Dialog {
         let mut d = Dialog::pick(
             "Commands and keyboard shortcuts",
             "Search commands and keys, e.g. “tab” or “ctrl+q”",
-            "↑↓ choose, Enter runs, Esc closes. Grey rows are shortcuts that only work in the panels.",
+            "↑↓ choose, Enter runs, Esc closes. Shortcuts marked “in the panels” work only in the file lists.",
             items,
         );
         if let Kind::Pick(p) = &mut d.kind {
@@ -196,6 +196,35 @@ impl Dialog {
             "Folder history",
             "Type part of a path",
             "The folders this tab has been to, latest first. Enter opens, Ctrl+Enter opens in a new tab. Alt+← and Alt+→ step back and forward.",
+            items,
+        )
+    }
+
+    /// This session's toasts, latest first; Enter copies one.
+    pub fn messages(app: &App) -> Dialog {
+        let items = app
+            .messages
+            .iter()
+            .rev()
+            .map(|m| {
+                let when = super::fmt::date(m.at);
+                let detail = if m.error { format!("{when}, error") } else { when };
+                let text = m.text.clone();
+                Item::new(
+                    "",
+                    &m.text,
+                    &detail,
+                    ItemAction::Run(std::rc::Rc::new(move |app: &mut App| {
+                        app.ctx.copy_text(text.clone());
+                        app.toast("Copied the message");
+                    })),
+                )
+            })
+            .collect();
+        Dialog::pick(
+            "Messages",
+            "Type part of a message",
+            "The notes and errors of this session, latest first. Enter copies one.",
             items,
         )
     }
@@ -346,7 +375,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                field_label(ui, &format!("{verb} to folder (or new name):"), &theme);
+                field_label(ui, &format!("{verb} to folder (or new name)"), &theme);
             });
             ui.add_space(-5.0);
             let out = egui::TextEdit::singleline(dest).desired_width(f32::INFINITY).show(ui);
@@ -364,8 +393,8 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 3.0);
                 for (label, value, options, id) in [
-                    ("When a file already exists:", &mut *conflict, &super::prefs::CONFLICTS[..], "conflict"),
-                    ("Verify after copying:", &mut *verify, &super::prefs::VERIFY[..], "verify"),
+                    ("When a file already exists", &mut *conflict, &super::prefs::CONFLICTS[..], "conflict"),
+                    ("Verify after copying", &mut *verify, &super::prefs::VERIFY[..], "verify"),
                 ] {
                     ui.allocate_ui_with_layout(egui::vec2(w, 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.label(RichText::new(label).size(12.0).color(theme.muted));

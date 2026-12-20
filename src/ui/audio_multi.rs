@@ -10,7 +10,7 @@ use super::audio::{bits_name, channels_name, column_count, db, draw_columns, fmt
 use crate::audiolevels::{Group, Levels, Pcm};
 use crate::bus::Manager;
 use crate::clip::{Clip, Span};
-use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2, class::HasClasses};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -341,7 +341,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
 
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{} audio files", m.total)).strong());
-        if ui.add(egui::Button::new("⟲ Loop").selected(setting(app, "audioLoop"))).on_hover_text("Loop (Ctrl+Shift+P)").clicked() {
+        if ui.add(egui::Button::new("⟲ Loop").with_class_if(super::style::ON, setting(app, "audioLoop"))).on_hover_text("Loop (Ctrl+Shift+P)").clicked() {
             act = Some(Box::new(super::audio::toggle_loop));
         }
         let mut auto = setting(app, "audioAutoplay");

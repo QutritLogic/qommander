@@ -534,7 +534,7 @@ pub fn draw_fuzzy(app: &mut App, ui: &mut egui::Ui, f: &mut Fuzzy) -> Outcome {
     );
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("In {scope}")).size(11.5).color(theme.muted));
-        if ui.small_button(if f.whole_disk { "This folder (Ctrl+D)" } else { "Whole computer (Ctrl+D)" }).clicked() {
+        if ui.small_button(if f.whole_disk { "Search only this folder (Ctrl+D)" } else { "Search the whole computer (Ctrl+D)" }).clicked() {
             f.whole_disk = !f.whole_disk;
             open_fuzzy(app, f);
         }

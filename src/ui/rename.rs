@@ -335,8 +335,10 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, r: &mut Rename) -> Outcome {
         .inner
     };
     let o = &mut r.opts;
+    let mut name_id = None;
     ui.horizontal(|ui| {
         let name = field(ui, "Name mask", &mut o.name_mask, col_w);
+        name_id = Some(name.id);
         if r.first {
             name.request_focus();
             if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), name.id) {
@@ -367,8 +369,50 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, r: &mut Rename) -> Outcome {
             super::widgets::check(ui, &mut o.case_sensitive, "Case sensitive search", &theme);
         });
     });
-    let hint = "[N] name · [N2-5] characters 2–5 · [N3] 3rd character · [E] extension · [P] parent folder · [C] counter · [Y] [M] [D] [h] [m] [s] modification date/time";
-    ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(theme.muted)).wrap());
+    // The codes as buttons: a click puts one into the name mask where its caret was.
+    const CODES: [(&str, &str); 12] = [
+        ("[N]", "The name, without its extension"),
+        ("[N2-5]", "Characters 2 to 5 of the name"),
+        ("[N3]", "The name's 3rd character"),
+        ("[E]", "The extension"),
+        ("[P]", "The parent folder's name"),
+        ("[C]", "The counter (start, step and digits below the masks)"),
+        ("[Y]", "Year modified"),
+        ("[M]", "Month modified"),
+        ("[D]", "Day modified"),
+        ("[h]", "Hour modified"),
+        ("[m]", "Minute modified"),
+        ("[s]", "Second modified"),
+    ];
+    let mut insert = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        ui.label(RichText::new("Insert into the name mask").size(12.0).color(theme.muted));
+        for (code, what) in CODES {
+            if ui.add(egui::Button::new(RichText::new(code).monospace().size(11.5)).small()).on_hover_text(what).clicked() {
+                insert = Some(code);
+            }
+        }
+    });
+    if let (Some(code), Some(id)) = (insert, name_id) {
+        let state = egui::TextEdit::load_state(ui.ctx(), id);
+        let n = o.name_mask.chars().count();
+        let (a, b) = state
+            .as_ref()
+            .and_then(|s| s.cursor.char_range())
+            .map_or((n, n), |r| {
+                let (p, q): (usize, usize) = (r.primary.index.into(), r.secondary.index.into());
+                (p.min(q).min(n), p.max(q).min(n))
+            });
+        let byte = |i: usize| o.name_mask.char_indices().nth(i).map_or(o.name_mask.len(), |(b, _)| b);
+        let (ba, bb) = (byte(a), byte(b));
+        o.name_mask.replace_range(ba..bb, code);
+        let mut st = state.unwrap_or_default();
+        let at = a + code.chars().count();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        st.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+    }
 
     let (plan, bad) = plan(r);
     let conflicts = bad.iter().filter(|b| **b).count();

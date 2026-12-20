@@ -175,7 +175,8 @@ and `xdg-open` to open files in their programs.
 
 == The first start
 
-The first time Qommander starts, it shows the disclaimer. Read it, tick the box and click #ui[I agree]; or
+The first time Qommander starts, it shows #ui[Before you start]: the gist in three lines, then the full
+disclaimer. Read it, tick the box and click #ui[I agree]; or
 click #ui[Quit] to close it without using it. You are asked again only if the disclaimer changes. You can read
 it again any time from the command palette (#key("F1"), then #ui[Disclaimer]) or from #ui[About Qommander].
 
@@ -185,16 +186,23 @@ it again any time from the command palette (#key("F1"), then #ui[Disclaimer]) or
 
 #shot("main.jpg", [Two panels, the left one with two tabs. Two files are selected on the right (amber).])
 
-- *Toolbar* at the top: refresh, hidden files, back and forward, up, home, and the most used tools.
-  #ui[Preferences] and #ui[?] (the command palette) are on the right.
+- *Toolbar* at the top: refresh, #ui[Hidden] (show hidden files), back and forward, up, home, the most used
+  tools and #ui[● Recorder]. #ui[Preferences] and #ui[?] (the command palette) are on the right.
+  #ui[Hidden], #ui[Quick view] and #ui[● Recorder] are outlined in the accent colour while they're on.
 - *Two panels*, each with its tabs, the folder's path (click it to type a path) and the free space on that drive.
-  The active panel has a coloured frame; #key("Tab") switches panels.
+  The active panel has a coloured frame and a filled cursor; the other panel's cursor is a faint outline.
+  #key("Tab") switches panels.
 - *Columns:* name, extension, size, date and attributes. Click a heading to sort by it, again for the other
   way round. Folders always come first.
-- *Status line* under each panel: how many files and folders are selected, and their size.
+- *Status line* under each panel: how many folders and files there are and their size, or, once you select
+  some, how many of them are selected and their size.
 - *Command line* at the bottom: type a command and press #key("Enter") to run it in the panel's folder.
   `cd folder` changes the panel's folder instead.
-- *Function key bar:* the F-key commands, also clickable.
+- *Function key bar:* the F-key commands from #key("F2") Rename to #key("F10") Exit, also clickable.
+  #key("F8") #ui[Trash] moves to the Trash; #key("Shift", "F8") deletes permanently.
+- *Messages* appear for a few seconds at the bottom of the window. Errors stay longer, and leave a red
+  #ui[⚠] with their number in the toolbar until you look at them. Click it, or choose #ui[Messages] in the
+  command palette, to see the notes and errors of the session; #key("Enter") copies one.
 
 Drag the gap between the panels to resize them; double-click it to make them equal. The layout, tabs and
 settings are restored the next time you start Qommander.
@@ -333,7 +341,7 @@ options, such as `code --wait`), otherwise `xed`, `gnome-text-editor` or `gedit`
 
 == Folder sizes
 
-Folders show `<DIR>` until you ask for their size: #key("Space") on a folder, or #key("Alt", "Shift", "Enter")
+Folders show a dash (#ui[—]) in the size column until you ask for their size: #key("Space") on a folder, or #key("Alt", "Shift", "Enter")
 for every folder in the panel. The status line then adds them up.
 
 == Checksums <checksums>
@@ -422,7 +430,8 @@ archive plays straight from the archive.
 
 / Waveform: one lane per channel. Faint peaks with a solid RMS core, grey until played and coloured once
   played. The mouse wheel zooms around the pointer, down to single samples; #key("Shift")+wheel scrolls; #ui[Fit]
-  shows the whole file again. While playing, the view follows the playhead.
+  shows the whole file again. While playing, the view follows the playhead. #ui[?] beside the buttons under
+  the waveform lists these mouse actions.
 / Playing: click anywhere in the waveform to play from there. #key("Space") or #key("Ctrl", "P") plays or pauses,
   #key("Ctrl", "Shift", "P") loops seamlessly. With #ui[Auto-play] on, each audio file starts playing as soon as
   the cursor reaches it, which is handy for auditioning samples. While audio is shown, #key("Space") doesn't
@@ -481,8 +490,8 @@ the cursor through the files plays each in turn. Deselect the files to go back t
 
 == Recording (Ctrl+Shift+R) <recorder>
 
-#key("Ctrl", "Shift", "R"), or #ui[● Recorder] in the function key bar, turns the *other* panel into a recorder
-(and closes it again; the button turns red while recording). It records what you hear, that is whatever
+#key("Ctrl", "Shift", "R"), or #ui[● Recorder] in the toolbar, turns the *other* panel into a recorder
+(and closes it again; the button reads #ui[● Recording] in red while it records). It records what you hear, that is whatever
 the computer plays to an output, or an input such as a microphone or an audio interface's inputs. Recordings
 go into the folder of the active panel, shown after the name; move around in that panel to choose another
 folder.
@@ -651,8 +660,9 @@ other side or missing there. Copy them over with #key("F5") to bring the two fol
 
 == Multi-rename (Ctrl+M)
 
-#key("Ctrl", "M") renames all selected files by a pattern, with a live preview. Names that would collide are
-marked in red, and #ui[Rename] stays blocked until they're fixed.
+#key("Ctrl", "M"), or #ui[Multi-rename…] in the toolbar, renames all selected files by a pattern, with a live
+preview. Names that would collide are marked in red, and #ui[Rename] stays blocked until they're fixed. The
+codes below are also buttons under the masks: a click puts one into the name mask where the caret is.
 
 #shot("multi-rename.jpg", [Renaming holiday photos by date with a two-digit counter.], width: 85%)
 
@@ -834,8 +844,8 @@ user menu doesn't work in a panel that shows a server, and file macros can't rea
 
 = Settings
 
-#key("Ctrl", ",") or #ui[Preferences] in the toolbar. Changes apply at once; #ui[Cancel] puts back what was
-there when the dialog opened.
+#key("Ctrl", ",") or #ui[Preferences] in the toolbar. Changes apply at once; #ui[Done] keeps them and
+#ui[Cancel] puts back what was there when the dialog opened.
 
 #shot("preferences.jpg", [Preferences: the colour themes, with a preview of the one chosen, and zoom.], width: 85%)
 
