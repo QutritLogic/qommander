@@ -553,7 +553,7 @@ fn preview(ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
     let status = Rect::from_min_max(pos2(x0, y), pos2(x1, y + 22.0));
     p.rect_filled(status, 0.0, t.pane);
     p.hline(status.x_range(), y + 0.5, Stroke::new(1.0, t.border));
-    text(pos2(cx0, y + 11.5), "95 MB in 2 / 9 files selected", f12.clone(), t.muted);
+    text(pos2(cx0, y + 11.5), "2 of 9 selected, 95 MB of 3.2 GB", f12.clone(), t.muted);
     y += 29.0;
     // Code, in the syntax colours.
     let code = Rect::from_min_max(pos2(x0, y), pos2(x1, y + 63.0));

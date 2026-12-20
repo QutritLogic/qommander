@@ -763,9 +763,13 @@ impl App {
             sep(ui);
             // The recorder: a red dot, filled while it records, the button on while it's open.
             let (rec_open, recording, rec_tip) = recorder::fkey(self);
-            let dot = if recording { "● Recording" } else { "● Recorder" };
-            let rec = egui::Button::new(egui::RichText::new(dot).color(if recording { self.theme.danger } else { self.theme.text }))
-                .with_class_if(style::ON, rec_open);
+            // The dot is always red; the word turns red too while it records.
+            let mut job = egui::text::LayoutJob::default();
+            let font = egui::FontId::proportional(13.0);
+            job.append("● ", 0.0, egui::TextFormat::simple(font.clone(), self.theme.danger));
+            let (word, col) = if recording { ("Recording", self.theme.danger) } else { ("Recorder", self.theme.text) };
+            job.append(word, 0.0, egui::TextFormat::simple(font, col));
+            let rec = egui::Button::new(job).with_class_if(style::ON, rec_open);
             if ui.add(rec).on_hover_text(rec_tip).clicked() {
                 cmds.push(Cmd::Recorder);
             }

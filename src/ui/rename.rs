@@ -10,7 +10,7 @@ use super::dialogs::{Dialog, Kind, Outcome, field_label};
 use super::pane::Row;
 use super::theme::Theme;
 use super::{App, fmt};
-use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke, class::HasClasses, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
 /// What the fields say.
@@ -389,7 +389,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, r: &mut Rename) -> Outcome {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         ui.label(RichText::new("Insert into the name mask").size(12.0).color(theme.muted));
         for (code, what) in CODES {
-            if ui.add(egui::Button::new(RichText::new(code).monospace().size(11.5)).small()).on_hover_text(what).clicked() {
+            if ui.add(egui::Button::new(RichText::new(code).monospace().size(11.5)).small().with_class(super::style::FRAMED)).on_hover_text(what).clicked() {
                 insert = Some(code);
             }
         }

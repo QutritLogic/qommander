@@ -1061,12 +1061,14 @@ fn reading_card(ui: &egui::Ui, body: Rect, path: &str, count: u64, el: f32, them
 fn status_text(s: &[u64; 7]) -> String {
     let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let (sel, all) = (s[2] + s[4], s[3] + s[5]);
-    if sel == 0 {
+    if all == 0 {
+        "Empty folder".to_string()
+    } else if sel == 0 {
         let mut parts = Vec::new();
         if s[5] > 0 {
             parts.push(count(s[5], "folder", "folders"));
         }
-        if s[3] > 0 || s[5] == 0 {
+        if s[3] > 0 {
             parts.push(count(s[3], "file", "files"));
         }
         format!("{}, {}", parts.join(", "), fmt::size(s[1]))
@@ -1082,7 +1084,7 @@ mod status_tests {
     #[test]
     fn says_what_is_here_or_what_is_selected() {
         assert_eq!(status_text(&[0, 7600, 0, 1, 0, 14, 0]), "14 folders, 1 file, 7.4 KB");
-        assert_eq!(status_text(&[0, 0, 0, 0, 0, 0, 0]), "0 files, 0 B");
+        assert_eq!(status_text(&[0, 0, 0, 0, 0, 0, 0]), "Empty folder");
         assert_eq!(status_text(&[0, 0, 0, 0, 0, 1, 0]), "1 folder, 0 B");
         assert_eq!(status_text(&[1200, 7600, 2, 3, 1, 12, 0]), "3 of 15 selected, 1.2 KB of 7.4 KB");
     }
