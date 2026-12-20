@@ -225,11 +225,13 @@ const EGUI: &str = "0.38";
 /// The About splash, 560 × 340, drawn in the theme's colours. Its text is in masks cut from
 /// the earlier splash image (twice the size, set in Space Grotesk and JetBrains Mono), tinted
 /// here; the panels, rules and outlines are drawn. Each grey is the theme's background mixed
-/// that far towards its text colour, as in the original on its dark background; the Q and the
-/// first bar keep Qommander's orange.
+/// that far towards its text colour, as in the original on its dark background. The Q and the
+/// first bar are in the icon's Frost on dark backgrounds, and a deeper Nord blue on light ones,
+/// as the QutritLogic mark is.
 fn splash(ui: &mut egui::Ui, t: &super::theme::Theme) {
     use egui::{Color32, CornerRadius, Rect, Sense, StrokeKind};
-    const ORANGE: Color32 = Color32::from_rgb(0xE8, 0x74, 0x3B);
+    let dark = is_dark(t.bg);
+    let frost = if dark { Color32::from_rgb(0x88, 0xC0, 0xD0) } else { Color32::from_rgb(0x5E, 0x81, 0xAC) };
     let (rect, _) = ui.allocate_exact_size(vec2(560.0, 340.0), Sense::hover());
     let ctx = ui.ctx().clone();
     let p = ui.painter_at(rect);
@@ -261,20 +263,20 @@ fn splash(ui: &mut egui::Ui, t: &super::theme::Theme) {
     .into_iter()
     .enumerate()
     {
-        let colour = if i == 0 { mix(t.bg, ORANGE, 0.5) } else { faint };
+        let colour = if i == 0 { mix(t.bg, frost, 0.5) } else { faint };
         p.rect_filled(at(x, y, w, 8.0), CornerRadius::same(2), colour);
     }
     // The icon in its ring, the name, what it is, and "Built with Rust" in a pill.
     let icon = at(88.0, 122.0, 144.0, 144.0);
     image("icon", include_bytes!("../../icons/256x256.png"), icon, Color32::WHITE);
     p.rect_stroke(icon, 14.0, Stroke::new(1.0, ink(0.11)), StrokeKind::Inside);
-    image("q", include_bytes!("../../resources/splash/q.png"), at(92.0, 316.0, 48.0, 84.0), ORANGE);
+    image("q", include_bytes!("../../resources/splash/q.png"), at(92.0, 316.0, 48.0, 84.0), frost);
     image("wordmark", include_bytes!("../../resources/splash/wordmark.png"), at(140.0, 316.0, 384.0, 84.0), t.text);
     image("subtitle", include_bytes!("../../resources/splash/subtitle.png"), at(84.0, 414.0, 524.0, 40.0), ink(0.67));
     p.rect_stroke(at(88.0, 496.0, 260.0, 52.0), 13.0, Stroke::new(1.0, ink(0.17)), StrokeKind::Inside);
     image("pill-text", include_bytes!("../../resources/splash/pill-text.png"), at(104.0, 504.0, 228.0, 36.0), ink(0.84));
     // The footer: the QutritLogic mark and copyright, and the website.
-    let (mark, bytes): (&str, &'static [u8]) = if is_dark(t.bg) {
+    let (mark, bytes): (&str, &'static [u8]) = if dark {
         ("mark-dark", include_bytes!("../../resources/splash/mark-dark@4x.png"))
     } else {
         ("mark-light", include_bytes!("../../resources/splash/mark-light@4x.png"))
