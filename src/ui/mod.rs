@@ -1004,6 +1004,10 @@ impl eframe::App for App {
         }
 
         let mut cmds = std::mem::take(&mut self.pending);
+        // Esc closes the Transfers window before it means anything to the panels.
+        if self.jobs.window && self.dialogs.is_empty() && self.menu.is_none() && !egui::Popup::is_any_open(&ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.jobs.window = false;
+        }
         menu::handle_keys(self, &ctx);
         cmds.extend(self.panel_keys(&ctx));
 

@@ -26,6 +26,8 @@ use crate::bus::{AppHandle, Emitter, Manager, State};
 pub struct Control {
     cancel: AtomicBool,
     paused: AtomicBool,
+    /// Put on hold by the queue: another job was moved ahead of it. Stops like a pause.
+    held: AtomicBool,
     lock: Mutex<()>,
     cv: Condvar,
 }
@@ -35,8 +37,9 @@ impl Control {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    /// Whether the worker has to stop: paused by the user, or on hold.
     pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        self.paused.load(Ordering::Relaxed) || self.held.load(Ordering::Relaxed)
     }
 
     pub fn cancel(&self) {
@@ -48,6 +51,12 @@ impl Control {
     pub fn set_paused(&self, paused: bool) {
         let _g = self.lock.lock().unwrap();
         self.paused.store(paused, Ordering::Relaxed);
+        self.cv.notify_all();
+    }
+
+    fn set_held(&self, held: bool) {
+        let _g = self.lock.lock().unwrap();
+        self.held.store(held, Ordering::Relaxed);
         self.cv.notify_all();
     }
 
@@ -71,12 +80,139 @@ struct Entry {
     /// Block devices the job reads or writes; jobs sharing one run one at a time.
     devices: Vec<u64>,
     running: bool,
+    /// "Start now": runs beside the others instead of waiting for the disk.
+    forced: bool,
+    /// What the job reads and changes; None until known, and then it can't be started early.
+    claim: Option<Claim>,
+    /// Was running, and waits for its turn again.
+    held: bool,
+    /// Never started early or put on hold (Proton Drive's jobs).
+    in_turn_only: bool,
+}
+
+/// A file or folder, here (place 0) or on a server or Proton Drive. Lower case, as some drives
+/// don't tell the cases apart and two spellings are then one file.
+#[derive(Debug, PartialEq)]
+struct Spot {
+    place: u64,
+    path: PathBuf,
+}
+
+impl Spot {
+    fn new(place: u64, path: &Path) -> Spot {
+        // Here, through links: the nearest existing ancestor resolved, the rest as written.
+        let real = (place == 0)
+            .then(|| path.ancestors().find_map(|a| Some(a.canonicalize().ok()?.join(path.strip_prefix(a).ok()?))))
+            .flatten();
+        let path = real.unwrap_or_else(|| path.to_path_buf());
+        Spot { place, path: path.to_string_lossy().to_lowercase().into() }
+    }
+
+    fn overlaps(&self, o: &Spot) -> bool {
+        self.place == o.place && (self.path.starts_with(&o.path) || o.path.starts_with(&self.path))
+    }
+}
+
+/// What a job reads and what it changes, to keep two jobs on the same files apart.
+#[derive(Debug, Default)]
+struct Claim {
+    reads: Vec<Spot>,
+    writes: Vec<Spot>,
+}
+
+impl Claim {
+    /// Of a job taking `sources` (each with an exact target, or None) to `dest`. A move also
+    /// changes its sources.
+    fn new(op: Op, sources: &[(u64, PathBuf, Option<PathBuf>)], dest: (u64, &Path), into_dir: bool) -> Claim {
+        let mut claim = Claim::default();
+        let into_dir = into_dir || sources.len() > 1;
+        for (place, src, target) in sources {
+            let target = match (target, src.file_name()) {
+                (Some(t), _) => t.clone(),
+                (None, Some(name)) if into_dir => dest.1.join(name),
+                _ => dest.1.to_path_buf(),
+            };
+            claim.reads.push(Spot::new(*place, src));
+            if op == Op::Move {
+                claim.writes.push(Spot::new(*place, src));
+            }
+            claim.writes.push(Spot::new(dest.0, &target));
+        }
+        claim
+    }
+
+    fn clashes(&self, o: &Claim) -> bool {
+        let hit = |a: &[Spot], b: &[Spot]| a.iter().any(|x| b.iter().any(|y| x.overlaps(y)));
+        hit(&self.writes, &o.writes) || hit(&self.writes, &o.reads) || hit(&self.reads, &o.writes)
+    }
 }
 
 #[derive(Default)]
 struct Queue {
     order: Vec<u64>,
     entries: HashMap<u64, Entry>,
+}
+
+impl Queue {
+    /// Whether job `id` has to wait: its disk is in use, or claimed by a job ahead.
+    fn blocked(&self, id: u64) -> bool {
+        let me = &self.entries[&id];
+        let shares = |e: &Entry| e.devices.iter().any(|d| me.devices.contains(d));
+        let pos = self.order.iter().position(|&o| o == id).unwrap();
+        let taken = self.entries.iter().any(|(&o, e)| o != id && e.running && shares(e))
+            || self.order[..pos].iter().any(|o| !self.entries[o].running && shares(&self.entries[o]));
+        taken && !(me.forced && !self.clashes(id))
+    }
+
+    /// Lets jobs on hold go on once nothing is in their way.
+    fn resume_held(&mut self) {
+        for id in self.order.clone() {
+            if self.entries[&id].held && !self.blocked(id) {
+                let e = self.entries.get_mut(&id).unwrap();
+                (e.held, e.running) = (false, true);
+                e.ctl.set_held(false);
+            }
+        }
+    }
+
+    /// Whether two jobs work on the same files.
+    fn same_files(&self, a: u64, b: u64) -> bool {
+        match (&self.entries[&a].claim, &self.entries[&b].claim) {
+            (Some(a), Some(b)) => a.clashes(b),
+            _ => false,
+        }
+    }
+
+    /// Job `id` takes over from the running jobs on its disks: they go on hold, next in line.
+    fn take_over(&mut self, id: u64) -> Result<(), &'static str> {
+        let me = &self.entries[&id];
+        let running: Vec<u64> =
+            self.order.iter().copied().filter(|o| *o != id && self.entries[o].running && self.entries[o].devices.iter().any(|d| me.devices.contains(d))).collect();
+        if running.is_empty() {
+            return Ok(());
+        }
+        if running.iter().any(|o| self.entries[o].in_turn_only || self.entries[o].claim.is_none()) {
+            return Err("The running job can't be put on hold");
+        }
+        if self.clashes(id) {
+            return Err("It works on the same files as a running job, so it stays in the queue");
+        }
+        for o in &running {
+            let e = self.entries.get_mut(o).unwrap();
+            (e.running, e.held, e.forced) = (false, true, false);
+            e.ctl.set_held(true);
+        }
+        self.order.retain(|&o| o != id);
+        let first = self.order.iter().position(|o| running.contains(o)).unwrap();
+        self.order.insert(first, id);
+        Ok(())
+    }
+
+    /// Whether job `id` would work on the same files as one that runs, or has been told to.
+    fn clashes(&self, id: u64) -> bool {
+        let Some(mine) = self.entries[&id].claim.as_ref() else { return true };
+        self.entries.iter().any(|(&o, e)| o != id && (e.running || e.held || e.forced) && e.claim.as_ref().is_some_and(|c| mine.clashes(c)))
+    }
 }
 
 #[derive(Default)]
@@ -92,20 +228,16 @@ impl Jobs {
         let ctl = Arc::new(Control::default());
         let mut q = self.queue.lock().unwrap();
         q.order.push(id);
-        q.entries.insert(id, Entry { ctl: ctl.clone(), devices, running: false });
+        q.entries.insert(id, Entry { ctl: ctl.clone(), devices, running: false, held: false, forced: false, claim: None, in_turn_only: false });
         (id, ctl)
     }
 
-    /// Blocks until no running job, and no job queued ahead, uses the same disk.
+    /// Blocks until no running job, and no job queued ahead, uses the same disk, or until
+    /// it is started early.
     pub fn wait_turn(&self, id: u64) {
         let mut q = self.queue.lock().unwrap();
         loop {
-            let me = &q.entries[&id];
-            let shares = |e: &Entry| e.devices.iter().any(|d| me.devices.contains(d));
-            let pos = q.order.iter().position(|&o| o == id).unwrap();
-            let blocked = q.entries.iter().any(|(&o, e)| o != id && e.running && shares(e))
-                || q.order[..pos].iter().any(|o| !q.entries[o].running && shares(&q.entries[o]));
-            if !blocked || me.ctl.cancelled() {
+            if !q.blocked(id) || q.entries[&id].ctl.cancelled() {
                 q.entries.get_mut(&id).unwrap().running = true;
                 return;
             }
@@ -117,6 +249,7 @@ impl Jobs {
         let mut q = self.queue.lock().unwrap();
         q.order.retain(|&o| o != id);
         q.entries.remove(&id);
+        q.resume_held();
         self.cv.notify_all();
     }
 
@@ -124,18 +257,66 @@ impl Jobs {
         self.queue.lock().unwrap().entries.get(&id).map(|e| e.ctl.clone())
     }
 
-    /// Moves a queued job `delta` places in the queue; returns the new order.
-    fn reorder(&self, id: u64, delta: i64) -> Vec<u64> {
+    fn set_claim(&self, id: u64, claim: Claim) {
+        if let Some(e) = self.queue.lock().unwrap().entries.get_mut(&id) {
+            e.claim = Some(claim);
+        }
+    }
+
+    /// Whether the job is held in the queue (not one that is about to run).
+    pub fn is_waiting(&self, id: u64) -> bool {
+        let q = self.queue.lock().unwrap();
+        q.entries.get(&id).is_some_and(|e| !e.running && q.blocked(id))
+    }
+
+    pub fn is_held(&self, id: u64) -> bool {
+        self.queue.lock().unwrap().entries.get(&id).is_some_and(|e| e.held)
+    }
+
+    /// Whether "Start now" applies to this job.
+    pub fn can_start_now(&self, id: u64) -> bool {
+        self.queue.lock().unwrap().entries.get(&id).is_some_and(|e| !e.running && !e.forced && !e.in_turn_only && e.claim.is_some())
+    }
+
+    /// Lets a queued job run beside the others. False when it works on the same files as a
+    /// running one: it then stays queued.
+    pub fn start_now(&self, id: u64) -> bool {
         let mut q = self.queue.lock().unwrap();
-        if let Some(pos) = q.order.iter().position(|&o| o == id) {
-            let to = (pos as i64 + delta).clamp(0, q.order.len() as i64 - 1) as usize;
-            if !q.entries[&id].running {
+        if !q.entries.contains_key(&id) || q.clashes(id) {
+            return false;
+        }
+        q.entries.get_mut(&id).unwrap().forced = true;
+        q.resume_held();
+        self.cv.notify_all();
+        true
+    }
+
+    /// Moves a queued job `delta` places in the queue; returns the new order. Moved up from
+    /// the top, it takes over from the running job, which goes on hold.
+    fn reorder(&self, id: u64, delta: i64) -> Result<Vec<u64>, &'static str> {
+        let mut q = self.queue.lock().unwrap();
+        if let Some(pos) = q.order.iter().position(|&o| o == id)
+            && !q.entries[&id].running
+        {
+            // Among the queued ones: a running job has no place in line to swap with.
+            let waiting: Vec<usize> = (0..q.order.len()).filter(|&i| !q.entries[&q.order[i]].running).collect();
+            let at = waiting.iter().position(|&i| i == pos).unwrap();
+            if delta < 0 && at == 0 {
+                q.take_over(id)?;
+            } else {
+                let to = waiting[(at as i64 + delta).clamp(0, waiting.len() as i64 - 1) as usize];
+                let other = q.order[to];
+                // A job on hold is half done: nothing on the same files goes before it.
+                if (q.entries[&id].held || q.entries[&other].held) && q.same_files(id, other) {
+                    return Err("These two work on the same files, so their order stays");
+                }
                 let item = q.order.remove(pos);
                 q.order.insert(to, item);
             }
         }
+        q.resume_held();
         self.cv.notify_all();
-        q.order.clone()
+        Ok(q.order.clone())
     }
 
     fn wake(&self) {
@@ -157,7 +338,7 @@ pub fn pause_job(id: u64, paused: bool, jobs: State<Jobs>) {
     }
 }
 
-pub fn move_job(id: u64, delta: i64, jobs: State<Jobs>) -> Vec<u64> {
+pub fn move_job(id: u64, delta: i64, jobs: State<Jobs>) -> Result<Vec<u64>, &'static str> {
     jobs.reorder(id, delta)
 }
 
@@ -170,6 +351,12 @@ pub(crate) fn device_of(p: &Path) -> Option<u64> {
 pub struct Pair {
     src: String,
     dst: String,
+}
+
+impl Pair {
+    pub fn source(&self) -> &str {
+        &self.src
+    }
 }
 
 /// Starts a copy/move. Either `sources` + `dest` (a folder or, for one source,
@@ -216,6 +403,8 @@ pub fn start_transfer(
     devices.sort_unstable();
     devices.dedup();
     let (id, ctl) = jobs.register(devices);
+    let items: Vec<_> = work.iter().map(|(s, d)| (0, s.clone(), d.clone())).collect();
+    jobs.set_claim(id, Claim::new(op, &items, (0, &dest), dest.is_dir()));
 
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
@@ -224,6 +413,7 @@ pub fn start_transfer(
             let _ = progress_app.emit("job-progress", p);
         });
         let mut t = Transfer::new(id, op, conflict, verify, ctl, on_progress);
+        t.list_files();
         t.measure(&work);
         t.announce("queued");
         app.state::<Jobs>().wait_turn(id);
@@ -262,6 +452,13 @@ fn spawn_proton(
     devices.sort_unstable();
     devices.dedup();
     let (id, ctl) = jobs.register(devices);
+    let spot = |s: &str| if crate::proton::is_proton(s) { (drive_queue, PathBuf::from(s)) } else { (0, expand(s)) };
+    let items: Vec<_> = work.iter().map(|(s, d)| (spot(s).0, spot(s).1, d.as_ref().map(|d| spot(d).1))).collect();
+    let (place, to) = spot(&dest);
+    jobs.set_claim(id, Claim::new(op, &items, (place, &to), true));
+    if let Some(e) = jobs.queue.lock().unwrap().entries.get_mut(&id) {
+        e.in_turn_only = true;
+    }
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
@@ -389,7 +586,12 @@ fn spawn_remote(
         let work: Vec<(PathBuf, Option<PathBuf>)> =
             srcs.iter().zip(&dsts).map(|(s, d)| (path(&src_conn, s), d.as_ref().map(|d| path(&dst_conn, d)))).collect();
         let dest = path(&dst_conn, &dest);
+        let place = |site: &Option<sftp::Site>| site.as_ref().map_or(0, server_device);
+        let items: Vec<_> = work.iter().map(|(s, d)| (place(&src_site), s.clone(), d.clone())).collect();
+        let into_dir = dst_fs.stat(&dest).is_ok_and(|m| m.is_dir);
+        app.state::<Jobs>().set_claim(id, Claim::new(op, &items, (place(&dst_site), &dest), into_dir));
         t.set_fs(src_fs, dst_fs);
+        t.list_files();
         t.measure(&work);
         t.announce("queued");
         app.state::<Jobs>().wait_turn(id);
@@ -439,6 +641,10 @@ fn spawn_extract(app: AppHandle, jobs: &Jobs, arch: PathBuf, inners: Vec<String>
     let mut devices: Vec<u64> = [device_of(&arch), device_of(&dest)].into_iter().flatten().collect();
     devices.dedup();
     let (id, ctl) = jobs.register(devices);
+    let items: Vec<_> = inners.iter().map(|i| (0, arch.join(i), None)).collect();
+    let mut claim = Claim::new(Op::Copy, &items, (0, &dest), dest.is_dir());
+    claim.reads = vec![Spot::new(0, &arch)];
+    jobs.set_claim(id, claim);
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
@@ -466,6 +672,8 @@ pub fn unpack_archives(app: AppHandle, jobs: State<Jobs>, archives: Vec<String>,
     devices.sort_unstable();
     devices.dedup();
     let (id, ctl) = jobs.register(devices);
+    // What the archives hold is only known once they are read: the whole folder, to be safe.
+    jobs.set_claim(id, Claim { reads: archives.iter().map(|a| Spot::new(0, a)).collect(), writes: vec![Spot::new(0, &dest)] });
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
@@ -526,6 +734,7 @@ pub fn pack_files(app: AppHandle, jobs: State<Jobs>, sources: Vec<String>, dest:
     devices.sort_unstable();
     devices.dedup();
     let (id, ctl) = jobs.register(devices);
+    jobs.set_claim(id, Claim { reads: sources.iter().map(|s| Spot::new(0, s)).collect(), writes: vec![Spot::new(0, &out)] });
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
@@ -586,8 +795,107 @@ mod tests {
         let jobs = Jobs::default();
         let (a, _) = jobs.register(vec![1]);
         let (b, _) = jobs.register(vec![1]);
-        assert_eq!(jobs.reorder(b, -1), vec![b, a]);
+        assert_eq!(jobs.reorder(b, -1), Ok(vec![b, a]));
         jobs.wait_turn(b); // now first in line: does not block
+    }
+
+    fn copy_claim(op: Op, src: &str, dest: &str) -> Claim {
+        Claim::new(op, &[(0, src.into(), None)], (0, Path::new(dest)), true)
+    }
+
+    #[test]
+    fn a_job_started_now_runs_beside_the_running_one() {
+        let jobs = Arc::new(Jobs::default());
+        let (a, _) = jobs.register(vec![1]);
+        let (b, _) = jobs.register(vec![1]);
+        jobs.set_claim(a, copy_claim(Op::Copy, "/s/one", "/d"));
+        jobs.set_claim(b, copy_claim(Op::Copy, "/s/two", "/d")); // same folder, other names
+        jobs.wait_turn(a);
+        assert!(jobs.can_start_now(b));
+        let (tx, rx) = mpsc::channel();
+        let j = jobs.clone();
+        thread::spawn(move || {
+            j.wait_turn(b);
+            tx.send(()).unwrap();
+        });
+        assert!(jobs.start_now(b));
+        rx.recv_timeout(Duration::from_secs(2)).expect("b starts while a runs");
+        assert!(!jobs.can_start_now(b));
+    }
+
+    #[test]
+    fn a_job_on_the_same_files_stays_queued() {
+        let jobs = Jobs::default();
+        let (a, _) = jobs.register(vec![1]);
+        jobs.set_claim(a, copy_claim(Op::Move, "/s/one", "/d"));
+        jobs.wait_turn(a);
+        for (op, src, dest) in [
+            (Op::Copy, "/other/ONE", "/d"),  // the same target, spelled differently
+            (Op::Copy, "/s/one/x", "/e"),    // reads what is being moved away
+            (Op::Copy, "/d/one", "/e"),      // reads what is being written
+            (Op::Move, "/s", "/e"),          // moves the folder being moved from
+        ] {
+            let (b, _) = jobs.register(vec![1]);
+            jobs.set_claim(b, copy_claim(op, src, dest));
+            assert!(!jobs.start_now(b), "{src} -> {dest}");
+            jobs.finish(b);
+        }
+        let (c, _) = jobs.register(vec![1]);
+        assert!(!jobs.can_start_now(c), "nothing is known about it yet");
+    }
+
+    #[test]
+    fn moving_in_the_queue_passes_over_running_jobs() {
+        let jobs = Jobs::default();
+        let (a, _) = jobs.register(vec![1]);
+        let (b, _) = jobs.register(vec![2]);
+        let (c, _) = jobs.register(vec![1]);
+        let (d, _) = jobs.register(vec![1]);
+        jobs.wait_turn(b);
+        assert!(jobs.is_waiting(c) && !jobs.is_waiting(a) && !jobs.is_waiting(b));
+        assert_eq!(jobs.reorder(c, -1), Ok(vec![c, a, b, d]));
+        assert!(jobs.is_waiting(a) && !jobs.is_waiting(c));
+    }
+
+    #[test]
+    fn moving_up_from_the_top_takes_over_from_the_running_job() {
+        let jobs = Jobs::default();
+        let (a, ctl) = jobs.register(vec![1]);
+        let (b, _) = jobs.register(vec![1]);
+        jobs.set_claim(a, copy_claim(Op::Copy, "/s/big", "/d"));
+        jobs.set_claim(b, copy_claim(Op::Copy, "/s/small", "/d"));
+        jobs.wait_turn(a);
+        assert_eq!(jobs.reorder(b, -1), Ok(vec![b, a]));
+        assert!(ctl.is_paused() && jobs.is_held(a) && jobs.is_waiting(a) && !jobs.is_waiting(b));
+        jobs.wait_turn(b); // does not block
+        jobs.finish(b);
+        assert!(!ctl.is_paused() && !jobs.is_held(a) && !jobs.is_waiting(a), "a goes on");
+    }
+
+    #[test]
+    fn a_job_on_hold_can_take_back_over() {
+        let jobs = Jobs::default();
+        let (a, first) = jobs.register(vec![1]);
+        let (b, second) = jobs.register(vec![1]);
+        jobs.set_claim(a, copy_claim(Op::Copy, "/s/one", "/d"));
+        jobs.set_claim(b, copy_claim(Op::Copy, "/s/two", "/d"));
+        jobs.wait_turn(a);
+        jobs.reorder(b, -1).unwrap();
+        jobs.wait_turn(b);
+        jobs.reorder(a, -1).unwrap();
+        assert!(!first.is_paused() && second.is_paused() && jobs.is_held(b));
+    }
+
+    #[test]
+    fn a_job_on_the_same_files_does_not_take_over() {
+        let jobs = Jobs::default();
+        let (a, ctl) = jobs.register(vec![1]);
+        let (b, _) = jobs.register(vec![1]);
+        jobs.set_claim(a, copy_claim(Op::Copy, "/s/one", "/d"));
+        jobs.set_claim(b, copy_claim(Op::Copy, "/d/one", "/e"));
+        jobs.wait_turn(a);
+        assert!(jobs.reorder(b, -1).is_err());
+        assert!(!ctl.is_paused() && jobs.is_waiting(b));
     }
 
     #[test]

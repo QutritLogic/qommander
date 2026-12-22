@@ -165,9 +165,10 @@ pub fn unpack_dialog(app: &mut App) {
 fn unpack(app: &mut App, archives: Vec<String>, dest: &str) {
     let conflict: Result<crate::transfer::Conflict, _> = serde_json::from_value(app.settings.conflict.clone().into());
     let conflict = conflict.unwrap_or(crate::transfer::Conflict::Older);
+    let name = super::jobs::name_of(&archives, "archives");
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let id = crate::jobs::unpack_archives(app.handle.clone(), jobs, archives, dest.to_string(), conflict);
-    app.jobs.track(id, "extract", 1);
+    app.jobs.track(id, "extract", name);
 }
 
 pub fn create_checksums(app: &mut App) {
@@ -457,8 +458,9 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, t: &mut Tool) -> Outcome {
                 app.settings.rest.insert("packFormat".into(), format.clone().into());
                 app.settings.pack_into = into.clone();
                 app.save_soon();
+                let name = fmt::base_name(&dest).to_string();
                 let id = crate::jobs::pack_files(app.handle.clone(), app.handle.state::<crate::jobs::Jobs>(), std::mem::take(sources), dest, pf);
-                app.jobs.track(id, "pack", 1);
+                app.jobs.track(id, "pack", name);
                 app.panes[*from].tab_mut().selected.clear();
                 return Outcome::Close;
             }

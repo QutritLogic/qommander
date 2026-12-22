@@ -124,6 +124,7 @@ pub enum Cmd {
     MusicNext,
     MusicPrev,
     MusicQueue,
+    Transfers,
     MusicFull,
     MusicSpectrum,
     MusicLevels,
@@ -235,6 +236,7 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::MusicNext), "Next track", &[]),
             (Some(Cmd::MusicPrev), "Previous track (or back to the start)", &[]),
             (Some(Cmd::MusicQueue), "Show the queue in the other panel", &[]),
+            (Some(Cmd::Transfers), "Transfers: running, queued and finished copies", &[]),
             (Some(Cmd::MusicFull), "Music player: the queue in the whole window (Esc returns)", &[]),
             (Some(Cmd::MusicSpectrum), "Music player: show or hide the spectrum", &[]),
             (Some(Cmd::MusicLevels), "Music player: show or hide the level meters and loudness", &[]),
@@ -689,6 +691,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         MusicNext => super::music::next(app),
         MusicPrev => super::music::prev(app),
         MusicQueue => super::music::toggle_queue(app, None),
+        Transfers => app.jobs.window = true,
         MusicFull => super::music::toggle_full(app),
         MusicSpectrum => super::music::toggle_analysis(app, true),
         MusicLevels => super::music::toggle_analysis(app, false),
@@ -1126,7 +1129,7 @@ pub fn start_transfer(app: &mut App, op: &str, sources: Vec<String>, dest: Strin
     let verify: Option<crate::hash::Algo> = if verify.is_empty() { None } else { serde_json::from_value(verify.into()).ok() };
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let id = crate::jobs::start_transfer(app.handle.clone(), jobs, opv, sources.clone(), dest.clone(), conf, verify, None);
-    app.jobs.track(id, op, sources.len());
+    app.jobs.track(id, op, super::jobs::name_of(&sources, "items"));
 }
 
 fn delete(app: &mut App, permanent: bool) {
