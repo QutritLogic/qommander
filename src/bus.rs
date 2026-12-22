@@ -87,6 +87,9 @@ pub trait Emitter {
 impl Emitter for AppHandle {
     fn emit<S: Serialize>(&self, name: &str, payload: S) -> Result<(), String> {
         let payload = serde_json::to_value(payload).map_err(|e| e.to_string())?;
+        if name == "job-done" {
+            crate::notice::job_done(&payload);
+        }
         self.0.tx.lock().unwrap().send(Event { name: name.to_string(), payload }).map_err(|e| e.to_string())?;
         self.repaint();
         Ok(())
