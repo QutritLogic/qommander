@@ -319,10 +319,9 @@ other compressed tarballs count as one extension, there and in the Ext column.
   USB hard disk, a verified copy can take several times as long as one without, most of all for many small
   files. The checksum itself (xxHash3 especially) costs next to nothing.
 
-#shot("copy-job.jpg", [A running copy: progress, speed graph and time left.], width: 60%)
+#shot("copy-job.jpg", [The Transfers window during a verified copy, with one job queued and one finished.])
 
-Copies run in the background, shown in the bottom right corner with a speed graph and the time left. You can
-keep working meanwhile.
+Copies run in the background, so you can keep working meanwhile.
 
 - The pause button *pauses* a job. Pausing closes all its files, so the drive can be used or even unmounted; resume
   continues where it stopped.
