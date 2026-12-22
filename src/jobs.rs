@@ -457,17 +457,65 @@ fn spawn_extract(app: AppHandle, jobs: &Jobs, arch: PathBuf, inners: Vec<String>
     id
 }
 
-/// Unpacks a whole archive into `dest`: straight in when it holds a single folder or file,
-/// otherwise into a new folder named after the archive (like Nemo's "Extract Here").
-pub fn unpack_archive(app: AppHandle, jobs: State<Jobs>, archive: String, dest: String, conflict: Conflict) -> Result<u64, String> {
-    let arch = expand(&archive);
-    let top = archive::top_level(&arch).map_err(|e| e.to_string())?;
-    let mut dest = expand(&dest);
-    if top.len() > 1 {
-        let name = arch.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        dest = dest.join(archive::stem(&name));
+/// Unpacks whole archives into `dest` as one job. Each goes straight in when it holds a single
+/// folder or file, otherwise into a new folder named after it (like Nemo's "Extract Here").
+pub fn unpack_archives(app: AppHandle, jobs: State<Jobs>, archives: Vec<String>, dest: String, conflict: Conflict) -> u64 {
+    let archives: Vec<PathBuf> = archives.iter().map(|a| expand(a)).collect();
+    let dest = expand(&dest);
+    let mut devices: Vec<u64> = archives.iter().chain([&dest]).filter_map(|p| device_of(p)).collect();
+    devices.sort_unstable();
+    devices.dedup();
+    let (id, ctl) = jobs.register(devices);
+    thread::spawn(move || {
+        let _slot = Slot::new(&app, id, true);
+        let progress_app = app.clone();
+        let on_progress = Box::new(move |p: &Progress| {
+            let _ = progress_app.emit("job-progress", p);
+        });
+        let mut t = Transfer::new(id, Op::Move, conflict, None, ctl.clone(), on_progress);
+        t.set_label("extract", 0, 0);
+        t.announce("queued");
+        app.state::<Jobs>().wait_turn(id);
+        unpack_job(&mut t, id, &ctl, &archives, &dest);
+        app.state::<Jobs>().finish(id);
+        let _ = app.emit("job-done", Done::from(&t));
+    });
+    id
+}
+
+/// The work of `unpack_archives`: counts them all first, so the progress is of the whole job,
+/// then unpacks one after another. One that fails doesn't stop the rest.
+pub(crate) fn unpack_job(t: &mut Transfer, id: u64, ctl: &Control, archives: &[PathBuf], dest: &Path) {
+    let (mut sizes, mut bytes, mut files) = (Vec::new(), 0, 0);
+    for arch in archives {
+        if ctl.cancelled() {
+            break;
+        }
+        let (b, n) = archive::total_size(arch, &[String::new()]).unwrap_or((0, 0));
+        sizes.push(b);
+        (bytes, files) = (bytes + b, files + n);
+        t.set_label("extract", bytes, files);
+        t.announce("scanning");
     }
-    Ok(spawn_extract(app, &jobs, arch, vec![String::new()], String::new(), dest, conflict))
+    let mut before = 0;
+    for (i, (arch, &size)) in archives.iter().zip(&sizes).enumerate() {
+        if ctl.cancelled() {
+            break;
+        }
+        t.next_part(before, i + 1 < sizes.len());
+        before += size;
+        match archive::top_level(arch) {
+            Ok(top) => {
+                let mut into = dest.to_path_buf();
+                if top.len() > 1 {
+                    let name = arch.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    into = into.join(archive::stem(&name));
+                }
+                extract_job(t, id, arch, &[String::new()], "", &into, size);
+            }
+            Err(e) => t.finish_step(arch, Err(e)),
+        }
+    }
 }
 
 /// Packs `sources` (from one folder) into the new archive `dest`.

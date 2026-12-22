@@ -81,6 +81,7 @@ pub enum After {
 }
 
 pub enum Tool {
+    Unpack { archives: Vec<String>, from: usize, into: String },
     Pack { sources: Vec<String>, from: usize, name: String, format: String, into: String, first: bool },
     SumCreate { dir: String, items: Vec<String>, what: String, several: bool, sum: String, each: bool, out: String, first: bool },
     SumOne { path: String, name: String, size: u64, hash: String, sum: String, first: bool },
@@ -121,29 +122,52 @@ pub fn pack_dialog(app: &mut App) {
     push(app, &format!("Pack {what}"), Tool::Pack { sources, from, name, format, into, first: true });
 }
 
-pub fn unpack_cursor(app: &mut App) {
+/// The archives Unpack would take in this folder: those among the selected files, or the one
+/// under the cursor when nothing is selected. None inside an archive.
+pub fn unpackable(t: &super::pane::Tab) -> Vec<String> {
+    if t.archive.is_some() {
+        return Vec::new();
+    }
+    t.targets().iter().filter(|r| !r.is_dir && crate::archive::kind_of(&r.name).is_some()).map(|r| t.full(&r.name)).collect()
+}
+
+/// Whether a panel shows a folder that things can be unpacked into.
+fn takes_files(t: &super::pane::Tab) -> bool {
+    t.archive.is_none() && !fmt::is_remote(&t.path)
+}
+
+/// Asks where to unpack the selected archives. Inside an archive, it is that archive.
+pub fn unpack_dialog(app: &mut App) {
     let t = app.tab();
-    let cur = t.cursor_row().filter(|r| !r.up && !r.is_dir && crate::archive::kind_of(&r.name).is_some()).map(|r| t.full(&r.name));
-    let Some(archive) = cur.or_else(|| t.archive.clone()) else {
-        app.toast("Put the cursor on an archive (zip, tar.gz, 7z, …) to unpack it");
-        return;
+    let archives = match &t.archive {
+        Some(a) => vec![a.clone()],
+        None => unpackable(t),
     };
-    if fmt::is_remote(&archive) {
+    if archives.is_empty() {
+        app.toast("Select archives, or put the cursor on one (zip, tar.gz, 7z, …), to unpack");
+        return;
+    }
+    if archives.iter().any(|a| fmt::is_remote(a)) {
         app.toast("Unpacking works on this computer only");
         return;
     }
-    let dest = app.panes[app.other()].tab();
-    if dest.archive.is_some() || fmt::is_remote(&dest.path) {
-        app.error("Open an ordinary folder on this computer in the other panel to unpack into.");
-        return;
-    }
+    let other = takes_files(app.panes[app.other()].tab());
+    let into = if app.settings.unpack_into == "same" || !other { "same" } else { "other" }.to_string();
+    let title = match archives.as_slice() {
+        [one] => format!("Unpack “{}”", fmt::base_name(one)),
+        many => format!("Unpack {} archives", many.len()),
+    };
+    let from = app.active;
+    push(app, &title, Tool::Unpack { archives, from, into });
+}
+
+/// Queues the job that unpacks them.
+fn unpack(app: &mut App, archives: Vec<String>, dest: &str) {
     let conflict: Result<crate::transfer::Conflict, _> = serde_json::from_value(app.settings.conflict.clone().into());
     let conflict = conflict.unwrap_or(crate::transfer::Conflict::Older);
     let jobs = app.handle.state::<crate::jobs::Jobs>();
-    match crate::jobs::unpack_archive(app.handle.clone(), jobs, archive, dest.path.clone(), conflict) {
-        Ok(id) => app.jobs.track(id, "extract", 1),
-        Err(e) => app.error(e),
-    }
+    let id = crate::jobs::unpack_archives(app.handle.clone(), jobs, archives, dest.to_string(), conflict);
+    app.jobs.track(id, "extract", 1);
 }
 
 pub fn create_checksums(app: &mut App) {
@@ -352,6 +376,39 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, t: &mut Tool) -> Outcome {
     let theme = app.theme.clone();
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     match t {
+        Tool::Unpack { archives, from, into } => {
+            // ↑ ↓ switch, so the choice needs no mouse.
+            if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                *into = "other".into();
+            }
+            if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                *into = "same".into();
+            }
+            ui.radio_value(into, "other".to_string(), "Into the other panel");
+            ui.radio_value(into, "same".to_string(), "Into this panel (next to the files)");
+            // "This panel" is the archive's own folder, which also holds from inside an archive.
+            let dest = if into == "same" {
+                fmt::parent(&archives[0])
+            } else {
+                app.panes[1 - *from].tab().path.clone()
+            };
+            ui.label(RichText::new(format!("Into {}.", fmt::tilde(&dest))).size(11.5).color(theme.muted));
+            let (ok, cancel) = ok_cancel(ui, app, "Unpack");
+            if cancel {
+                return Outcome::Close;
+            }
+            if ok || enter {
+                if into == "other" && !takes_files(app.panes[1 - *from].tab()) {
+                    app.error("Archives are unpacked into ordinary folders on this computer: choose this panel, or open a folder in the other one.");
+                    return Outcome::Keep;
+                }
+                app.settings.unpack_into = into.clone();
+                app.save_soon();
+                unpack(app, std::mem::take(archives), &dest);
+                app.panes[*from].tab_mut().selected.clear();
+                return Outcome::Close;
+            }
+        }
         Tool::Pack { sources, from, name, format, into, first } => {
             let dest_pane = if into == "same" { *from } else { 1 - *from };
             egui::Grid::new("pack").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
