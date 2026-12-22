@@ -21,6 +21,7 @@ mod jobs;
 mod known_hosts;
 mod legal;
 mod mpris;
+mod notice;
 mod music;
 mod player;
 mod pwcat;

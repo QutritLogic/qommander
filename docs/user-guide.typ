@@ -333,6 +333,12 @@ Copies run in the background, so you can keep working meanwhile.
   move lists all its files as soon as they are counted, each waiting, on its way (with how far it is), done,
   skipped, failed or verified. #ui[Follow] keeps the file being copied in view; scrolling turns it off.
   #ui[Failed], #ui[Skipped] and #ui[Verified] show only those.
+- A finished job shows how long it ran, its average speed and its speed graph. After a verified copy or move
+  to a drive of this computer, #ui[Save checksums] writes a checksum file of the verified files in the folder
+  they are in, from the hashes the copy made (#link(<checksums>)[Checksums] tells how to check it later). A
+  copy verified with xxHash3 gives an XXH128 file.
+- When a job ends while you are in another window, a desktop notification says so, if it ran for ten seconds
+  or more or something failed.
 - Finished jobs stay under #ui[History] until you close Qommander. To open the window when nothing runs, choose
   #ui[Transfers] in the command palette.
 - A job first counts what it will copy, showing the files and size found so far (#ui[Counting files…]); on a

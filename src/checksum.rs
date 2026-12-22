@@ -283,6 +283,25 @@ fn parse(name: &str, text: &str) -> Result<Vec<Listed>, String> {
     Ok(out)
 }
 
+/// Writes a checksum file for files a verified copy has just hashed, in the folder they are all
+/// in, named after that folder (or with a number, if the name is taken). `files` are (path, hex). Returns the file and how many it lists.
+pub fn save_copied(sum: Sum, files: &[(&str, &str)]) -> Result<(PathBuf, usize), String> {
+    let mut dir = Path::new(files.first().ok_or("no verified files to list")?.0).parent().unwrap_or(Path::new("/")).to_path_buf();
+    while !files.iter().all(|f| Path::new(f.0).starts_with(&dir)) && dir.pop() {}
+    let mut text = String::new();
+    for (path, hash) in files {
+        let rel = Path::new(path).strip_prefix(&dir).map_err(|e| e.to_string())?;
+        text.push_str(&line(sum, &rel.to_string_lossy(), hash));
+    }
+    let name = dir.file_name().map_or_else(|| "checksums".into(), |n| n.to_string_lossy().into_owned());
+    let out = (1..)
+        .map(|n| dir.join(if n == 1 { format!("{name}.{}", sum.ext()) } else { format!("{name} ({n}).{}", sum.ext()) }))
+        .find(|p| p.symlink_metadata().is_err())
+        .expect("some name is free");
+    write_new(&out, &text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok((out, files.len()))
+}
+
 // ── jobs ──────────────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Clone)]
@@ -685,5 +704,30 @@ mod tests {
         fs::write(t.0.join("f"), b"abc").unwrap();
         let h = hash_file(&t.0.join("f"), &[Sum::Md5, Sum::Sha1, Sum::Crc32], &mut |_| true).unwrap();
         assert_eq!(h, vec![of(b"abc", Sum::Md5), of(b"abc", Sum::Sha1), of(b"abc", Sum::Crc32)]);
+    }
+
+    #[test]
+    fn a_verified_copys_hashes_make_a_file_that_checks() {
+        let dir = std::env::temp_dir().join(format!("qommander-save-{}", std::process::id()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), "abc").unwrap();
+        fs::write(dir.join("sub/b.txt"), "abc").unwrap();
+        // The copy engine's own hashes, as it hands them over.
+        for (algo, sum) in [(crate::hash::Algo::Xxh3, Sum::Xxh128), (crate::hash::Algo::Sha256, Sum::Sha256), (crate::hash::Algo::Blake3, Sum::Blake3)] {
+            let mut h = crate::hash::Hasher::new(algo);
+            h.update(b"abc");
+            let hex: String = h.finish().iter().map(|b| format!("{b:02x}")).collect();
+            let (a, b) = (dir.join("a.txt"), dir.join("sub/b.txt"));
+            let (out, n) = save_copied(sum, &[(a.to_str().unwrap(), &hex), (b.to_str().unwrap(), &hex)]).unwrap();
+            assert_eq!((n, out.parent()), (2, Some(dir.as_path())));
+            let listed = parse(out.file_name().unwrap().to_str().unwrap(), &fs::read_to_string(&out).unwrap()).unwrap();
+            assert_eq!(listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["a.txt", "sub/b.txt"]);
+            assert!(listed.iter().all(|l| hash_file(&dir.join(&l.name), &[l.sum], &mut |_| true).unwrap()[0] == l.expected));
+        }
+        // A second one doesn't replace the first.
+        let a = dir.join("a.txt");
+        let (again, _) = save_copied(Sum::Sha256, &[(a.to_str().unwrap(), "00")]).unwrap();
+        assert_eq!(again.file_name().unwrap().to_str().unwrap(), format!("qommander-save-{} (2).sha256", std::process::id()));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

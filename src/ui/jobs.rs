@@ -6,6 +6,7 @@
 
 use super::App;
 use super::fmt;
+use crate::checksum::Sum;
 use crate::bus::Manager;
 use eframe::egui::{self, RichText, class::HasClasses, pos2, vec2};
 use serde_json::Value;
@@ -32,11 +33,10 @@ pub struct Job {
     verify_name: String,
     failed: u64,
     started: Instant,
-    /// (when, bytes) samples for the speed, over the last 5 s.
-    samples: Vec<(Instant, u64)>,
-    /// The speed once a second, for the graph (90 points at most).
-    speeds: Vec<f64>,
-    last_point: Option<Instant>,
+    /// (seconds run, bytes) samples for the speed, over the last 5 s.
+    samples: Vec<(f64, u64)>,
+    speeds: SpeedHistory,
+    last_point: Option<f64>,
     paused: bool,
     /// Every file's result so far, shared with the file list (☰) while it is open.
     log: Rc<RefCell<FileLog>>,
@@ -180,6 +180,35 @@ impl FileLog {
     }
 }
 
+/// A job in the history.
+struct Past {
+    job: Job,
+    /// What it did, in a line.
+    what: String,
+    /// Running time and the bytes moved in it.
+    secs: f64,
+    moved: u64,
+    /// How its files were verified, if a checksum file can say so.
+    sum: Option<Sum>,
+    /// The checksum file saved from it.
+    saved: Option<String>,
+}
+
+impl Past {
+    /// (destination, hash) of every verified file that is on this computer.
+    fn verified(rows: &[FileRow]) -> Vec<(&str, &str)> {
+        rows.iter().filter(|r| r.status == "verified" && !r.hash.is_empty() && r.dst.starts_with('/')).map(|r| (r.dst.as_str(), r.hash.as_str())).collect()
+    }
+
+    fn took(&self) -> String {
+        if self.secs < 1.0 {
+            return "Took under a second".to_string();
+        }
+        let rate = fmt::size((self.moved as f64 / self.secs) as u64);
+        format!("Took {} · average {rate}/s", eta(self.secs))
+    }
+}
+
 /// What a finished job reports.
 pub struct Finished {
     pub title: String,
@@ -271,7 +300,7 @@ fn retry(app: &mut super::App, op: &str, verify: Value, pairs: Vec<Value>) {
 pub struct JobList {
     jobs: Vec<Job>,
     /// Finished jobs, the latest first, each with what it did.
-    history: Vec<(Job, String)>,
+    history: Vec<Past>,
     /// Stop the list following the file being copied (it was scrolled by hand).
     unfollow: bool,
     /// The Transfers window is open.
@@ -323,7 +352,7 @@ impl JobList {
             failed: 0,
             started: Instant::now(),
             samples: Vec::new(),
-            speeds: Vec::new(),
+            speeds: SpeedHistory::default(),
             last_point: None,
             paused: false,
             log: Rc::default(),
@@ -385,23 +414,31 @@ impl JobList {
             log.trim();
         }
         // Speed counts copying and verification reads alike, over a 5 s window.
-        let now = Instant::now();
+        // The job's own clock, not ours: reports can arrive in a heap.
+        let now = p["ran"].as_f64().unwrap_or(0.0);
         if j.state == "running" {
             j.samples.push((now, j.done_bytes + j.verified_bytes));
-            while j.samples.len() > 2 && now.duration_since(j.samples[0].0).as_secs_f32() > 5.0 {
+            while j.samples.len() > 2 && now - j.samples[0].0 > 5.0 {
                 j.samples.remove(0);
             }
         } else {
             j.samples.clear();
         }
-        if let Some(s) = speed(j)
-            && j.last_point.is_none_or(|t| now.duration_since(t).as_secs_f32() >= 1.0)
-        {
-            j.speeds.push(s);
-            if j.speeds.len() > 90 {
-                j.speeds.remove(0);
+        if j.state != "running" {
+            // Time spent paused or waiting isn't part of the graph.
+            j.last_point = None;
+        } else if let Some(&(first, _)) = j.samples.first() {
+            let last = *j.last_point.get_or_insert(first);
+            // One point for every tick gone by, so a stall takes up its share of the graph.
+            let ticks = ((now - last) / TICK) as u32;
+            if ticks > 0
+                && let Some(v) = recent_speed(&j.samples, now)
+            {
+                for _ in 0..ticks {
+                    j.speeds.push(v);
+                }
+                j.last_point = Some(last + TICK * f64::from(ticks));
             }
-            j.last_point = Some(now);
         }
     }
 
@@ -452,7 +489,16 @@ impl JobList {
             if cancelled {
                 what.push_str(" · cancelled");
             }
-            self.history.insert(0, (j, what));
+            let sum = match d["verify"].as_str() {
+                // The copy's "xxHash3" is the 128-bit one.
+                Some("xxh3") => Some(Sum::Xxh128),
+                Some("sha256") => Some(Sum::Sha256),
+                Some("blake3") => Some(Sum::Blake3),
+                _ => None,
+            };
+            let secs = d["secs"].as_f64().unwrap_or(0.0);
+            let moved = d["moved"].as_u64().unwrap_or(0);
+            self.history.insert(0, Past { job: j, what, secs, moved, sum, saved: None });
             self.history.truncate(HISTORY_KEPT);
         }
         Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d["verify"].clone(), pairs })
@@ -461,8 +507,73 @@ impl JobList {
 
 fn speed(j: &Job) -> Option<f64> {
     let (a, b) = (j.samples.first()?, j.samples.last()?);
-    let dt = b.0.duration_since(a.0).as_secs_f64();
+    let dt = b.0 - a.0;
     (dt > 0.5).then(|| (b.1.saturating_sub(a.1)) as f64 / dt)
+}
+
+/// How often the graph takes a reading, in seconds.
+const TICK: f64 = 0.25;
+
+/// The speed over the last second or so, for the graph: quicker to follow than `speed`.
+fn recent_speed(samples: &[(f64, u64)], now: f64) -> Option<f64> {
+    let from = samples.iter().rev().find(|s| now - s.0 >= 1.0).or_else(|| samples.first())?;
+    let to = samples.last()?;
+    let dt = to.0 - from.0;
+    (dt >= 0.2).then(|| to.1.saturating_sub(from.1) as f64 / dt)
+}
+
+/// Points the graph holds at most.
+const POINTS: usize = 480;
+
+/// A job's speed from start to now. When full, neighbours are averaged two and two and each point
+/// covers twice the time from then on, so what is already drawn keeps its shape.
+#[derive(Default)]
+struct SpeedHistory {
+    points: Vec<f64>,
+    /// How often this has been halved: a point is `1 << halved` readings.
+    halved: u32,
+    /// The readings towards the next point: their sum and number.
+    pending: (f64, u32),
+}
+
+impl SpeedHistory {
+    fn push(&mut self, v: f64) {
+        self.pending = (self.pending.0 + v, self.pending.1 + 1);
+        if self.pending.1 < 1 << self.halved {
+            return;
+        }
+        self.points.push(self.pending.0 / f64::from(self.pending.1));
+        self.pending = (0.0, 0);
+        if self.points.len() == POINTS {
+            self.points = self.points.chunks(2).map(|p| (p[0] + p[1]) / 2.0).collect();
+            self.halved += 1;
+        }
+    }
+}
+
+/// Slopes for a curve through evenly spaced points that never goes above or below them
+/// (Fritsch–Carlson): flat at every peak and dip.
+fn slopes(v: &[f64]) -> Vec<f64> {
+    let d: Vec<f64> = v.windows(2).map(|w| w[1] - w[0]).collect();
+    (0..v.len())
+        .map(|i| match (i.checked_sub(1).and_then(|k| d.get(k)), d.get(i)) {
+            (Some(&a), Some(&b)) if a * b > 0.0 => 2.0 * a * b / (a + b),
+            _ => 0.0,
+        })
+        .collect()
+}
+
+/// The curve a fraction `t` of the way from point `i` to the next.
+fn curve(v: &[f64], m: &[f64], i: usize, t: f64) -> f64 {
+    let (t2, t3) = (t * t, t * t * t);
+    v[i] * (2.0 * t3 - 3.0 * t2 + 1.0) + m[i] * (t3 - 2.0 * t2 + t) + v[i + 1] * (3.0 * t2 - 2.0 * t3) + m[i + 1] * (t3 - t2)
+}
+
+/// The top of the graph: the next round number above the fastest reading.
+fn round_up(v: f64) -> f64 {
+    let unit = 1024f64.powi((v.max(1.0).log2() / 10.0) as i32);
+    let n = v / unit;
+    [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1024.0].into_iter().find(|&s| s >= n).unwrap_or(2048.0) * unit
 }
 
 fn frame(theme: &super::theme::Theme) -> egui::Frame {
@@ -602,12 +713,13 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let (queued, active): (Vec<&Job>, Vec<&Job>) = app.jobs.jobs.iter().partition(|j| jobs.is_waiting(j.id));
     // The job clicked, else the first running one, else the next in line or the last finished.
-    let listed = || app.jobs.jobs.iter().chain(app.jobs.history.iter().map(|(j, _)| j));
+    let listed = || app.jobs.jobs.iter().chain(app.jobs.history.iter().map(|p| &p.job));
     let selected = listed()
         .find(|j| Some(j.id) == app.jobs.selected)
         .or_else(|| active.first().or_else(|| queued.first()).copied())
-        .or_else(|| app.jobs.history.first().map(|(j, _)| j));
-    let done = selected.and_then(|s| app.jobs.history.iter().find(|(j, _)| j.id == s.id));
+        .or_else(|| app.jobs.history.first().map(|p| &p.job));
+    let done = selected.and_then(|s| app.jobs.history.iter().find(|p| p.job.id == s.id));
+    let mut save = None;
     let mut choose = None;
     let mut clear = false;
     let mut open = true;
@@ -665,7 +777,7 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                                     clear = ui.add(egui::Button::new("Clear").small()).clicked();
                                 });
                             });
-                            for (j, what) in &app.jobs.history {
+                            for Past { job: j, what, .. } in &app.jobs.history {
                                 if entry(ui, j, word(&j.op).1, what, None, on(j), &theme) {
                                     choose = Some(j.id);
                                 }
@@ -682,17 +794,38 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                         ui.label(RichText::new("No transfers").color(theme.muted));
                         return;
                     };
-                    if let Some((_, what)) = done {
+                    if let Some(past) = done {
                         ui.add(egui::Label::new(RichText::new(&j.name).font(super::fonts::semibold_at(13.0)).color(theme.text)).truncate());
                         ui.add_space(4.0);
-                        ui.label(RichText::new(what).size(11.5).color(theme.muted));
+                        ui.label(RichText::new(&past.what).size(11.5).color(theme.muted));
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(past.took()).size(11.5).color(theme.muted));
+                        if past.secs >= 1.0 && j.speeds.points.len() >= 2 {
+                            ui.add_space(6.0);
+                            let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), egui::Sense::hover());
+                            graph(ui.painter(), g, &j.speeds, Some(past.moved as f64 / past.secs), &theme);
+                        }
+                        if past.sum.is_some() && j.log.borrow().counts[2] > 0 {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if ui.add_enabled(past.saved.is_none(), egui::Button::new("Save checksums").with_class(super::style::FRAMED)).clicked() {
+                                    save = Some(j.id);
+                                }
+                                if let Some(path) = &past.saved {
+                                    let w = ui.available_width();
+                                    let text = start_cut(ui, path, egui::FontId::proportional(11.5), theme.muted, w);
+                                    ui.label(text).on_hover_text(path);
+                                }
+                            });
+                        }
                     } else if queued.iter().any(|q| q.id == j.id) {
                         queued_line(ui, j, false, jobs.can_start_now(j.id), jobs.is_held(j.id), &theme, actions);
                     } else {
                         row(ui, j, false, false, &theme, actions);
                         ui.add_space(4.0);
-                        let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::hover());
-                        graph(ui.painter(), g, &j.speeds, theme.accent, super::theme::mix(theme.muted, theme.text, 0.35));
+                        let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), egui::Sense::hover());
+                        graph(ui.painter(), g, &j.speeds, None, &theme);
                         ui.add_space(2.0);
                         let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), egui::Sense::hover());
                         let name = start_cut(ui, &j.current, egui::FontId::proportional(11.0), theme.muted, cr.width());
@@ -709,6 +842,26 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
     app.jobs.unfollow = !follow;
     if clear {
         app.jobs.history.clear();
+    }
+    if let Some(id) = save {
+        save_checksums(app, id);
+    }
+}
+
+fn save_checksums(app: &mut App, id: u64) {
+    let Some(past) = app.jobs.history.iter_mut().find(|p| p.job.id == id) else { return };
+    let Some(sum) = past.sum else { return };
+    let log = past.job.log.borrow();
+    let files = Past::verified(&log.rows);
+    let result = crate::checksum::save_copied(sum, &files);
+    drop(log);
+    match result {
+        Ok((path, n)) => {
+            past.saved = Some(path.to_string_lossy().into_owned());
+            app.toast(format!("Saved {} checksum{} to {}", fmt::thousands(n as u64), if n == 1 { "" } else { "s" }, path.file_name().unwrap_or_default().to_string_lossy()));
+            app.refresh_all();
+        }
+        Err(e) => app.toast(format!("Couldn't save the checksums: {e}")),
     }
 }
 
@@ -979,36 +1132,54 @@ fn row(ui: &mut egui::Ui, j: &Job, selected: bool, can_start: bool, theme: &supe
 /// The speed over time, drawn as the QutritLogic mark draws its wave: a stepped line with
 /// rounded joins in a quiet colour, and the highest step in the accent. The samples are averaged
 /// into at most 24 steps so the steps read as steps.
-fn graph(p: &egui::Painter, r: egui::Rect, values: &[f64], accent: egui::Color32, line: egui::Color32) {
-    if values.len() < 2 {
+fn graph(p: &egui::Painter, r: egui::Rect, speeds: &SpeedHistory, average: Option<f64>, theme: &super::theme::Theme) {
+    let v = &speeds.points;
+    p.rect_filled(r, 4.0, theme.bg);
+    if v.len() < 2 {
         return;
     }
-    let steps = values.len().min(24);
-    let avg: Vec<f64> = (0..steps)
-        .map(|k| {
-            let (a, b) = (k * values.len() / steps, ((k + 1) * values.len() / steps).max(k * values.len() / steps + 1));
-            values[a..b].iter().sum::<f64>() / (b - a) as f64
-        })
-        .collect();
-    let max = avg.iter().cloned().fold(0.0, f64::max) * 1.15;
-    let max = if max > 0.0 { max } else { 1.0 };
-    let w = r.width() / steps as f32;
-    let y = |v: f64| (r.max.y - 1.0 - (v / max) as f32 * (r.height() - 2.0)).round() + 0.5;
-    let mut pts = Vec::with_capacity(steps * 2);
-    for (k, v) in avg.iter().enumerate() {
-        let x0 = r.min.x + k as f32 * w;
-        pts.push(pos2(x0, y(*v)));
-        pts.push(pos2(x0 + w, y(*v)));
+    let top = round_up(v.iter().cloned().fold(0.0, f64::max) * 1.05);
+    let y = |x: f64| r.max.y - 1.0 - (x / top) as f32 * (r.height() - 2.0);
+    // A running job's first ten seconds fill from the left; after that, and once it has finished
+    // (an average is given), the whole job spans the width.
+    let span = if average.is_some() { v.len() } else { v.len().max(40) };
+    let step = r.width() / (span - 1) as f32;
+    let m = slopes(v);
+    let parts = (step / 3.0).ceil().max(1.0) as usize;
+    let mut line = vec![pos2(r.min.x, y(v[0]))];
+    for i in 0..v.len() - 1 {
+        for k in 1..=parts {
+            let t = k as f64 / parts as f64;
+            line.push(pos2(r.min.x + (i as f32 + t as f32) * step, y(curve(v, &m, i, t))));
+        }
     }
-    for k in 0..steps {
-        let rect = egui::Rect::from_min_max(pos2(pts[2 * k].x, pts[2 * k].y), pos2(pts[2 * k + 1].x, r.max.y));
-        p.rect_filled(rect, 0.0, accent.gamma_multiply(0.10));
+    let fill = theme.accent.gamma_multiply(0.35);
+    let mut mesh = egui::Mesh::default();
+    for (i, at) in line.iter().enumerate() {
+        mesh.colored_vertex(*at, fill);
+        mesh.colored_vertex(pos2(at.x, r.max.y), fill);
+        if i > 0 {
+            let n = 2 * i as u32;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
     }
-    p.add(egui::epaint::PathShape::line(pts.clone(), egui::epaint::PathStroke::new(1.5, line)));
-    // The peak step, as the mark's top bar.
-    if let Some(k) = (0..steps).max_by(|a, b| avg[*a].total_cmp(&avg[*b])) {
-        p.line_segment([pts[2 * k], pts[2 * k + 1]], egui::Stroke::new(2.5, accent));
-    }
+    p.add(mesh);
+    p.add(egui::epaint::PathShape::line(line, egui::epaint::PathStroke::new(1.5, theme.accent)));
+    // A finished job gives its own: all it moved over all the time it ran.
+    let average = average.unwrap_or_else(|| v.iter().sum::<f64>() / v.len() as f64);
+    let at = y(average).round() + 0.5;
+    p.line_segment([pos2(r.min.x, at), pos2(r.max.x, at)], egui::Stroke::new(1.0, theme.muted));
+    let font = egui::FontId::proportional(10.5);
+    let rate = |x: f64| format!("{}/s", fmt::size(x as u64));
+    p.text(pos2(r.max.x - 5.0, r.min.y + 3.0), egui::Align2::RIGHT_TOP, rate(top), font.clone(), theme.muted);
+    // Under the line, or above it when it runs low.
+    let (to, anchor) = if at + 15.0 < r.max.y { (at + 2.0, egui::Align2::LEFT_TOP) } else { (at - 2.0, egui::Align2::LEFT_BOTTOM) };
+    // On a patch of its own: the curve may run through it.
+    let text = p.layout_no_wrap(format!("average {}", rate(average)), font, theme.text);
+    let at = anchor.anchor_size(pos2(r.min.x + 5.0, to), text.size());
+    p.rect_filled(at.expand2(vec2(3.0, 0.0)), 3.0, theme.bg.gamma_multiply(0.85));
+    p.galley(at.min, text, theme.text);
 }
 
 /// One line; when too wide, the start gives way to "…".
@@ -1170,7 +1341,26 @@ fn ring(p: &egui::Painter, c: egui::Pos2, frac: f32, theme: &super::theme::Theme
 
 #[cfg(test)]
 mod tests {
-    use super::{FileLog, FileRow};
+    use super::{FileLog, FileRow, POINTS, SpeedHistory, curve, round_up, slopes};
+
+    #[test]
+    fn the_graph_keeps_its_shape_when_full_and_never_overshoots() {
+        let mut h = SpeedHistory::default();
+        for i in 0..POINTS * 3 {
+            h.push(if i < POINTS { 10.0 } else { 30.0 });
+        }
+        assert!(h.points.len() < POINTS && h.halved == 2);
+        assert_eq!((h.points[0], *h.points.last().unwrap()), (10.0, 30.0));
+        let v = [0.0, 10.0, 10.0, 2.0, 3.0, 40.0];
+        let m = slopes(&v);
+        for i in 0..v.len() - 1 {
+            for k in 0..=20 {
+                let y = curve(&v, &m, i, f64::from(k) / 20.0);
+                assert!(y >= v[i].min(v[i + 1]) - 1e-9 && y <= v[i].max(v[i + 1]) + 1e-9);
+            }
+        }
+        assert_eq!((round_up(95.0 * 1048576.0), round_up(700.0 * 1048576.0)), (100.0 * 1048576.0, 1024.0 * 1048576.0));
+    }
 
     fn result(src: &str, status: &str) -> FileRow {
         FileRow { src: src.into(), status: status.into(), ..Default::default() }
@@ -1183,6 +1373,17 @@ mod tests {
             log.plan(f.into(), 1);
         }
         assert_eq!((log.name("/s/a/x"), log.name("/s/b"), log.name("/elsewhere")), ("a/x", "b", "/elsewhere"));
+    }
+
+    #[test]
+    fn the_graph_is_the_same_however_late_the_reports_are_read() {
+        let mut list = super::JobList::default();
+        // Ten seconds of a steady copy, all read at once, as after the window was hidden.
+        for i in 0..=100u64 {
+            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "doneBytes": i * 1000, "totalBytes": 100_000}));
+        }
+        let points = &list.jobs[0].speeds.points;
+        assert!(points.len() >= 38 && points.iter().all(|v| (v - 10_000.0).abs() < 1.0), "{points:?}");
     }
 
     #[test]

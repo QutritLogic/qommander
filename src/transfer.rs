@@ -87,6 +87,9 @@ pub struct Progress<'a> {
     planned: &'a [(String, u64)],
     /// The file being copied or checked: its source, how far it is, and its size.
     file: Option<(&'a str, u64, u64)>,
+    /// Seconds this job has run so far: the clock for its speed. The window may read these
+    /// reports long after they were sent (it doesn't draw while hidden).
+    ran: f64,
 }
 
 #[derive(Serialize, Clone)]
@@ -100,6 +103,9 @@ pub struct Done {
     skipped: u64,
     verified: u64,
     failed: Vec<FileEvent>,
+    /// Time spent copying and checking (not counting, queued or paused), and the bytes that took.
+    secs: f64,
+    moved: u64,
 }
 
 impl Done {
@@ -115,6 +121,8 @@ impl Done {
             done_files: 0,
             skipped: 0,
             verified: 0,
+            secs: 0.0,
+            moved: 0,
             failed: vec![FileEvent { src: String::new(), dst: String::new(), status: "failed", size: 0, error: Some(why), hash: None }],
         }
     }
@@ -131,6 +139,8 @@ impl From<&Transfer> for Done {
             skipped: t.skipped,
             verified: t.verified,
             failed: t.failed.clone(),
+            secs: (t.ran + t.ran_from.map_or(Duration::ZERO, |f| f.elapsed())).as_secs_f64(),
+            moved: (t.done_bytes + t.verified_bytes).saturating_sub(t.untouched_bytes * if t.verify.is_some() { 2 } else { 1 }),
         }
     }
 }
@@ -169,6 +179,11 @@ pub struct Transfer {
     /// The file on its way: source as shown, size, and the byte counts when it started.
     file: Option<(String, u64, u64, u64)>,
     last_hash: Option<String>,
+    /// Running time so far, and since when if running now.
+    ran: Duration,
+    ran_from: Option<Instant>,
+    /// Bytes of files left as they were: they count as done, but took no time.
+    untouched_bytes: u64,
     measured: bool,
     /// What each source holds, from `measure`, for the free-space check.
     sizes: Vec<space::Measured>,
@@ -420,6 +435,9 @@ impl Transfer {
             planned: Vec::new(),
             file: None,
             last_hash: None,
+            ran: Duration::ZERO,
+            ran_from: None,
+            untouched_bytes: 0,
             measured: false,
             sizes: Vec::new(),
             last_emit: Instant::now(),
@@ -614,7 +632,18 @@ impl Transfer {
         self.emit(true);
     }
 
+    /// Adds the time since the last report to the job's running time, if it was running then.
+    fn clock(&mut self) {
+        if let Some(t) = self.ran_from.take() {
+            self.ran += t.elapsed();
+        }
+        if self.state == "running" {
+            self.ran_from = Some(Instant::now());
+        }
+    }
+
     fn emit(&mut self, force: bool) {
+        self.clock();
         if !force && self.last_emit.elapsed() < Duration::from_millis(100) {
             return;
         }
@@ -626,6 +655,7 @@ impl Transfer {
             self.bytes_shown = self.bytes_shown.max(self.done_bytes);
         }
         let p = Progress {
+            ran: self.ran.as_secs_f64(),
             id: self.id,
             op: self.op_name(),
             state: self.state,
@@ -1188,12 +1218,14 @@ impl Transfer {
             Ok(Target::Write(d, o)) => (d, o),
             Ok(Target::Skip) => {
                 self.skipped += 1;
+                self.untouched_bytes += len;
                 self.record(src, dst, "skipped", len, None);
                 settle(self);
                 return Ok(());
             }
             Ok(Target::Complete) => {
                 self.arrived_as.insert(src.to_path_buf(), (meta.len, meta.mtime));
+                self.untouched_bytes += len;
                 self.record(src, dst, "complete", len, None);
                 settle(self);
                 return Ok(());

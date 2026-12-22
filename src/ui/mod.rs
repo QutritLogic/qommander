@@ -958,6 +958,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::notice::set_focused(ui.ctx().input(|i| i.focused));
         let ctx = ui.ctx().clone();
         while let Ok(e) = self.events.try_recv() {
             self.handle_event(e);
