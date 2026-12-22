@@ -115,6 +115,8 @@ pub struct Progress<'a> {
     /// Seconds this job has run so far: the clock for its speed. The window may read these
     /// reports long after they were sent (it doesn't draw while hidden).
     ran: f64,
+    /// `done_bytes` and `verified_bytes` less the files left as they were, for the speed.
+    moved: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -165,7 +167,7 @@ impl From<&Transfer> for Done {
             verified: t.verified,
             failed: t.failed.clone(),
             secs: (t.ran + t.ran_from.map_or(Duration::ZERO, |f| f.elapsed())).as_secs_f64(),
-            moved: (t.done_bytes + t.verified_bytes).saturating_sub(t.untouched_bytes * if t.verify.is_some() { 2 } else { 1 }),
+            moved: t.moved_bytes(t.done_bytes),
         }
     }
 }
@@ -214,7 +216,8 @@ pub struct Transfer {
     /// Running time so far, and since when if running now.
     ran: Duration,
     ran_from: Option<Instant>,
-    /// Bytes of files left as they were: they count as done, but took no time.
+    /// What counts as done but was never read or written (files left as they were), in the
+    /// units of `moved_bytes`: with verification a file is read twice.
     untouched_bytes: u64,
     measured: bool,
     /// What each source holds, from `measure`, for the free-space check.
@@ -260,6 +263,22 @@ pub struct Transfer {
 
 fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
+}
+
+/// The error that ends the copy of one file the user skipped.
+#[derive(Debug)]
+struct Skipped;
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Skipped by you")
+    }
+}
+
+impl std::error::Error for Skipped {}
+
+fn was_skipped(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<Skipped>())
 }
 
 /// Errors that will not go away by trying again.
@@ -668,6 +687,15 @@ impl Transfer {
         self.emit(true);
     }
 
+    fn passes(&self) -> u64 {
+        if self.verify.is_some() { 2 } else { 1 }
+    }
+
+    /// Bytes read and written so far: what counts as done, less the files left as they were.
+    fn moved_bytes(&self, done: u64) -> u64 {
+        (done + self.verified_bytes).saturating_sub(self.untouched_bytes)
+    }
+
     /// Adds the time since the last report to the job's running time, if it was running then.
     fn clock(&mut self) {
         if let Some(t) = self.ran_from.take() {
@@ -692,6 +720,7 @@ impl Transfer {
         }
         let p = Progress {
             ran: self.ran.as_secs_f64(),
+            moved: self.moved_bytes(if self.label == Some("extract") { self.bytes_shown } else { self.done_bytes }),
             id: self.id,
             op: self.op_name(),
             state: self.state,
@@ -1344,14 +1373,14 @@ impl Transfer {
             Ok(Target::Write(d, o)) => (d, o),
             Ok(Target::Skip) => {
                 self.skipped += 1;
-                self.untouched_bytes += len;
+                self.untouched_bytes += len * self.passes();
                 self.record(src, dst, "skipped", len, None);
                 settle(self);
                 return Ok(());
             }
             Ok(Target::Complete) => {
                 self.arrived_as.insert(src.to_path_buf(), (meta.len, meta.mtime));
-                self.untouched_bytes += len;
+                self.untouched_bytes += len * self.passes();
                 self.record(src, dst, "complete", len, None);
                 settle(self);
                 return Ok(());
@@ -1424,6 +1453,11 @@ impl Transfer {
                     let _ = self.dst.remove_file(&mark);
                     return Err(e);
                 }
+                // Also while it was failing: a file being retried can be given up on.
+                Err(e) if was_skipped(&e) || self.skip_point().is_err() => {
+                    self.skip_file(src, &dst, &part, &mark, len, base);
+                    break;
+                }
                 Err(e) if attempt < self.retries && retryable(&e) => {
                     attempt += 1;
                     offset = 0;
@@ -1436,6 +1470,10 @@ impl Transfer {
                         let _ = self.dst.remove_file(&part);
                         let _ = self.dst.remove_file(&mark);
                         return Err(interrupted());
+                    }
+                    if self.skip_point().is_err() {
+                        self.skip_file(src, &dst, &part, &mark, len, base);
+                        break;
                     }
                 }
                 Err(e) if self.dst.lstat(&part).is_ok_and(|m| m.is_file) && !self.dst.exists(&dst) => {
@@ -1463,6 +1501,17 @@ impl Transfer {
     /// Returns whether the copy was verified.
     /// Renames a finished `part` to `dst`, replacing what is there (a server's rename may
     /// refuse to replace, and nothing renames a file over a folder: then that goes first).
+    /// Leaves a file out: what was written of it goes, what was there under its name stays.
+    fn skip_file(&mut self, src: &Path, dst: &Path, part: &Path, mark: &Path, len: u64, base: (u64, u64)) {
+        let _ = self.dst.remove_file(part);
+        let _ = self.dst.remove_file(mark);
+        self.skipped += 1;
+        // What had been read and written of it did take time.
+        let moved = (self.done_bytes - base.0) + (self.verified_bytes - base.1);
+        self.untouched_bytes += (len * self.passes()).saturating_sub(moved);
+        self.record(src, dst, "skipped", len, Some(Skipped.to_string()));
+    }
+
     fn put_in_place(&self, part: &Path, dst: &Path) -> io::Result<()> {
         if self.set_aside.as_deref() == Some(dst) && self.dst.exists(dst) {
             self.dst.rename(dst, &unique_name(&self.dst, dst))?;
@@ -1518,6 +1567,7 @@ impl Transfer {
             if self.cancelled() {
                 return Err(interrupted());
             }
+            self.skip_point()?;
             let n = read_more(&mut input, &mut buf)?;
             if n == 0 {
                 break;
@@ -1555,6 +1605,7 @@ impl Transfer {
             if self.cancelled() {
                 return Err(interrupted());
             }
+            self.skip_point()?;
             let n = match fault::check(fault::Op::Read, src).and_then(|_| output.copy_from(&input, STEP)) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -1578,6 +1629,14 @@ impl Transfer {
         Ok(true)
     }
 
+    /// Errors if the user has skipped the file on its way.
+    fn skip_point(&self) -> io::Result<()> {
+        match &self.file {
+            Some((name, ..)) if self.ctl.skips(name) => Err(io::Error::other(Skipped)),
+            _ => Ok(()),
+        }
+    }
+
     fn hash_file(&mut self, p: &Path, algo: Algo, is_dst: bool) -> io::Result<Vec<u8>> {
         let mut h = Hasher::new(algo);
         let fs = if is_dst { self.dst.clone() } else { self.src.clone() };
@@ -1593,6 +1652,7 @@ impl Transfer {
             if self.cancelled() {
                 return Err(interrupted());
             }
+            self.skip_point()?;
             let n = read_more(&mut f, &mut buf)?;
             if n == 0 {
                 break;
@@ -1736,6 +1796,31 @@ mod tests {
         let r = transfer(Op::Copy, Conflict::Skip, &[a], t.0.join("b.txt"));
         assert!(r.failed.is_empty());
         assert_eq!(t.read("b.txt"), "A");
+    }
+
+    #[test]
+    fn skipping_the_file_on_its_way_leaves_the_rest_alone() {
+        for (op, verify) in [(Op::Copy, None), (Op::Copy, Some(Algo::Sha256)), (Op::Move, None)] {
+            let t = Tmp::new("skipfile");
+            for n in ["a", "big", "c"] {
+                t.write(&format!("src/d/{n}"), "new");
+            }
+            t.write("dst/d/big", "old");
+            let ctl = Arc::new(Control::default());
+            let (mut tr, _) = new_transfer(op, Conflict::Overwrite, verify, ctl.clone());
+            // As asked while "big" is being copied; the name is the one progress reports.
+            ctl.skip(tr.display_src(&t.0.join("src/d/big")));
+            tr.run(vec![(t.0.join("src/d"), None)], t.0.join("dst"));
+            let r = Done::from(&tr);
+            assert_eq!((r.skipped, r.failed.len()), (1, 0), "{op:?} {verify:?}");
+            // "a" and "c" were moved; nothing of "big" was.
+            assert_eq!(r.moved, 6 * if verify.is_some() { 2 } else { 1 }, "{op:?} {verify:?}");
+            assert_eq!([t.read("dst/d/a"), t.read("dst/d/big"), t.read("dst/d/c")], ["new", "old", "new"]);
+            assert_eq!(fs::read_dir(t.0.join("dst/d")).unwrap().count(), 3, "no part file left");
+            // A move keeps the original of what it didn't take.
+            assert!(t.0.join("src/d/big").exists());
+            assert_eq!(t.0.join("src/d/a").exists(), op == Op::Copy);
+        }
     }
 
     #[test]

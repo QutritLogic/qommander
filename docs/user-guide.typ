@@ -343,6 +343,10 @@ Copies run in the background, so you can keep working meanwhile.
   copy verified with xxHash3 gives an XXH128 file.
 - When a job ends while you are in another window, a desktop notification says so, if it ran for ten seconds
   or more or something failed.
+- #ui[Skip file] beside the name of the file being copied leaves that one out and goes on with the next: what
+  was written of it is removed, a file already under its name stays, and a move keeps the original. It acts
+  between blocks, also while a failing file is being retried; a drive that doesn't answer at all has to
+  give up first.
 - Finished jobs stay under #ui[History] until you close Qommander. To open the window when nothing runs, choose
   #ui[Transfers] in the command palette.
 - A job first counts what it will copy, showing the files and size found so far (#ui[Counting files…]); on a

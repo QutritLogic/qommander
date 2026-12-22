@@ -40,6 +40,8 @@ pub struct Job {
     paused: bool,
     /// Every file's result so far, shared with the file list (☰) while it is open.
     log: Rc<RefCell<FileLog>>,
+    /// The file on its way, as the job names it (what "Skip file" asks to leave out).
+    file: Option<String>,
     /// What it asks about files already there, while it waits for the answer.
     ask: Option<Ask>,
 }
@@ -379,6 +381,7 @@ impl JobList {
             last_point: None,
             paused: false,
             log: Rc::default(),
+            file: None,
             ask: None,
         });
     }
@@ -410,6 +413,7 @@ impl JobList {
         let j = self.jobs.iter_mut().find(|j| j.id == id).unwrap();
         let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
         let n = |k: &str| p[k].as_u64().unwrap_or(0);
+        j.file = p["file"][0].as_str().map(str::to_string);
         j.state = s("state");
         if j.state != "asking" && j.state != "scanning" {
             j.ask = None;
@@ -458,7 +462,7 @@ impl JobList {
         // The job's own clock, not ours: reports can arrive in a heap.
         let now = p["ran"].as_f64().unwrap_or(0.0);
         if j.state == "running" {
-            j.samples.push((now, j.done_bytes + j.verified_bytes));
+            j.samples.push((now, n("moved")));
             while j.samples.len() > 2 && now - j.samples[0].0 > 5.0 {
                 j.samples.remove(0);
             }
@@ -876,9 +880,21 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                         let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), egui::Sense::hover());
                         graph(ui.painter(), g, &j.speeds, None, &theme);
                         ui.add_space(2.0);
-                        let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), egui::Sense::hover());
-                        let name = start_cut(ui, &j.current, egui::FontId::proportional(11.0), theme.muted, cr.width());
-                        ui.painter().galley(pos2(cr.min.x, cr.center().y - name.size().y / 2.0), name, theme.muted);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if j.op == "copy" || j.op == "move" {
+                                    let b = egui::Button::new("Skip file").with_class(super::style::FRAMED);
+                                    let can = j.state == "running" && !j.paused && j.file.is_some();
+                                    if ui.add_enabled(can, b).on_hover_text("Leave this file out and go on with the next").clicked() {
+                                        actions.push((j.id, "skip"));
+                                    }
+                                }
+                                let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), egui::Sense::hover());
+                                let name = start_cut(ui, &j.current, egui::FontId::proportional(11.0), theme.muted, cr.width());
+                                ui.painter().galley(pos2(cr.min.x, cr.center().y - name.size().y / 2.0), name, theme.muted);
+                            });
+                        });
                     }
                     ui.add_space(8.0);
                     file_table(ui, j.id, &j.log, &mut filter, &mut follow, &theme);
@@ -1053,6 +1069,11 @@ fn apply(app: &mut App, actions: Vec<(u64, &str)>) {
         let jobs = app.handle.state::<crate::jobs::Jobs>();
         match what {
             "cancel" => crate::jobs::cancel_job(id, jobs),
+            "skip" => {
+                if let Some(file) = app.jobs.jobs.iter().find(|j| j.id == id).and_then(|j| j.file.clone()) {
+                    crate::jobs::skip_file(id, file, jobs);
+                }
+            }
             "up" | "down" => match crate::jobs::move_job(id, if what == "up" { -1 } else { 1 }, jobs) {
                 Ok(order) => app.jobs.jobs.sort_by_key(|j| order.iter().position(|o| *o == j.id).unwrap_or(usize::MAX)),
                 Err(why) => refused = Some(why),
@@ -1451,7 +1472,11 @@ fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut u
             let g = start_cut(ui, log.name(&f.src), font.clone(), text, sx - fx - 16.0);
             p.galley(pos2(fx + 8.0, rect.center().y - g.size().y / 2.0), g, text);
             p.text(pos2(sx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::size(f.size), font.clone(), text);
-            let (label, color) = if f.error.is_empty() { (label.as_str(), text) } else { (f.error.as_str(), theme.danger) };
+            let (label, color) = match f.status.as_str() {
+                _ if f.error.is_empty() => (label.as_str(), text),
+                "failed" => (f.error.as_str(), theme.danger),
+                _ => (f.error.as_str(), text),
+            };
             let g = start_cut(ui, label, font.clone(), color, res_w - 16.0);
             p.galley(pos2(rx + 8.0, rect.center().y - g.size().y / 2.0), g, color);
         }
@@ -1523,7 +1548,7 @@ mod tests {
         let mut list = super::JobList::default();
         // Ten seconds of a steady copy, all read at once, as after the window was hidden.
         for i in 0..=100u64 {
-            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "doneBytes": i * 1000, "totalBytes": 100_000}));
+            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "moved": i * 1000, "totalBytes": 100_000}));
         }
         let points = &list.jobs[0].speeds.points;
         assert!(points.len() >= 38 && points.iter().all(|v| (v - 10_000.0).abs() < 1.0), "{points:?}");
