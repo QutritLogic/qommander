@@ -512,7 +512,7 @@ pub fn start_transfer(
             let _ = progress_app.emit("job-progress", p);
         });
         let mut t = Transfer::new(id, op, conflict, verify, ctl.clone(), on_progress);
-        t.list_files();
+        t.list_files(&dest);
         t.measure(&work);
         ask_first(&app, &mut t, &ctl, id, &work, &dest);
         t.announce("queued");
@@ -691,7 +691,7 @@ fn spawn_remote(
         let into_dir = dst_fs.stat(&dest).is_ok_and(|m| m.is_dir);
         app.state::<Jobs>().set_claim(id, Claim::new(op, &items, (place(&dst_site), &dest), into_dir));
         t.set_fs(src_fs, dst_fs);
-        t.list_files();
+        t.list_files(&dest);
         t.measure(&work);
         ask_first(&app, &mut t, &ctl, id, &work, &dest);
         t.announce("queued");
