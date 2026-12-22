@@ -66,8 +66,10 @@ distributions) from
   - **Pause/resume** closes every file and directory handle, so the drive can be used or unmounted meanwhile.
   - The **Resume** conflict policy skips files that are already complete and continues partial ones left by a
     crash or an unplugged drive (after checking that the partial data matches the source).
-  - **Per-disk queue.** Jobs that share a disk run one at a time and can be reordered; other disks run in parallel.
-  - A live speed graph, time remaining, and a per-file result list (☰) filterable by outcome.
+  - **Per-disk queue.** Jobs that share a disk run one at a time and can be reordered, or started at once beside the
+    others; other disks run in parallel.
+  - One small card for all transfers, opening a Transfers window with a live speed graph, time remaining and a
+    per-file result list filterable by outcome.
   - Conflict policies: overwrite older, skip, overwrite, keep both, resume. Moves fall back to
     copy+delete across filesystems, and the source is only removed when everything arrived.
 - SSH servers (SFTP) in a panel: Ctrl+N or the places menu connects (agent, keys, password or key passphrase;

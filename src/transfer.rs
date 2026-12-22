@@ -58,7 +58,12 @@ pub struct FileEvent {
     status: &'static str,
     size: u64,
     error: Option<String>,
+    /// The checksum both copies gave, of a verified file.
+    hash: Option<String>,
 }
+
+/// The longest list of files to come that is sent; files past it are listed as they finish.
+pub const PLAN_CAP: usize = 200_000;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +83,10 @@ pub struct Progress<'a> {
     total_files: u64,
     /// File results since the previous event.
     files: &'a [FileEvent],
+    /// Once, after counting: what the job is going to do, as (source, size).
+    planned: &'a [(String, u64)],
+    /// The file being copied or checked: its source, how far it is, and its size.
+    file: Option<(&'a str, u64, u64)>,
 }
 
 #[derive(Serialize, Clone)]
@@ -106,7 +115,7 @@ impl Done {
             done_files: 0,
             skipped: 0,
             verified: 0,
-            failed: vec![FileEvent { src: String::new(), dst: String::new(), status: "failed", size: 0, error: Some(why) }],
+            failed: vec![FileEvent { src: String::new(), dst: String::new(), status: "failed", size: 0, error: Some(why), hash: None }],
         }
     }
 }
@@ -154,6 +163,12 @@ pub struct Transfer {
     verified: u64,
     failed: Vec<FileEvent>,
     pending: Vec<FileEvent>,
+    /// Whether to list the files while counting them (copy and move jobs).
+    list_files: bool,
+    planned: Vec<(String, u64)>,
+    /// The file on its way: source as shown, size, and the byte counts when it started.
+    file: Option<(String, u64, u64, u64)>,
+    last_hash: Option<String>,
     measured: bool,
     /// What each source holds, from `measure`, for the free-space check.
     sizes: Vec<space::Measured>,
@@ -269,11 +284,26 @@ const COUNT_THREADS: usize = 4;
 
 /// What `root` holds (folders, and the sizes of files), with files and links added to
 /// `files` and `bytes` as they are found. Links aren't followed. Stops early when `stop` says so.
-fn count_local(root: &Path, files: &AtomicU64, bytes: &AtomicU64, stop: &(dyn Fn() -> bool + Sync)) -> space::Measured {
+fn count_local(
+    root: &Path,
+    files: &AtomicU64,
+    bytes: &AtomicU64,
+    stop: &(dyn Fn() -> bool + Sync),
+    list: Option<&std::sync::Mutex<Vec<(PathBuf, u64)>>>,
+) -> space::Measured {
+    let found = |p: PathBuf, len: u64| {
+        if let Some(list) = list {
+            let mut list = list.lock().unwrap();
+            if list.len() < PLAN_CAP {
+                list.push((p, len));
+            }
+        }
+    };
     let Ok(meta) = std::fs::symlink_metadata(root) else { return space::Measured::default() };
     if !meta.is_dir() {
         files.fetch_add(1, Relaxed);
         bytes.fetch_add(meta.len(), Relaxed);
+        found(root.to_path_buf(), meta.len());
         return space::Measured { dirs: 0, files: if meta.is_file() { vec![meta.len()] } else { Vec::new() } };
     }
     // Folders still to read, and how many threads are reading one (which may find more).
@@ -314,6 +344,7 @@ fn count_local(root: &Path, files: &AtomicU64, bytes: &AtomicU64, stop: &(dyn Fn
                 } else {
                     files.fetch_add(1, Relaxed);
                     bytes.fetch_add(meta.len(), Relaxed);
+                    found(entry.path(), meta.len());
                     if meta.is_file() {
                         m.files.push(meta.len());
                     }
@@ -385,6 +416,10 @@ impl Transfer {
             verified: 0,
             failed: Vec::new(),
             pending: Vec::new(),
+            list_files: false,
+            planned: Vec::new(),
+            file: None,
+            last_hash: None,
             measured: false,
             sizes: Vec::new(),
             last_emit: Instant::now(),
@@ -414,6 +449,11 @@ impl Transfer {
         self.label = Some(name);
     }
 
+    /// Makes `measure` report the files it finds, for the job's file list.
+    pub(crate) fn list_files(&mut self) {
+        self.list_files = true;
+    }
+
     /// Bytes and files the job will transfer, counted without `measure`.
     pub(crate) fn set_totals(&mut self, total_bytes: u64, total_files: u64) {
         (self.total_bytes, self.total_files, self.measured) = (total_bytes, total_files, true);
@@ -427,7 +467,7 @@ impl Transfer {
             "verified" => self.verified += 1,
             _ => {}
         }
-        let ev = FileEvent { src, dst, status, size, error };
+        let ev = FileEvent { src, dst, status, size, error, hash: None };
         if status == "failed" {
             self.failed.push(ev.clone());
         }
@@ -598,13 +638,20 @@ impl Transfer {
             done_files: self.done_files,
             total_files: self.total_files,
             files: &files,
+            planned: &std::mem::take(&mut self.planned),
+            file: self.file.as_ref().map(|(src, size, done, checked)| {
+                let got = if self.phase == "verifying" { self.verified_bytes.saturating_sub(*checked) } else { self.done_bytes.saturating_sub(*done) };
+                (src.as_str(), got.min(*size), *size)
+            }),
         };
         (self.on_progress)(&p);
     }
 
     fn record(&mut self, src: &Path, dst: &Path, status: &'static str, size: u64, error: Option<String>) {
         let status = if status == "done" && self.pre_verified.contains(src) { "verified" } else { status };
+        let hash = self.last_hash.take().filter(|_| status == "verified");
         let ev = FileEvent {
+            hash,
             src: self.display_src(src),
             dst: self.dst.display(dst),
             status,
@@ -648,7 +695,9 @@ impl Transfer {
         let src = std::mem::replace(&mut self.src, Fs::Local);
         for (s, _) in work {
             let mut m = space::Measured::default();
-            let finished = src.walk_until(s, &mut |_, meta| {
+            let mut found = Vec::new();
+            let list = self.list_files;
+            let finished = src.walk_until(s, &mut |path, meta| {
                 if meta.is_dir {
                     m.dirs += 1;
                 } else {
@@ -657,17 +706,26 @@ impl Transfer {
                     if meta.is_file {
                         m.files.push(meta.len);
                     }
+                    if list && found.len() < PLAN_CAP {
+                        found.push((path.to_path_buf(), meta.len));
+                    }
                 }
+                // Not `emit` with the list half made: it goes in one piece, below.
                 self.emit(false);
                 !self.ctl.cancelled()
             });
             self.sizes.push(m);
+            // Shown as the server's paths, not this computer's.
+            let now = std::mem::replace(&mut self.src, src.clone());
+            self.plan(found);
+            self.src = now;
             if !finished {
                 break;
             }
         }
         self.src = src;
         self.measured = true;
+        self.emit(true);
     }
 
     /// `measure` for this computer's drives, several folders at a time: on a drive behind FUSE
@@ -678,8 +736,10 @@ impl Transfer {
         let bytes = AtomicU64::new(0);
         for (s, _) in work {
             let ctl = self.ctl.clone();
+            let list = std::sync::Mutex::new(Vec::new());
+            let listed = self.list_files.then_some(&list);
             let m = std::thread::scope(|scope| {
-                let walker = scope.spawn(|| count_local(s, &files, &bytes, &|| ctl.cancelled()));
+                let walker = scope.spawn(|| count_local(s, &files, &bytes, &|| ctl.cancelled(), listed));
                 while !walker.is_finished() {
                     std::thread::sleep(Duration::from_millis(if cfg!(test) { 1 } else { 50 }));
                     (self.total_files, self.total_bytes) = (files.load(Relaxed), bytes.load(Relaxed));
@@ -688,12 +748,22 @@ impl Transfer {
                 walker.join().unwrap_or_default()
             });
             self.sizes.push(m);
+            self.plan(list.into_inner().unwrap());
             if self.cancelled() {
                 break;
             }
         }
         (self.total_files, self.total_bytes) = (files.load(Relaxed), bytes.load(Relaxed));
         self.measured = true;
+        self.emit(true);
+    }
+
+    /// Adds one source's files to the list to send, in the order they will be copied.
+    fn plan(&mut self, mut found: Vec<(PathBuf, u64)>) {
+        found.sort();
+        let room = PLAN_CAP.saturating_sub(self.planned.len());
+        let shown: Vec<(String, u64)> = found.iter().take(room).map(|(p, len)| (self.display_src(p), *len)).collect();
+        self.planned.extend(shown);
     }
 
     /// `work` holds sources, each with an exact target or None to go into/onto `dest`.
@@ -1060,7 +1130,10 @@ impl Transfer {
             self.arrived_within(Some(src));
         }
         let children = match self.src.read_dir(src) {
-            Ok(c) => c,
+            Ok(mut c) => {
+                c.sort();
+                c
+            }
             Err(e) => {
                 self.record(src, &dst, "failed", 0, Some(e.to_string()));
                 return Ok(());
@@ -1132,6 +1205,8 @@ impl Transfer {
             }
         };
         self.current = src.to_string_lossy().into_owned();
+        self.file = Some((self.display_src(src), len, base.0, base.1));
+        self.last_hash = None;
 
         if meta.is_symlink {
             match self.src.read_link(src).and_then(|t| self.dst.symlink(&t, &dst)) {
@@ -1222,6 +1297,7 @@ impl Transfer {
             }
         }
         self.phase = "copying";
+        self.file = None;
         settle(self);
         Ok(())
     }
@@ -1256,6 +1332,7 @@ impl Transfer {
         if expected != actual {
             return Err(io::Error::other(format!("{algo:?} checksum mismatch after copy")));
         }
+        self.last_hash = Some(actual.iter().map(|b| format!("{b:02x}")).collect());
         Ok(true)
     }
 
@@ -1814,6 +1891,28 @@ mod tests {
     }
 
     #[test]
+    fn the_files_are_listed_before_any_is_copied() {
+        let t = Tmp::new("plan");
+        t.write("src/b.txt", b"22");
+        t.write("src/a/x.txt", b"1");
+        type Sent = (Vec<String>, u64);
+        let seen: Arc<Mutex<Vec<Sent>>> = Arc::default();
+        let log = seen.clone();
+        let mut tr = Transfer::new(1, Op::Copy, Conflict::Skip, Some(Algo::Xxh3), Arc::default(), Box::new(move |p: &Progress| {
+            if !p.planned.is_empty() {
+                log.lock().unwrap().push((p.planned.iter().map(|(s, _)| s.clone()).collect(), p.done_bytes));
+            }
+            assert!(p.files.iter().all(|f| f.status != "verified" || f.hash.is_some()));
+        }));
+        tr.list_files();
+        tr.run(vec![(t.0.join("src"), None)], t.0.join("dst"));
+        let seen = seen.lock().unwrap();
+        let [(names, done)] = seen.as_slice() else { panic!("sent once: {seen:?}") };
+        assert!(names[0].ends_with("a/x.txt") && names[1].ends_with("b.txt"), "{names:?}");
+        assert_eq!(*done, 0, "before anything is copied");
+    }
+
+    #[test]
     fn pause_holds_the_copy_until_resumed() {
         let t = Tmp::new("pause");
         let a = t.write("a.bin", data(1 << 20));
@@ -2027,7 +2126,7 @@ mod count_tests {
         }
         std::os::unix::fs::symlink("a", root.join("link")).unwrap();
         let (files, bytes) = (AtomicU64::new(0), AtomicU64::new(0));
-        let m = count_local(&root, &files, &bytes, &|| false);
+        let m = count_local(&root, &files, &bytes, &|| false, None);
         let (b, n) = tree_size(&Fs::Local, &root);
         assert_eq!((bytes.into_inner(), files.into_inner()), (b, n));
         assert_eq!(m.dirs, 7);
@@ -2035,9 +2134,9 @@ mod count_tests {
         lens.sort_unstable();
         assert_eq!(lens, vec![100, 200, 300, 400, 500, 600]);
         // A file on its own, and a stop before anything is read.
-        let one = count_local(&root.join("6"), &AtomicU64::new(0), &AtomicU64::new(0), &|| false);
+        let one = count_local(&root.join("6"), &AtomicU64::new(0), &AtomicU64::new(0), &|| false, None);
         assert_eq!((one.dirs, one.files), (0, vec![600]));
-        assert_eq!(count_local(&root, &AtomicU64::new(0), &AtomicU64::new(0), &|| true).files.len(), 0);
+        assert_eq!(count_local(&root, &AtomicU64::new(0), &AtomicU64::new(0), &|| true, None).files.len(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

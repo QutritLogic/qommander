@@ -10,12 +10,15 @@ use crate::bus::Manager;
 use eframe::egui::{self, RichText, class::HasClasses, pos2, vec2};
 use serde_json::Value;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
 pub struct Job {
     pub id: u64,
     pub op: String,
+    /// What it works on, for its line in the queue.
+    name: String,
     state: String,
     phase: String,
     current: String,
@@ -39,22 +42,142 @@ pub struct Job {
     log: Rc<RefCell<FileLog>>,
 }
 
-/// A job's file results: status, source, destination, size, error.
+/// One file of a job: still to come (`status` empty), or how it went.
+#[derive(Default)]
+struct FileRow {
+    status: String,
+    src: String,
+    dst: String,
+    size: u64,
+    error: String,
+    hash: String,
+    /// In the list sent before copying.
+    planned: bool,
+}
+
+/// A job's files: what it is going to do, and how each went.
 #[derive(Default)]
 pub struct FileLog {
-    rows: Vec<(String, String, String, u64, String)>,
-    /// All, failed, skipped (or already complete), verified.
-    counts: [u64; 4],
+    rows: Vec<FileRow>,
+    /// Row by source, in order: a folder's rows are found without looking at all of them.
+    index: BTreeMap<String, usize>,
+    /// Failed, skipped (or already complete), verified.
+    counts: [u64; 3],
+    planned: usize,
+    /// The folder all listed files are in, left out of the names.
+    root: String,
+    /// The row on its way, how far it is, and its size.
+    current: Option<(usize, u64, u64)>,
     finished: bool,
 }
 
-/// Results kept: past twice this, every failure and the latest this many.
+/// Results kept beyond the list sent in advance: past twice this, every failure and the latest
+/// this many.
 const FILES_KEPT: usize = 5000;
 
-/// The file list of a job (☰ on its card), live while it runs.
-pub struct JobFiles {
-    log: Rc<RefCell<FileLog>>,
-    filter: usize,
+/// Finished jobs kept in the window.
+const HISTORY_KEPT: usize = 20;
+
+fn counted(status: &str) -> Option<usize> {
+    match status {
+        "failed" => Some(0),
+        "skipped" | "complete" => Some(1),
+        "verified" => Some(2),
+        _ => None,
+    }
+}
+
+impl FileLog {
+    fn add(&mut self, row: FileRow) -> usize {
+        let i = self.rows.len();
+        self.index.insert(row.src.clone(), i);
+        self.rows.push(row);
+        i
+    }
+
+    fn plan(&mut self, src: String, size: u64) {
+        if !self.index.contains_key(&src) {
+            let folder = |p: &str| p.rsplit_once('/').map_or(String::new(), |(dir, _)| dir.to_string());
+            if self.planned == 0 {
+                self.root = folder(&src);
+            }
+            while !self.root.is_empty() && !src.strip_prefix(&self.root).is_some_and(|r| r.starts_with('/')) {
+                self.root = folder(&self.root);
+            }
+            self.add(FileRow { src, size, planned: true, ..Default::default() });
+            self.planned += 1;
+        }
+    }
+
+    fn set(&mut self, i: usize, status: &str) {
+        if let Some(c) = counted(&self.rows[i].status) {
+            self.counts[c] -= 1;
+        }
+        if let Some(c) = counted(status) {
+            self.counts[c] += 1;
+        }
+        self.rows[i].status = status.to_string();
+    }
+
+    fn result(&mut self, row: FileRow) {
+        let status = row.status.clone();
+        if let Some(&i) = self.index.get(&row.src) {
+            let r = &mut self.rows[i];
+            (r.dst, r.error, r.hash) = (row.dst, row.error, row.hash);
+            if row.size > 0 {
+                r.size = row.size;
+            }
+            self.set(i, &status);
+            return;
+        }
+        // A whole folder, renamed into place or left out: that settles everything listed in it.
+        let below = format!("{}/", row.src);
+        let inside: Vec<usize> = self
+            .index
+            .range(below.clone()..)
+            .take_while(|(src, _)| src.starts_with(&below))
+            .map(|(_, &i)| i)
+            .filter(|&i| self.rows[i].status.is_empty())
+            .collect();
+        if !inside.is_empty() {
+            for i in inside {
+                self.rows[i].error = row.error.clone();
+                self.set(i, &status);
+            }
+            return;
+        }
+        let i = self.add(FileRow { status: String::new(), ..row });
+        self.set(i, &status);
+    }
+
+    fn name<'a>(&self, src: &'a str) -> &'a str {
+        match src.strip_prefix(&self.root).and_then(|r| r.strip_prefix('/')) {
+            Some(r) if !self.root.is_empty() => r,
+            _ => src,
+        }
+    }
+
+    /// A job over a million files: every failure is kept (to retry them), of the rest the latest.
+    fn trim(&mut self) {
+        let extra = self.rows.len() - self.planned;
+        if extra <= FILES_KEPT * 2 {
+            return;
+        }
+        let from = self.rows.len() - FILES_KEPT;
+        let mut i = 0;
+        self.rows.retain(|r| {
+            i += 1;
+            r.planned || i > from || r.status == "failed"
+        });
+        self.index = self.rows.iter().enumerate().map(|(i, r)| (r.src.clone(), i)).collect();
+        self.current = None;
+        self.counts = [0; 3];
+        for r in &self.rows {
+            if let Some(c) = counted(&r.status) {
+                self.counts[c] += 1;
+            }
+        }
+    }
 }
 
 /// What a finished job reports.
@@ -137,15 +260,36 @@ fn retry(app: &mut super::App, op: &str, verify: Value, pairs: Vec<Value>) {
     let pv: Result<Vec<crate::jobs::Pair>, _> = serde_json::from_value(Value::Array(pairs.clone()));
     let (Ok(opv), Ok(pv)) = (opv, pv) else { return };
     let verify: Option<crate::hash::Algo> = serde_json::from_value(verify).ok().flatten();
+    let name = name_of(&pv.iter().map(|p| p.source().to_string()).collect::<Vec<_>>(), "items");
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let id =
         crate::jobs::start_transfer(app.handle.clone(), jobs, opv, Vec::new(), String::new(), crate::transfer::Conflict::Overwrite, verify, Some(pv));
-    app.jobs.track(id, op, pairs.len());
+    app.jobs.track(id, op, name);
 }
 
 #[derive(Default)]
 pub struct JobList {
     jobs: Vec<Job>,
+    /// Finished jobs, the latest first, each with what it did.
+    history: Vec<(Job, String)>,
+    /// Stop the list following the file being copied (it was scrolled by hand).
+    unfollow: bool,
+    /// The Transfers window is open.
+    pub window: bool,
+    /// When the card's ✕ was first clicked with several jobs: a second click cancels them all.
+    cancel_asked: Option<Instant>,
+    /// The running job whose graph, file and file list the window shows.
+    selected: Option<u64>,
+    /// The file list's filter: all, failed, skipped, verified.
+    filter: usize,
+}
+
+/// What a job works on, in a few words: the one item's name, or how many.
+pub fn name_of(paths: &[String], many: &str) -> String {
+    match paths {
+        [one] => fmt::base_name(one).to_string(),
+        _ => format!("{} {many}", paths.len()),
+    }
 }
 
 fn word(op: &str) -> (&'static str, &'static str) {
@@ -158,13 +302,14 @@ fn word(op: &str) -> (&'static str, &'static str) {
 }
 
 impl JobList {
-    pub fn track(&mut self, id: u64, op: &str, _count: usize) {
+    pub fn track(&mut self, id: u64, op: &str, name: String) {
         if self.jobs.iter().any(|j| j.id == id) {
             return;
         }
         self.jobs.push(Job {
             id,
             op: op.into(),
+            name,
             state: "queued".into(),
             phase: "copying".into(),
             current: String::new(),
@@ -193,7 +338,7 @@ impl JobList {
         let id = p["id"].as_u64().unwrap_or(0);
         if !self.jobs.iter().any(|j| j.id == id) {
             let op = p["op"].as_str().unwrap_or("copy").to_string();
-            self.track(id, &op, 0);
+            self.track(id, &op, String::new());
         }
         let j = self.jobs.iter_mut().find(|j| j.id == id).unwrap();
         let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
@@ -218,30 +363,26 @@ impl JobList {
             _ => "",
         }
         .to_string();
-        if let Some(files) = p["files"].as_array() {
-            j.failed += files.iter().filter(|f| f["status"] == "failed").count() as u64;
+        {
             let mut log = j.log.borrow_mut();
-            for f in files {
-                let st = f["status"].as_str().unwrap_or_default().to_string();
-                log.counts[0] += 1;
-                match st.as_str() {
-                    "failed" => log.counts[1] += 1,
-                    "skipped" | "complete" => log.counts[2] += 1,
-                    "verified" => log.counts[3] += 1,
-                    _ => {}
-                }
-                let txt = |k: &str| f[k].as_str().unwrap_or_default().to_string();
-                log.rows.push((st, txt("src"), txt("dst"), f["size"].as_u64().unwrap_or(0), txt("error")));
+            for f in p["planned"].as_array().into_iter().flatten() {
+                log.plan(f[0].as_str().unwrap_or_default().to_string(), f[1].as_u64().unwrap_or(0));
             }
-            // A job over a million files: every failure is kept (to retry them), of the rest the latest.
-            if log.rows.len() > FILES_KEPT * 2 {
-                let from = log.rows.len() - FILES_KEPT;
-                let mut i = 0;
-                log.rows.retain(|r| {
-                    i += 1;
-                    i > from || r.0 == "failed"
+            for f in p["files"].as_array().into_iter().flatten() {
+                let txt = |k: &str| f[k].as_str().unwrap_or_default().to_string();
+                j.failed += (f["status"] == "failed") as u64;
+                log.result(FileRow {
+                    status: txt("status"),
+                    src: txt("src"),
+                    dst: txt("dst"),
+                    size: f["size"].as_u64().unwrap_or(0),
+                    error: txt("error"),
+                    hash: txt("hash"),
+                    planned: false,
                 });
             }
+            log.current = p["file"].as_array().and_then(|f| Some((*log.index.get(f[0].as_str()?)?, f[1].as_u64()?, f[2].as_u64()?)));
+            log.trim();
         }
         // Speed counts copying and verification reads alike, over a 5 s window.
         let now = Instant::now();
@@ -268,8 +409,11 @@ impl JobList {
         let id = d["id"].as_u64().unwrap_or(0);
         let job = self.jobs.iter().position(|j| j.id == id).map(|i| self.jobs.remove(i));
         if let Some(j) = &job {
-            j.log.borrow_mut().finished = true;
+            let mut log = j.log.borrow_mut();
+            log.finished = true;
+            log.current = None;
         }
+        let cancelled = d["cancelled"].as_bool().unwrap_or(false);
         let op = d["op"].as_str().unwrap_or("copy");
         let (_, past) = word(op);
         let files = d["doneFiles"].as_u64().unwrap_or(0);
@@ -300,7 +444,17 @@ impl JobList {
         }
         let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
         let pairs = d["failed"].as_array().map(|a| a.iter().map(|f| (s(f, "src"), s(f, "dst"), s(f, "error"))).collect()).unwrap_or_default();
-        let cancelled = d["cancelled"].as_bool().unwrap_or(false);
+        if let Some(j) = job {
+            let mut what = summary.clone();
+            if !failed.is_empty() {
+                what.push_str(&format!(", {} failed", failed.len()));
+            }
+            if cancelled {
+                what.push_str(" · cancelled");
+            }
+            self.history.insert(0, (j, what));
+            self.history.truncate(HISTORY_KEPT);
+        }
         Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d["verify"].clone(), pairs })
     }
 }
@@ -311,156 +465,306 @@ fn speed(j: &Job) -> Option<f64> {
     (dt > 0.5).then(|| (b.1.saturating_sub(a.1)) as f64 / dt)
 }
 
-/// The jobs panel, as 0.39.0 draws it: cards at the lower right, 400 px wide, 8 px apart. Each
-/// has what it does and its buttons (↑↓ while queued, pause, cancel), a bar, the counts and the
-/// speed, a graph of the speed, and the file it is on.
-/// `music_top`: where the music bar starts, when it shows; the cards stay above it, so its
-/// buttons can still be reached.
-pub fn draw(app: &mut App, ctx: &egui::Context, music_top: Option<f32>) {
-    if app.jobs.jobs.is_empty() {
-        return;
-    }
-    ctx.request_repaint_after(std::time::Duration::from_millis(250));
-    let theme = app.theme.clone();
-    let mut actions: Vec<(u64, &str)> = Vec::new();
-    let screen = ctx.content_rect();
-    let width = (400.0f32).min(screen.width() - 28.0);
-    let frame = egui::Frame::new()
+fn frame(theme: &super::theme::Theme) -> egui::Frame {
+    egui::Frame::new()
         .fill(theme.elev)
         .stroke(egui::Stroke::new(1.0, theme.border))
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(12, 10))
-        .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(89) });
+        .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(89) })
+}
+
+/// Bytes done and to do over all jobs whose size is known.
+fn overall(jobs: &[Job]) -> (u64, u64) {
+    jobs.iter().filter(|j| j.total_bytes > 0).fold((0, 0), |(d, t), j| (d + progress(j).0, t + progress(j).1))
+}
+
+/// The transfers: a small card at the lower right however many there are, and the window it
+/// opens with every job, its buttons and the selected job's details.
+/// `music_top`: where the music bar starts, when it shows; the card stays above it, so its
+/// buttons can still be reached.
+pub fn draw(app: &mut App, ctx: &egui::Context, music_top: Option<f32>) {
+    if app.jobs.jobs.is_empty() && !app.jobs.window {
+        return;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    let mut actions: Vec<(u64, &str)> = Vec::new();
+    if app.jobs.window {
+        draw_window(app, ctx, &mut actions);
+    } else {
+        draw_card(app, ctx, music_top, &mut actions);
+    }
+    apply(app, actions);
+}
+
+fn draw_card(app: &mut App, ctx: &egui::Context, music_top: Option<f32>, actions: &mut Vec<(u64, &'static str)>) {
+    let theme = app.theme.clone();
+    let screen = ctx.content_rect();
+    let width = (400.0f32).min(screen.width() - 28.0);
     let lift = music_top.map_or(80.0, |top| (screen.bottom() - top + 8.0).max(80.0));
+    let jobs = app.handle.state::<crate::jobs::Jobs>();
+    let all = &app.jobs.jobs;
+    let queued = all.iter().filter(|j| jobs.is_waiting(j.id)).count();
+    let running = all.len() - queued;
+    let title = match all.as_slice() {
+        [j] => format!("{} · {}", word(&j.op).0, j.name),
+        _ => {
+            let mut t = format!("{running} transfer{}", if running == 1 { "" } else { "s" });
+            if queued > 0 {
+                t.push_str(&format!(" · {queued} queued"));
+            }
+            t
+        }
+    };
+    // Paused when nothing runs for the user's pausing.
+    let paused = all.iter().all(|j| j.paused || jobs.is_waiting(j.id));
+    let (done, total) = overall(all);
+    let rate: f64 = all.iter().filter_map(speed).sum();
+    let mut line = Vec::new();
+    if total > 0 {
+        line.push(format!("{}%", (done * 100).checked_div(total).unwrap_or(0)));
+    }
+    if paused {
+        line.push("paused".to_string());
+    } else if rate > 0.0 {
+        line.push(format!("{}/s", fmt::size(rate as u64)));
+        line.push(format!("{} left", eta(total.saturating_sub(done) as f64 / rate)));
+    } else if all.iter().any(|j| j.state == "scanning") {
+        line.push("counting files…".to_string());
+    }
+    let failed: u64 = all.iter().map(|j| j.failed).sum();
+    if failed > 0 {
+        line.push(format!("{failed} failed"));
+    }
+    let mut open = false;
+    // The question stands for a few seconds.
+    let asked = app.jobs.cancel_asked.filter(|t| t.elapsed().as_secs_f32() < 4.0);
+    let mut ask = asked;
     egui::Area::new(egui::Id::unique("jobs")).anchor(egui::Align2::RIGHT_BOTTOM, [-14.0, -lift]).order(egui::Order::Foreground).show(ctx, |ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
-        for j in &app.jobs.jobs {
-            frame.show(ui, |ui| {
-                ui.set_width(width - 26.0);
-                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                let (ing, _) = word(&j.op);
-                let queued = j.state == "queued" || j.state == "scanning";
-                let label = match j.state.as_str() {
-                    "scanning" => "Counting files…".to_string(),
-                    "queued" => "Queued — waiting for the disk".to_string(),
-                    "paused" => "Paused".to_string(),
-                    "done" => "Finishing".to_string(),
-                    "cancelled" => "Cancelling".to_string(),
-                    _ => match j.phase.as_str() {
-                        "verifying" => format!("Verifying ({})", j.verify_name),
-                        "removing" => "Removing the moved originals".to_string(),
-                        "downloading" => "Downloading from Proton Drive".to_string(),
-                        "uploading" => "Uploading to Proton Drive".to_string(),
-                        _ => ing.to_string(),
-                    },
-                };
-                let state = if j.paused && j.state != "paused" {
-                    if queued { " · will start paused" } else { " · pausing…" }
-                } else {
-                    ""
-                };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(label).font(super::fonts::semibold_at(13.0)).color(theme.text));
-                    if !state.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(state).size(12.0).color(theme.muted));
+        frame(&theme).show(ui, |ui| {
+            ui.set_width(width - 26.0);
+            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = match asked {
+                        Some(_) => RichText::new("Cancel all?").color(theme.danger),
+                        None => RichText::new("✕"),
+                    };
+                    let tip = if all.len() > 1 { "Cancel all transfers" } else { "Cancel" };
+                    if ui.add(egui::Button::new(text).small().min_size(vec2(0.0, 21.0))).on_hover_text(tip).clicked() {
+                        // A double click is not an answer.
+                        if all.len() == 1 || asked.is_some_and(|t| t.elapsed().as_secs_f32() > 0.5) {
+                            // The last first, so none starts as the one ahead of it goes.
+                            actions.extend(all.iter().rev().map(|j| (j.id, "cancel")));
+                            ask = None;
+                        } else if asked.is_none() {
+                            ask = Some(Instant::now());
+                        }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // ▶ ⇄ ⏸ keeps one width, so the buttons beside it stay put.
-                        let pw = super::widgets::toggle_glyph_width(ui, "▶", "⏸");
-                        let mut b = |ui: &mut egui::Ui, text: &str, tip: &str, what: &'static str| {
-                            let w = if what == "pause" { pw } else { 0.0 };
-                            let r = ui.add(egui::Button::new(text).small().min_size(vec2(w, 21.0))).on_hover_text(tip);
-                            if r.clicked() {
-                                actions.push((j.id, what));
+                    let pw = super::widgets::toggle_glyph_width(ui, "▶", "⏸");
+                    let glyph = if paused { "▶" } else { "⏸" };
+                    let tip = if paused { "Resume all" } else { "Pause all" };
+                    if ui.add(egui::Button::new(glyph).small().min_size(vec2(pw, 21.0))).on_hover_text(tip).clicked() {
+                        actions.extend(all.iter().filter(|j| j.paused == paused).map(|j| (j.id, "pause")));
+                    }
+                    open |= ui.add(egui::Button::new("☰").small().min_size(vec2(0.0, 21.0))).on_hover_text("Open Transfers").clicked();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let font = super::fonts::semibold_at(13.0);
+                        let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme.text).size().x <= ui.available_width();
+                        let text = middle_cut("", &title, "", fits);
+                        open |= clickable(ui, RichText::new(text).font(font.clone()).color(theme.text), "Open Transfers");
+                    });
+                });
+            });
+            ui.add_space(6.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::click());
+            open |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            let fill = if paused { theme.selected } else { theme.accent };
+            bar(ui.painter(), r, if total > 0 { done as f32 / total as f32 } else { 0.0 }, fill, &theme);
+            ui.add_space(4.0);
+            open |= clickable(ui, RichText::new(line.join(" · ")).size(11.5).color(theme.muted), "Open Transfers");
+        });
+    });
+    app.jobs.window |= open;
+    app.jobs.cancel_asked = ask;
+}
+
+fn clickable(ui: &mut egui::Ui, text: RichText, tip: &str) -> bool {
+    let r = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+const SIDEBAR: f32 = 230.0;
+
+fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'static str)>) {
+    let theme = app.theme.clone();
+    let screen = ctx.content_rect();
+    let jobs = app.handle.state::<crate::jobs::Jobs>();
+    let (queued, active): (Vec<&Job>, Vec<&Job>) = app.jobs.jobs.iter().partition(|j| jobs.is_waiting(j.id));
+    // The job clicked, else the first running one, else the next in line or the last finished.
+    let listed = || app.jobs.jobs.iter().chain(app.jobs.history.iter().map(|(j, _)| j));
+    let selected = listed()
+        .find(|j| Some(j.id) == app.jobs.selected)
+        .or_else(|| active.first().or_else(|| queued.first()).copied())
+        .or_else(|| app.jobs.history.first().map(|(j, _)| j));
+    let done = selected.and_then(|s| app.jobs.history.iter().find(|(j, _)| j.id == s.id));
+    let mut choose = None;
+    let mut clear = false;
+    let mut open = true;
+    let mut filter = app.jobs.filter;
+    let mut follow = !app.jobs.unfollow;
+    let size = vec2(1000.0f32.min(screen.width() - 60.0), 640.0f32.min(screen.height() - 100.0));
+    egui::Window::new(RichText::new("Transfers").font(super::fonts::semibold_at(14.0)).color(theme.text))
+        .id(egui::Id::unique("transfers-window"))
+        .frame(frame(&theme))
+        .open(&mut open)
+        .collapsible(false)
+        .default_size(size)
+        .min_size(vec2(640.0, 320.0))
+        .default_pos(screen.center() - size / 2.0)
+        .show(ctx, |ui| {
+            let height = ui.available_height();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.allocate_ui_with_layout(vec2(SIDEBAR, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_size(vec2(SIDEBAR, height));
+                    ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
+                    egui::ScrollArea::vertical().id_salt("job-list").auto_shrink([false, false]).show(ui, |ui| {
+                        let on = |j: &Job| selected.is_some_and(|s| s.id == j.id);
+                        for (title, list) in [("Running", &active), ("Queued", &queued)] {
+                            if list.is_empty() {
+                                continue;
                             }
-                        };
-                        b(ui, "✕", "Cancel", "cancel");
-                        b(ui, "☰", "File list", "details");
-                        b(ui, if j.paused { "▶" } else { "⏸" }, "Pause / resume", "pause");
-                        if queued {
-                            b(ui, "↓", "Later in queue", "down");
-                            b(ui, "↑", "Earlier in queue", "up");
+                            section(ui, &format!("{title} ({})", list.len()), &theme);
+                            for &j in list.iter() {
+                                let (done, total) = progress(j);
+                                let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                                let line = if title == "Queued" {
+                                    waiting_line(j, jobs.is_held(j.id))
+                                } else if j.paused {
+                                    "Paused".to_string()
+                                } else {
+                                    format!("{:.0}% · {}", frac * 100.0, fmt::size(j.total_bytes))
+                                };
+                                let verb = match j.op.as_str() {
+                                    _ if title == "Running" => word(&j.op).0,
+                                    "move" => "Move",
+                                    "extract" => "Unpack",
+                                    "pack" => "Pack",
+                                    _ => "Copy",
+                                };
+                                if entry(ui, j, verb, &line, Some(frac), on(j), &theme) {
+                                    choose = Some(j.id);
+                                }
+                            }
+                        }
+                        if !app.jobs.history.is_empty() {
+                            ui.horizontal(|ui| {
+                                section(ui, "History", &theme);
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    clear = ui.add(egui::Button::new("Clear").small()).clicked();
+                                });
+                            });
+                            for (j, what) in &app.jobs.history {
+                                if entry(ui, j, word(&j.op).1, what, None, on(j), &theme) {
+                                    choose = Some(j.id);
+                                }
+                            }
                         }
                     });
                 });
-                // The bar: 5 px on the background, 6 px above and 4 below.
-                let total = if j.verify { j.total_bytes * 2 } else { j.total_bytes };
-                let work = j.done_bytes + j.verified_bytes;
-                let frac = if total > 0 {
-                    work as f32 / total as f32
-                } else if j.total_files > 0 {
-                    j.done_files as f32 / j.total_files as f32
-                } else {
-                    0.0
-                };
-                ui.add_space(6.0);
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::hover());
-                let fill = if j.state == "paused" { theme.selected } else { theme.accent };
-                let bar = |r: egui::Rect, frac: f32| {
-                    ui.painter().rect_filled(r, 3.0, theme.bg);
-                    ui.painter().rect_filled(egui::Rect::from_min_max(r.min, pos2(r.min.x + r.width() * frac.clamp(0.0, 1.0), r.max.y)), 3.0, fill);
-                };
-                if j.verify && j.total_bytes > 0 {
-                    // Two parts with a gap, copying then verifying, so a finished copy that is
-                    // being checked doesn't read as half done.
-                    let half = (r.width() - 4.0) / 2.0;
-                    let tb = j.total_bytes as f32;
-                    bar(egui::Rect::from_min_size(r.min, vec2(half, r.height())), j.done_bytes as f32 / tb);
-                    bar(egui::Rect::from_min_size(pos2(r.max.x - half, r.min.y), vec2(half, r.height())), j.verified_bytes as f32 / tb);
-                } else {
-                    bar(r, frac);
-                }
-                ui.add_space(4.0);
-                // Counts on the left, speed on the right.
-                let counts = if j.state == "scanning" {
-                    format!("{} files · {} so far", fmt::thousands(j.total_files), fmt::size(j.total_bytes))
-                } else {
-                    let mut c = format!("{}/{} files · {} of {}", j.done_files, j.total_files, fmt::size(j.done_bytes), fmt::size(j.total_bytes));
-                    if j.verify && j.done_bytes > 0 {
-                        c.push_str(&format!(" · {} verified", fmt::size(j.verified_bytes)));
+                let width = ui.available_width();
+                ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_size(vec2(width, height));
+                    ui.set_max_width(width);
+                    ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                    let Some(j) = selected else {
+                        ui.label(RichText::new("No transfers").color(theme.muted));
+                        return;
+                    };
+                    if let Some((_, what)) = done {
+                        ui.add(egui::Label::new(RichText::new(&j.name).font(super::fonts::semibold_at(13.0)).color(theme.text)).truncate());
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(what).size(11.5).color(theme.muted));
+                    } else if queued.iter().any(|q| q.id == j.id) {
+                        queued_line(ui, j, false, jobs.can_start_now(j.id), jobs.is_held(j.id), &theme, actions);
+                    } else {
+                        row(ui, j, false, false, &theme, actions);
+                        ui.add_space(4.0);
+                        let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::hover());
+                        graph(ui.painter(), g, &j.speeds, theme.accent, super::theme::mix(theme.muted, theme.text, 0.35));
+                        ui.add_space(2.0);
+                        let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), egui::Sense::hover());
+                        let name = start_cut(ui, &j.current, egui::FontId::proportional(11.0), theme.muted, cr.width());
+                        ui.painter().galley(pos2(cr.min.x, cr.center().y - name.size().y / 2.0), name, theme.muted);
                     }
-                    if j.failed > 0 {
-                        c.push_str(&format!(" · {} failed", j.failed));
-                    }
-                    c
-                };
-                let sp = speed(j).filter(|s| *s > 0.0).map(|s| format!("{}/s · {} left", fmt::size(s as u64), eta(total.saturating_sub(work) as f64 / s)));
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), egui::Sense::hover());
-                let small = egui::FontId::proportional(11.5);
-                ui.painter().text(pos2(row.min.x, row.center().y), egui::Align2::LEFT_CENTER, counts, small.clone(), theme.muted);
-                if let Some(sp) = sp {
-                    ui.painter().text(pos2(row.max.x, row.center().y), egui::Align2::RIGHT_CENTER, sp, small, theme.muted);
-                }
-                // The speed graph, 26 px, hidden while queued.
-                if !queued {
-                    ui.add_space(4.0);
-                    let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::hover());
-                    graph(ui.painter(), g, &j.speeds, theme.accent, super::theme::mix(theme.muted, theme.text, 0.35));
-                    ui.add_space(2.0);
-                }
-                // The file it is on, 11 px; a long path loses its start.
-                let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), egui::Sense::hover());
-                let g = start_cut(ui, &j.current, egui::FontId::proportional(11.0), theme.muted, cr.width());
-                ui.painter().galley(pos2(cr.min.x, cr.center().y - g.size().y / 2.0), g, theme.muted);
-                let _ = j.started;
+                    ui.add_space(8.0);
+                    file_table(ui, j.id, &j.log, &mut filter, &mut follow, &theme);
+                });
             });
-        }
-    });
+        });
+    app.jobs.window = open;
+    app.jobs.selected = choose.or(app.jobs.selected);
+    app.jobs.filter = filter;
+    app.jobs.unfollow = !follow;
+    if clear {
+        app.jobs.history.clear();
+    }
+}
+
+fn section(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {
+    ui.label(RichText::new(text).font(super::fonts::semibold_at(12.0)).color(theme.muted));
+}
+
+/// What a queued job's entry says below its name.
+fn waiting_line(j: &Job, held: bool) -> String {
+    if held {
+        let (done, of) = progress(j);
+        format!("On hold at {}%", (done * 100).checked_div(of).unwrap_or(0))
+    } else if j.state == "scanning" {
+        "Counting files…".to_string()
+    } else {
+        let files = if j.total_files == 1 { "file" } else { "files" };
+        format!("{} {files} · {}", fmt::thousands(j.total_files), fmt::size(j.total_bytes))
+    }
+}
+
+/// A job in the sidebar: its name, a line about it and, while unfinished, how far it is.
+fn entry(ui: &mut egui::Ui, j: &Job, verb: &str, line: &str, frac: Option<f32>, selected: bool, theme: &super::theme::Theme) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if frac.is_some() { 44.0 } else { 38.0 }), egui::Sense::click());
+    if selected || resp.hovered() {
+        ui.painter().rect_filled(r, 5.0, theme.alt);
+    }
+    if selected {
+        ui.painter().rect_stroke(r, 5.0, egui::Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
+    }
+    let inner = r.shrink2(vec2(6.0, 3.0));
+    let p = ui.painter_at(inner);
+    let font = super::fonts::semibold_at(12.0);
+    let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), theme.text).size().x <= inner.width();
+    let name = middle_cut(&format!("{verb} · "), &j.name, "", fits);
+    p.text(inner.left_top(), egui::Align2::LEFT_TOP, name, font.clone(), theme.text);
+    p.text(pos2(inner.min.x, inner.min.y + 17.0), egui::Align2::LEFT_TOP, line, egui::FontId::proportional(11.0), theme.muted);
+    if let Some(f) = frac {
+        bar(&p, egui::Rect::from_min_size(pos2(inner.min.x, inner.max.y - 4.0), vec2(inner.width(), 3.0)), f, theme.accent, theme);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn apply(app: &mut App, actions: Vec<(u64, &str)>) {
+    let mut refused = None;
     for (id, what) in actions {
         let jobs = app.handle.state::<crate::jobs::Jobs>();
         match what {
             "cancel" => crate::jobs::cancel_job(id, jobs),
-            "details" => {
-                if let Some(j) = app.jobs.jobs.iter().find(|j| j.id == id) {
-                    let title = format!("{} — file list", if j.op == "move" { "Move" } else { "Copy" });
-                    let f = JobFiles { log: j.log.clone(), filter: 0 };
-                    app.dialogs.push(super::dialogs::Dialog { title, kind: super::dialogs::Kind::JobFiles(Box::new(f)) });
+            "up" | "down" => match crate::jobs::move_job(id, if what == "up" { -1 } else { 1 }, jobs) {
+                Ok(order) => app.jobs.jobs.sort_by_key(|j| order.iter().position(|o| *o == j.id).unwrap_or(usize::MAX)),
+                Err(why) => refused = Some(why),
+            },
+            "now" => {
+                if !jobs.start_now(id) {
+                    refused = Some("It works on the same files as a running job, so it stays in the queue");
                 }
-            }
-            "up" | "down" => {
-                let order = crate::jobs::move_job(id, if what == "up" { -1 } else { 1 }, jobs);
-                app.jobs.jobs.sort_by_key(|j| order.iter().position(|o| *o == j.id).unwrap_or(usize::MAX));
             }
             _ => {
                 if let Some(j) = app.jobs.jobs.iter_mut().find(|j| j.id == id) {
@@ -470,6 +774,206 @@ pub fn draw(app: &mut App, ctx: &egui::Context, music_top: Option<f32>) {
             }
         }
     }
+    if let Some(why) = refused {
+        app.toast(why);
+    }
+}
+
+/// `before` + `name` + `after`, with the middle of the name giving way until it fits: the start
+/// and the end of a name (number, extension) are what tell it from others.
+fn middle_cut(before: &str, name: &str, after: &str, fits: impl Fn(&str) -> bool) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let cut = |keep: usize| {
+        let head: String = chars[..keep.div_ceil(2)].iter().collect();
+        let tail: String = chars[chars.len() - keep / 2..].iter().collect();
+        format!("{before}{head}…{tail}{after}")
+    };
+    let whole = format!("{before}{name}{after}");
+    if fits(&whole) {
+        return whole;
+    }
+    let (mut lo, mut hi) = (0, chars.len().saturating_sub(1));
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(&cut(mid)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    cut(lo)
+}
+
+/// One queued job: what it is, and its buttons.
+fn queued_line(
+    ui: &mut egui::Ui,
+    j: &Job,
+    selected: bool,
+    can_start: bool,
+    held: bool,
+    theme: &super::theme::Theme,
+    actions: &mut Vec<(u64, &'static str)>,
+) -> bool {
+    let mut clicked = false;
+    let what = match j.op.as_str() {
+        "move" => "Move",
+        "extract" => "Unpack",
+        "pack" => "Pack",
+        _ => "Copy",
+    };
+    let mut after = String::new();
+    if held {
+        let (done, of) = progress(j);
+        after.push_str(&format!(" · on hold at {}%", (done * 100).checked_div(of).unwrap_or(0)));
+    } else if j.state == "scanning" {
+        after.push_str(" · counting…");
+    } else if j.total_bytes > 0 {
+        after.push_str(&format!(" · {}", fmt::size(j.total_bytes)));
+    }
+    if j.paused {
+        after.push_str(" · paused");
+    }
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 21.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let pw = super::widgets::toggle_glyph_width(ui, "▶", "⏸");
+        let mut b = |ui: &mut egui::Ui, text: &str, tip: &str, what: &'static str| {
+            let w = if what == "pause" { pw } else { 0.0 };
+            if ui.add(egui::Button::new(text).small().min_size(vec2(w, 21.0))).on_hover_text(tip).clicked() {
+                actions.push((j.id, what));
+            }
+        };
+        b(ui, "✕", "Cancel", "cancel");
+        b(ui, if j.paused { "▶" } else { "⏸" }, "Pause / resume", "pause");
+        b(ui, "↓", "Later in queue", "down");
+        b(ui, "↑", "Earlier in queue; from the top, takes over from the running job", "up");
+        if can_start {
+            b(ui, "Start now", "Run beside the other jobs instead of waiting", "now");
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let font = egui::FontId::proportional(12.0);
+            let whole = format!("{what} · {}{after}", j.name);
+            let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme.text).size().x <= ui.available_width();
+            let text = middle_cut(&format!("{what} · "), &j.name, &after, fits);
+            let color = if selected { theme.accent } else { theme.text };
+            clicked = clickable(ui, RichText::new(&text).font(font.clone()).color(color), &whole);
+        });
+    });
+    clicked
+}
+
+/// Bytes done and to do; a verified file is read twice.
+fn progress(j: &Job) -> (u64, u64) {
+    if j.total_bytes == 0 {
+        return (j.done_files, j.total_files);
+    }
+    match j.verify {
+        true => (j.done_bytes + j.verified_bytes, j.total_bytes * 2),
+        false => (j.done_bytes, j.total_bytes),
+    }
+}
+
+fn bar(p: &egui::Painter, r: egui::Rect, frac: f32, fill: egui::Color32, theme: &super::theme::Theme) {
+    p.rect_filled(r, 3.0, theme.bg);
+    p.rect_filled(egui::Rect::from_min_max(r.min, pos2(r.min.x + r.width() * frac.clamp(0.0, 1.0), r.max.y)), 3.0, fill);
+}
+
+/// A line between the parts of the window.
+fn rule(ui: &mut egui::Ui, theme: &super::theme::Theme) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), egui::Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme.border));
+}
+
+/// A running job in the window: what it is, its buttons, a bar, the counts and the speed.
+/// True when its name was clicked.
+fn row(ui: &mut egui::Ui, j: &Job, selected: bool, can_start: bool, theme: &super::theme::Theme, actions: &mut Vec<(u64, &'static str)>) -> bool {
+    let mut clicked = false;
+    let (ing, _) = word(&j.op);
+    let queued = j.state == "queued" || j.state == "scanning";
+    let label = match j.state.as_str() {
+        "scanning" => "Counting files…".to_string(),
+        "queued" => "Queued".to_string(),
+        "paused" => "Paused".to_string(),
+        "done" => "Finishing".to_string(),
+        "cancelled" => "Cancelling".to_string(),
+        _ => match j.phase.as_str() {
+            "verifying" => format!("Verifying ({})", j.verify_name),
+            "removing" => "Removing the moved originals".to_string(),
+            "downloading" => "Downloading from Proton Drive".to_string(),
+            "uploading" => "Uploading to Proton Drive".to_string(),
+            _ => ing.to_string(),
+        },
+    };
+    let state = if j.paused && j.state != "paused" {
+        if queued { " · will start paused" } else { " · pausing…" }
+    } else {
+        ""
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // ▶ ⇄ ⏸ keeps one width, so the buttons beside it stay put.
+            let pw = super::widgets::toggle_glyph_width(ui, "▶", "⏸");
+            let mut b = |ui: &mut egui::Ui, text: &str, tip: &str, what: &'static str| {
+                let w = if what == "pause" { pw } else { 0.0 };
+                if ui.add(egui::Button::new(text).small().min_size(vec2(w, 21.0))).on_hover_text(tip).clicked() {
+                    actions.push((j.id, what));
+                }
+            };
+            b(ui, "✕", "Cancel", "cancel");
+            b(ui, if j.paused { "▶" } else { "⏸" }, "Pause / resume", "pause");
+            if queued {
+                b(ui, "↓", "Later in queue", "down");
+                b(ui, "↑", "Earlier in queue", "up");
+                if can_start {
+                    b(ui, "Start now", "Run beside the other jobs instead of waiting", "now");
+                }
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let font = super::fonts::semibold_at(13.0);
+                let what = format!("{label}{state}");
+                let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme.text).size().x <= ui.available_width();
+                let text = middle_cut(&format!("{what} · "), &j.name, "", fits);
+                let color = if selected { theme.accent } else { theme.text };
+                clicked = clickable(ui, RichText::new(text).font(font.clone()).color(color), &j.name);
+            });
+        });
+    });
+    // The bar: 5 px high.
+    let (done, total) = progress(j);
+    ui.add_space(6.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::hover());
+    let fill = if j.state == "paused" { theme.selected } else { theme.accent };
+    if j.verify && j.total_bytes > 0 {
+        // Two parts with a gap, copying then verifying, so a finished copy that is
+        // being checked doesn't read as half done.
+        let half = (r.width() - 4.0) / 2.0;
+        let tb = j.total_bytes as f32;
+        bar(ui.painter(), egui::Rect::from_min_size(r.min, vec2(half, r.height())), j.done_bytes as f32 / tb, fill, theme);
+        bar(ui.painter(), egui::Rect::from_min_size(pos2(r.max.x - half, r.min.y), vec2(half, r.height())), j.verified_bytes as f32 / tb, fill, theme);
+    } else {
+        bar(ui.painter(), r, if total > 0 { done as f32 / total as f32 } else { 0.0 }, fill, theme);
+    }
+    ui.add_space(4.0);
+    // Counts on the left, speed on the right.
+    let counts = if j.state == "scanning" {
+        format!("{} files · {} so far", fmt::thousands(j.total_files), fmt::size(j.total_bytes))
+    } else {
+        let mut c = format!("{}/{} files · {} of {}", j.done_files, j.total_files, fmt::size(j.done_bytes), fmt::size(j.total_bytes));
+        if j.verify && j.done_bytes > 0 {
+            c.push_str(&format!(" · {} verified", fmt::size(j.verified_bytes)));
+        }
+        if j.failed > 0 {
+            c.push_str(&format!(" · {} failed", j.failed));
+        }
+        c
+    };
+    let sp = speed(j).filter(|s| *s > 0.0).map(|s| format!("{}/s · {} left", fmt::size(s as u64), eta(total.saturating_sub(done) as f64 / s)));
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), egui::Sense::hover());
+    let small = egui::FontId::proportional(11.5);
+    ui.painter().text(pos2(line.min.x, line.center().y), egui::Align2::LEFT_CENTER, counts, small.clone(), theme.muted);
+    if let Some(sp) = sp {
+        ui.painter().text(pos2(line.max.x, line.center().y), egui::Align2::RIGHT_CENTER, sp, small, theme.muted);
+    }
+    clicked
 }
 
 /// The speed over time, drawn as the QutritLogic mark draws its wave: a stepped line with
@@ -539,41 +1043,41 @@ fn eta(s: f64) -> String {
 
 /// A job's file list: filters (All, Failed, Skipped, Verified), the latest 2000 results in a
 /// table, how many there are and whether the job still runs.
-pub fn draw_files(app: &mut App, ui: &mut egui::Ui, f: &mut JobFiles) -> super::dialogs::Outcome {
-    use super::dialogs::Outcome;
-    const LIMIT: usize = 2000;
-    let theme = app.theme.clone();
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
-    ui.spacing_mut().item_spacing.y = 8.0;
+/// Every file of a job: waiting, on its way, or how it went.
+fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut usize, follow: &mut bool, theme: &super::theme::Theme) {
+    let log = log.borrow();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (i, name) in ["All", "Failed", "Skipped", "Verified"].iter().enumerate() {
-            let class = if f.filter == i { super::style::ON } else { super::style::FRAMED };
-            if ui.add(egui::Button::new(*name).with_class(class)).clicked() {
-                f.filter = i;
+            let class = if *filter == i { super::style::ON } else { super::style::FRAMED };
+            let text = match i {
+                0 => name.to_string(),
+                _ if log.counts[i - 1] == 0 => name.to_string(),
+                _ => format!("{name} {}", log.counts[i - 1]),
+            };
+            if ui.add(egui::Button::new(text).with_class(class)).clicked() {
+                *filter = i;
             }
         }
+        if !log.finished {
+            ui.add_space(8.0);
+            ui.checkbox(follow, "Follow");
+        }
     });
-    let log = f.log.borrow();
-    let keep = |st: &str| match f.filter {
-        1 => st == "failed",
-        2 => st == "skipped" || st == "complete",
-        3 => st == "verified",
-        _ => true,
-    };
-    let rows: Vec<&(String, String, String, u64, String)> = log.rows.iter().filter(|r| keep(&r.0)).collect();
-    let shown = &rows[rows.len().saturating_sub(LIMIT)..];
-    let font = egui::FontId::proportional(13.0);
+    ui.add_space(6.0);
+    // None: every row, without making a list of them.
+    let shown: Option<Vec<usize>> = (*filter > 0).then(|| (0..log.rows.len()).filter(|&i| counted(&log.rows[i].status) == Some(*filter - 1)).collect());
+    let count = shown.as_ref().map_or(log.rows.len(), Vec::len);
+    let font = egui::FontId::proportional(12.5);
     let row_h = 22.0;
-    let table_h = (ui.available_height() - 17.0 - 8.0 - 10.0 - 28.0).max(120.0);
+    let table_h = (ui.available_height() - 22.0).max(90.0);
     let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), table_h), egui::Sense::hover());
     ui.painter().rect(outer, 6.0, theme.bg, egui::Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
     let inner = outer.shrink(1.0);
     let mut t = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     t.set_clip_rect(inner);
-    let size_w = 90.0;
-    let res_w = 220.0;
-    let cols = |r: egui::Rect| (r.min.x, r.min.x + 34.0, r.max.x - res_w - size_w, r.max.x - res_w);
+    let (size_w, res_w) = (80.0, 170.0);
+    let cols = |r: egui::Rect| (r.min.x, r.min.x + 30.0, r.max.x - res_w - size_w, r.max.x - res_w);
     let head = egui::Rect::from_min_size(inner.min, vec2(inner.width(), row_h));
     t.painter().rect_filled(head, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, theme.alt);
     let (_, fx, sx, rx) = cols(head);
@@ -582,46 +1086,122 @@ pub fn draw_files(app: &mut App, ui: &mut egui::Ui, f: &mut JobFiles) -> super::
     }
     t.spacing_mut().item_spacing.y = 0.0;
     t.advance_cursor_after_rect(head);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show_rows(&mut t, row_h, shown.len(), |ui, range| {
-        for i in range {
-            let (st, src, dst, size, err) = shown[i];
+    let mut area = egui::ScrollArea::vertical().id_salt(("job-files", id)).auto_shrink([false, false]);
+    if *follow
+        && shown.is_none()
+        && let Some((at, ..)) = log.current
+    {
+        // The file on its way a third of the way down.
+        area = area.vertical_scroll_offset((at as f32 * row_h - (table_h - row_h) / 3.0).max(0.0));
+    }
+    area.show_rows(&mut t, row_h, count, |ui, range| {
+        for n in range {
+            let i = shown.as_ref().map_or(n, |s| s[n]);
+            let f = &log.rows[i];
+            let live = log.current.filter(|c| c.0 == i);
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::hover());
-            resp.on_hover_text(format!("{src} → {dst}"));
+            if resp.hovered() {
+                let tip = if f.dst.is_empty() { f.src.clone() } else { format!("{} → {}", f.src, f.dst) };
+                resp.on_hover_text(if f.hash.is_empty() { tip } else { format!("{tip}\n{}", f.hash) });
+            }
             let (ix, fx, sx, rx) = cols(rect);
-            let (icon, label) = match st.as_str() {
-                "verified" => ("✓✓", "Verified"),
-                "complete" => ("=", "Already complete"),
-                "skipped" => ("–", "Skipped"),
-                "failed" => ("✕", "Failed"),
-                _ => ("✓", "Done"),
-            };
-            let first = match st.as_str() {
-                "failed" => theme.danger,
-                "verified" | "done" => theme.palette[2],
-                _ => theme.muted,
-            };
-            let rest = if st == "skipped" || st == "complete" { theme.muted } else { theme.text };
             let p = ui.painter_at(rect);
-            p.text(pos2(ix + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, icon, font.clone(), first);
-            let g = start_cut(ui, src, font.clone(), rest, sx - fx - 16.0);
-            p.galley(pos2(fx + 8.0, rect.center().y - g.size().y / 2.0), g, rest);
-            p.text(pos2(sx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::size(*size), font.clone(), rest);
-            let (text, color) = if err.is_empty() { (label, rest) } else { (err.as_str(), theme.danger) };
-            let g = start_cut(ui, text, font.clone(), color, res_w - 16.0);
+            let waiting = f.status.is_empty() && live.is_none();
+            let text = if waiting || f.status == "skipped" || f.status == "complete" { theme.muted } else { theme.text };
+            let mark = pos2(ix + 16.0, rect.center().y);
+            let label = match (f.status.as_str(), live) {
+                (_, Some((_, got, of))) => {
+                    let frac = (got as f32 / of.max(1) as f32).min(1.0);
+                    ring(&p, mark, frac, theme);
+                    format!("{:.0}%", frac * 100.0)
+                }
+                ("", None) => {
+                    p.rect_filled(egui::Rect::from_center_size(mark, vec2(5.0, 5.0)), 1.0, theme.border);
+                    String::new()
+                }
+                (status, None) => {
+                    let (icon, color, label) = match status {
+                        "verified" => ("✓✓", theme.palette[2], "Verified"),
+                        "complete" => ("=", theme.muted, "Already complete"),
+                        "skipped" => ("–", theme.muted, "Skipped"),
+                        "failed" => ("✕", theme.danger, "Failed"),
+                        _ => ("✓", theme.palette[2], "Done"),
+                    };
+                    p.text(mark, egui::Align2::CENTER_CENTER, icon, font.clone(), color);
+                    match f.hash.get(..8) {
+                        Some(h) => format!("{label} {h}…"),
+                        None => label.to_string(),
+                    }
+                }
+            };
+            let g = start_cut(ui, log.name(&f.src), font.clone(), text, sx - fx - 16.0);
+            p.galley(pos2(fx + 8.0, rect.center().y - g.size().y / 2.0), g, text);
+            p.text(pos2(sx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::size(f.size), font.clone(), text);
+            let (label, color) = if f.error.is_empty() { (label.as_str(), text) } else { (f.error.as_str(), theme.danger) };
+            let g = start_cut(ui, label, font.clone(), color, res_w - 16.0);
             p.galley(pos2(rx + 8.0, rect.center().y - g.size().y / 2.0), g, color);
         }
     });
-    let total = log.counts[f.filter];
-    let live = if log.finished { " · job finished" } else { " · updating live" };
-    let count = if total as usize > shown.len() { format!("Showing the latest {} of {}", shown.len(), fmt::thousands(total)) } else { format!("{total} file(s)") };
-    drop(log);
-    ui.label(RichText::new(format!("{count}{live}")).size(12.0).color(theme.muted));
-    ui.add_space(2.0);
-    let mut out = Outcome::Keep;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.add(egui::Button::new("Close").with_class(super::style::PRIMARY)).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            out = Outcome::Close;
+    // Scrolling by hand stops the following.
+    if ui.rect_contains_pointer(inner) && ui.input(|i| i.smooth_scroll_delta().y != 0.0) {
+        *follow = false;
+    }
+    let more = (log.planned > 0).then_some(log.planned >= crate::transfer::PLAN_CAP);
+    let note = match more {
+        Some(true) => format!("{} rows · files past the first {} are listed as they finish", fmt::thousands(count as u64), fmt::thousands(crate::transfer::PLAN_CAP as u64)),
+        _ => format!("{} rows", fmt::thousands(count as u64)),
+    };
+    ui.add_space(4.0);
+    ui.label(RichText::new(note).size(11.5).color(theme.muted));
+}
+
+/// A circle that fills clockwise from the top.
+fn ring(p: &egui::Painter, c: egui::Pos2, frac: f32, theme: &super::theme::Theme) {
+    p.circle_stroke(c, 6.0, egui::Stroke::new(2.0, theme.border));
+    let steps = (frac * 32.0).ceil().max(1.0) as usize;
+    let arc: Vec<egui::Pos2> = (0..=steps)
+        .map(|k| {
+            let a = k as f32 / steps as f32 * frac * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            c + vec2(a.cos(), a.sin()) * 6.0
+        })
+        .collect();
+    p.add(egui::epaint::PathShape::line(arc, egui::epaint::PathStroke::new(2.0, theme.accent)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileLog, FileRow};
+
+    fn result(src: &str, status: &str) -> FileRow {
+        FileRow { src: src.into(), status: status.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn listed_names_leave_out_the_folder_they_share() {
+        let mut log = FileLog::default();
+        for f in ["/s/a/x", "/s/a/y", "/s/b"] {
+            log.plan(f.into(), 1);
         }
-    });
-    out
+        assert_eq!((log.name("/s/a/x"), log.name("/s/b"), log.name("/elsewhere")), ("a/x", "b", "/elsewhere"));
+    }
+
+    #[test]
+    fn results_fill_in_the_listed_files() {
+        let mut log = FileLog::default();
+        for f in ["/s/a", "/s/dir/b", "/s/dir/c"] {
+            log.plan(f.into(), 1);
+        }
+        log.result(result("/s/a", "verified"));
+        log.result(result("/s/dir", "done")); // a folder renamed into place
+        assert_eq!(log.rows.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["verified", "done", "done"]);
+        log.result(result("/s/extra", "failed"));
+        assert_eq!((log.rows.len(), log.counts), (4, [1, 0, 1]));
+    }
+
+    #[test]
+    fn a_long_name_gives_way_in_the_middle() {
+        let fits = |t: &str| t.chars().count() <= 22;
+        assert_eq!(super::middle_cut("Copy ", "short.raw", " · 2 B", fits), "Copy short.raw · 2 B");
+        assert_eq!(super::middle_cut("Copy ", "holiday-summer-7.raw", " · 2 B", fits), "Copy holid…7.raw · 2 B");
+    }
 }

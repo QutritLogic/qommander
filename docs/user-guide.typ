@@ -326,8 +326,16 @@ keep working meanwhile.
 
 - The pause button *pauses* a job. Pausing closes all its files, so the drive can be used or even unmounted; resume
   continues where it stopped.
-- #ui[☰] lists every file with its result, filterable by #ui[Failed], #ui[Skipped] and #ui[Verified].
-- #ui[✕] cancels.
+- A small card at the lower right shows all transfers together: how far they are, the speed and the time left,
+  with a button that pauses or resumes them all and #ui[✕] to cancel (with several jobs it asks, and a second
+  click cancels them all). Click the card to open the *Transfers* window, which you can move and resize. Close
+  it, or press #key("Esc"), to get the card back.
+- The window has the running, queued and finished jobs on the left; click one to see it on the right. A copy or
+  move lists all its files as soon as they are counted, each waiting, on its way (with how far it is), done,
+  skipped, failed or verified. #ui[Follow] keeps the file being copied in view; scrolling turns it off.
+  #ui[Failed], #ui[Skipped] and #ui[Verified] show only those.
+- Finished jobs stay under #ui[History] until you close Qommander. To open the window when nothing runs, choose
+  #ui[Transfers] in the command palette.
 - A job first counts what it will copy, showing the files and size found so far (#ui[Counting files…]); on a
   USB drive with a few hundred thousand files that takes a few seconds. Then it checks the free space and starts.
 - A move to another drive ends with #ui[Removing the moved originals], which on a slow drive takes a moment.
@@ -338,6 +346,13 @@ keep working meanwhile.
   write, sometimes to almost nothing for a while; that is the disk, not a hang.
 - Jobs that use the *same disk* run one at a time, in a queue you can reorder; jobs on different disks run in
   parallel.
+- #key("↑") on the first queued job takes over: the running job goes on hold, with its files closed, and the
+  moved one starts. The held job continues where it stopped when its turn comes, or at once if you move it up
+  again.
+- #ui[Start now] on a queued job runs it beside the others instead, for a small job that shouldn't wait for a
+  large one. On hard drives and many USB sticks, two jobs at once can take longer than one after the other. A job
+  that works on the same files as a running one stays in the queue. Unpacking whole archives counts as writing
+  to the whole destination folder. Proton Drive jobs always wait their turn.
 - Read errors and checksum mismatches are retried three times. Files that still fail are listed at the end
   with the reason, and you can retry the ones you choose.
 - Each file is written under a hidden name (`.name.qommander-part`) and gets its real name only when it is
