@@ -45,6 +45,7 @@ mod vfs;
 mod viewer;
 mod ui;
 mod watch;
+mod when_done;
 
 use bus::Manager;
 use eframe::egui;
@@ -71,6 +72,7 @@ fn main() -> eframe::Result {
     remote_edit::clear_cache();
     let (app, events) = bus::AppHandle::new();
     app.manage(jobs::Jobs::default());
+    app.manage(when_done::WhenDone::default());
     app.manage(fuzzy::Fuzzy::default());
     app.manage(watch::Watchers::default());
     app.manage(remote_edit::Edits::default());

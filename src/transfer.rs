@@ -9,6 +9,7 @@ use crate::jobs::Control;
 use crate::space;
 use crate::vfs::{Fs, Meta, fault};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -126,10 +127,15 @@ pub struct Done {
     op: &'static str,
     verify: Option<Algo>,
     cancelled: bool,
+    /// Files that arrived: not those skipped, failed or already there.
     done_files: u64,
     skipped: u64,
+    /// Files found complete at the destination (Resume).
+    complete: u64,
     verified: u64,
     failed: Vec<FileEvent>,
+    /// The folders on this computer's drives that files arrived in.
+    to: Vec<PathBuf>,
     /// Time spent copying and checking (not counting, queued or paused), and the bytes that took.
     secs: f64,
     moved: u64,
@@ -147,7 +153,9 @@ impl Done {
             cancelled: false,
             done_files: 0,
             skipped: 0,
+            complete: 0,
             verified: 0,
+            to: Vec::new(),
             secs: 0.0,
             moved: 0,
             failed: vec![FileEvent { src: String::new(), dst: String::new(), status: "failed", size: 0, error: Some(why), hash: None }],
@@ -162,8 +170,10 @@ impl From<&Transfer> for Done {
             op: t.op_name(),
             verify: t.verify,
             cancelled: t.ctl.cancelled(),
-            done_files: t.done_files,
+            done_files: t.done_files.saturating_sub(t.left_out),
             skipped: t.skipped,
+            complete: t.complete,
+            to: t.landed_in.iter().cloned().collect(),
             verified: t.verified,
             failed: t.failed.clone(),
             secs: (t.ran + t.ran_from.map_or(Duration::ZERO, |f| f.elapsed())).as_secs_f64(),
@@ -180,6 +190,12 @@ enum Target {
 }
 
 pub struct Transfer {
+    /// Of `done_files`, those that didn't arrive; of these, the ones already complete.
+    left_out: u64,
+    complete: u64,
+    /// Whether the file last recorded arrived, and the folders any did.
+    last_arrived: bool,
+    landed_in: BTreeSet<PathBuf>,
     on_progress: Box<dyn FnMut(&Progress) + Send>,
     id: u64,
     op: Op,
@@ -478,6 +494,10 @@ impl Transfer {
             verified_bytes: 0,
             total_bytes: 0,
             done_files: 0,
+            left_out: 0,
+            complete: 0,
+            last_arrived: false,
+            landed_in: BTreeSet::new(),
             total_files: 0,
             skipped: 0,
             verified: 0,
@@ -536,6 +556,8 @@ impl Transfer {
     /// A file result from work done outside the engine (Proton Drive), with addresses as shown.
     pub(crate) fn note(&mut self, src: String, dst: String, status: &'static str, size: u64, error: Option<String>) {
         self.done_files += 1;
+        self.left_out += u64::from(!matches!(status, "done" | "verified"));
+        self.complete += u64::from(status == "complete");
         match status {
             "skipped" => self.skipped += 1,
             "verified" => self.verified += 1,
@@ -746,6 +768,14 @@ impl Transfer {
     fn record(&mut self, src: &Path, dst: &Path, status: &'static str, size: u64, error: Option<String>) {
         let status = if status == "done" && self.pre_verified.contains(src) { "verified" } else { status };
         let hash = self.last_hash.take().filter(|_| status == "verified");
+        self.last_arrived = matches!(status, "done" | "verified");
+        if (self.last_arrived || status == "complete")
+            && self.dst.is_local()
+            && let Some(folder) = dst.parent()
+            && !self.landed_in.contains(folder)
+        {
+            self.landed_in.insert(folder.to_path_buf());
+        }
         let ev = FileEvent {
             hash,
             src: self.display_src(src),
@@ -1388,6 +1418,7 @@ impl Transfer {
             t.done_bytes = base.0 + len;
             t.verified_bytes = base.1 + if t.verify.is_some() { len } else { 0 };
             t.done_files += 1;
+            t.left_out += u64::from(!t.last_arrived);
             t.emit(false);
         };
         // Checked before resolve(), which may remove a file being replaced.
@@ -1409,6 +1440,7 @@ impl Transfer {
             Ok(Target::Complete) => {
                 self.arrived_as.insert(src.to_path_buf(), (meta.len, meta.mtime));
                 self.untouched_bytes += len * self.passes();
+                self.complete += 1;
                 self.record(src, dst, "complete", len, None);
                 settle(self);
                 return Ok(());
@@ -2226,6 +2258,19 @@ mod tests {
         // "dst" isn't there yet, so it becomes the copy of "src".
         assert!(names[0].1.ends_with("dst/a/x.txt") && names[1].1.ends_with("dst/b.txt"), "{names:?}");
         assert_eq!(*done, 0, "before anything is copied");
+    }
+
+    #[test]
+    fn the_report_counts_only_what_arrived() {
+        let t = Tmp::new("report");
+        t.write("src/old.txt", b"new");
+        t.write("src/fresh.txt", b"new");
+        t.write("dst/old.txt", b"old");
+        let (mut tr, _) = new_transfer(Op::Copy, Conflict::Skip, None, Arc::default());
+        tr.run(vec![(t.0.join("src/old.txt"), None), (t.0.join("src/fresh.txt"), None)], t.0.join("dst"));
+        let done = Done::from(&tr);
+        assert_eq!((done.done_files, done.skipped), (1, 1));
+        assert_eq!(done.to, [t.0.join("dst")]);
     }
 
     #[test]

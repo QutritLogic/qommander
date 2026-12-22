@@ -11,7 +11,9 @@ use crate::bus::Manager;
 use eframe::egui::{self, RichText, class::HasClasses, pos2, vec2};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use crate::when_done::{Action, WhenDone};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -338,6 +340,10 @@ pub struct JobList {
     filter: usize,
     /// How much of the list's name columns "File" takes, the rest being "Destination".
     split: Option<f32>,
+    /// The removable drives the transfers go to, by name, and the folders that was asked about
+    /// (with when).
+    ejectable: Vec<String>,
+    ejectable_for: Option<(BTreeSet<PathBuf>, Instant)>,
 }
 
 /// The setting holding where the file list's divider is.
@@ -532,6 +538,7 @@ impl JobList {
         let (_, past) = word(op);
         let files = d["doneFiles"].as_u64().unwrap_or(0);
         let skipped = d["skipped"].as_u64().unwrap_or(0);
+        let complete = d["complete"].as_u64().unwrap_or(0);
         let verified = d["verified"].as_u64().unwrap_or(0);
         let failed: Vec<(String, String)> = d["failed"]
             .as_array()
@@ -552,6 +559,9 @@ impl JobList {
         }
         if skipped > 0 {
             summary.push_str(&format!(", {skipped} skipped"));
+        }
+        if complete > 0 {
+            summary.push_str(&format!(", {complete} already there"));
         }
         if verified > 0 {
             summary.push_str(&format!(", {verified} verified"));
@@ -727,6 +737,9 @@ fn draw_card(app: &mut App, ctx: &egui::Context, music_top: Option<f32>, actions
     if failed > 0 {
         line.push(format!("{failed} failed"));
     }
+    if let Some(a) = app.handle.state::<WhenDone>().choice() {
+        line.push(format!("then {}", when_done_word(a).to_lowercase()));
+    }
     let mut open = false;
     // The question stands for a few seconds.
     let asked = app.jobs.cancel_asked.filter(|t| t.elapsed().as_secs_f32() < 4.0);
@@ -790,6 +803,10 @@ const SIDEBAR: f32 = 230.0;
 fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'static str)>) {
     let theme = app.theme.clone();
     let screen = ctx.content_rect();
+    if app.jobs.busy() {
+        find_ejectable(app);
+    }
+    let ejectable = app.jobs.ejectable.clone();
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let (queued, active): (Vec<&Job>, Vec<&Job>) = app.jobs.jobs.iter().partition(|j| j.ask.is_some() || jobs.is_waiting(j.id));
     // The job clicked, else the first running one, else the next in line or the last finished.
@@ -809,6 +826,7 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
     let saved_split = app.settings.rest.get(SPLIT).and_then(Value::as_f64).map_or(0.55, |v| v as f32);
     let mut split = app.jobs.split.unwrap_or(saved_split);
     let mut split_set = false;
+    let when = app.handle.state::<WhenDone>().arc();
     let size = vec2(1150.0f32.min(screen.width() - 60.0), 640.0f32.min(screen.height() - 100.0));
     egui::Window::new(RichText::new("Transfers").font(super::fonts::semibold_at(14.0)).color(theme.text))
         .id(egui::Id::unique("transfers-window"))
@@ -826,6 +844,9 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                     ui.set_min_size(vec2(SIDEBAR, height));
                     ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
                     egui::ScrollArea::vertical().id_salt("job-list").auto_shrink([false, false]).show(ui, |ui| {
+                        if app.jobs.busy() {
+                            when_done_choice(ui, &when, &ejectable, &theme);
+                        }
                         let on = |j: &Job| selected.is_some_and(|s| s.id == j.id);
                         for (title, list) in [("Running", &active), ("Queued", &queued)] {
                             if list.is_empty() {
@@ -1061,6 +1082,59 @@ fn save_checksums(app: &mut App, id: u64) {
         }
         Err(e) => app.toast(format!("Couldn't save the checksums: {e}")),
     }
+}
+
+const WHEN_DONE: [(Option<Action>, &str); 4] =
+    [(None, "Nothing"), (Some(Action::Eject), "Eject drive"), (Some(Action::Suspend), "Suspend"), (Some(Action::ShutDown), "Shut down")];
+
+/// Looks up, aside, which removable drives the transfers go to; again when that may have changed.
+fn find_ejectable(app: &mut App) {
+    let mut folders = app.handle.state::<WhenDone>().targets();
+    folders.extend(app.handle.state::<crate::jobs::Jobs>().destinations());
+    // A drive can also come or go.
+    if app.jobs.ejectable_for.as_ref().is_some_and(|(f, at)| *f == folders && at.elapsed().as_secs() < 5) {
+        return;
+    }
+    app.jobs.ejectable_for = Some((folders.clone(), Instant::now()));
+    app.spawn(move || crate::when_done::ejectable(&folders), |app, names| app.jobs.ejectable = names);
+}
+
+fn when_done_word(a: Action) -> &'static str {
+    WHEN_DONE.iter().find(|(x, _)| *x == Some(a)).map_or("", |(_, w)| w)
+}
+
+/// What to do once every transfer has finished: for those under way now.
+fn when_done_choice(ui: &mut egui::Ui, when: &WhenDone, ejectable: &[String], theme: &super::theme::Theme) {
+    let now = when.choice();
+    let mut choice = now;
+    // Ejecting is offered only when there is a drive to take away, and says which.
+    let eject = match ejectable {
+        [] => "Eject drive".to_string(),
+        [name] => format!("Eject {name}"),
+        _ => format!("Eject {} drives", ejectable.len()),
+    };
+    let text = |a: Option<Action>| match a {
+        Some(Action::Eject) => eject.clone(),
+        _ => a.map_or("Nothing", when_done_word).to_string(),
+    };
+    // A row as tall as the box from the start, so that the label is centred on it.
+    let row = vec2(ui.available_width(), 28.0);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_height(row.y);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(RichText::new("When done").size(11.5).color(theme.muted));
+        egui::ComboBox::from_id_salt("when-done").width(ui.available_width()).truncate().selected_text(text(now)).show_ui(ui, |ui| {
+            for (value, _) in WHEN_DONE {
+                if value != Some(Action::Eject) || !ejectable.is_empty() {
+                    ui.selectable_value(&mut choice, value, text(value));
+                }
+            }
+        });
+    });
+    if choice != now {
+        when.choose(choice);
+    }
+    ui.add_space(4.0);
 }
 
 fn section(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {

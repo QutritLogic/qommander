@@ -197,13 +197,15 @@ impl Spot {
 struct Claim {
     reads: Vec<Spot>,
     writes: Vec<Spot>,
+    /// Where it goes, if that is on this computer's drives.
+    to: Option<PathBuf>,
 }
 
 impl Claim {
     /// Of a job taking `sources` (each with an exact target, or None) to `dest`. A move also
     /// changes its sources.
     fn new(op: Op, sources: &[(u64, PathBuf, Option<PathBuf>)], dest: (u64, &Path), into_dir: bool) -> Claim {
-        let mut claim = Claim::default();
+        let mut claim = Claim { to: (dest.0 == 0).then(|| dest.1.to_path_buf()), ..Default::default() };
         let into_dir = into_dir || sources.len() > 1;
         for (place, src, target) in sources {
             let target = match (target, src.file_name()) {
@@ -330,6 +332,16 @@ impl Jobs {
         q.entries.remove(&id);
         q.resume_held();
         self.cv.notify_all();
+    }
+
+    /// Where the running and queued jobs go, on this computer's drives.
+    pub fn destinations(&self) -> Vec<PathBuf> {
+        self.queue.lock().unwrap().entries.values().filter_map(|e| e.claim.as_ref()?.to.clone()).collect()
+    }
+
+    /// No job is running or queued.
+    pub fn idle(&self) -> bool {
+        self.queue.lock().unwrap().order.is_empty()
     }
 
     fn control(&self, id: u64) -> Option<Arc<Control>> {
@@ -774,7 +786,7 @@ pub fn unpack_archives(app: AppHandle, jobs: State<Jobs>, archives: Vec<String>,
     devices.dedup();
     let (id, ctl) = jobs.register(devices);
     // What the archives hold is only known once they are read: the whole folder, to be safe.
-    jobs.set_claim(id, Claim { reads: archives.iter().map(|a| Spot::new(0, a)).collect(), writes: vec![Spot::new(0, &dest)] });
+    jobs.set_claim(id, Claim { reads: archives.iter().map(|a| Spot::new(0, a)).collect(), writes: vec![Spot::new(0, &dest)], to: Some(dest.clone()) });
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
@@ -835,7 +847,7 @@ pub fn pack_files(app: AppHandle, jobs: State<Jobs>, sources: Vec<String>, dest:
     devices.sort_unstable();
     devices.dedup();
     let (id, ctl) = jobs.register(devices);
-    jobs.set_claim(id, Claim { reads: sources.iter().map(|s| Spot::new(0, s)).collect(), writes: vec![Spot::new(0, &out)] });
+    jobs.set_claim(id, Claim { reads: sources.iter().map(|s| Spot::new(0, s)).collect(), writes: vec![Spot::new(0, &out)], to: Some(out.clone()) });
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();

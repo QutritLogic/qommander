@@ -89,6 +89,8 @@ pub enum Kind {
     Errors { items: Vec<(String, String)> },
     /// Closing while jobs are unfinished.
     Quit,
+    /// The transfers have finished, and a suspend or shutdown is about to follow.
+    Countdown,
     Transfer { op: String, sources: Vec<String>, dest: String, conflict: String, verify: String, first: bool, src_dir: String },
     Pick(Box<super::picklist::PickList>),
     Find(Box<super::finders::Find>),
@@ -136,6 +138,10 @@ impl Dialog {
 
     pub fn quit() -> Dialog {
         Dialog { title: "Quit while transfers are unfinished?".into(), kind: Kind::Quit }
+    }
+
+    pub fn countdown() -> Dialog {
+        Dialog { title: "Transfers finished".into(), kind: Kind::Countdown }
     }
 
     pub fn errors(title: &str, items: Vec<(String, String)>) -> Dialog {
@@ -291,6 +297,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
     if matches!(outcome, Outcome::Keep) && !busy && !popup_open && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
         outcome = Outcome::Close;
     }
+    // However the countdown's dialog is closed while it counts, that cancels it.
+    if matches!(outcome, Outcome::Close) && matches!(d.kind, Kind::Countdown) {
+        let when = app.handle.state::<crate::when_done::WhenDone>();
+        if when.counting().is_some() {
+            when.cancel();
+        }
+    }
     match outcome {
         Outcome::Keep => app.dialogs.insert(below.min(app.dialogs.len()), d),
         Outcome::Close => {}
@@ -393,6 +406,32 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
             }
             // Enter keeps running: quitting has to be clicked.
             if keep || enter {
+                return Outcome::Close;
+            }
+        }
+        Kind::Countdown => {
+            use egui::class::HasClasses;
+            let when = app.handle.state::<crate::when_done::WhenDone>();
+            // Over once it has happened, or something else started.
+            let Some((action, left)) = when.counting() else { return Outcome::Close };
+            let (doing, now) = match action {
+                crate::when_done::Action::ShutDown => ("Shutting down", "Shut down now"),
+                _ => ("Suspending", "Suspend now"),
+            };
+            ui.label(format!("{doing} in {left} second{}.", if left == 1 { "" } else { "s" }));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            ui.add_space(10.0);
+            let (mut go, mut stop) = (false, false);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                go = ui.add(egui::Button::new(now).with_class(super::style::DANGER)).clicked();
+                stop = ui.add(egui::Button::new("Cancel").with_class(super::style::PRIMARY)).clicked();
+            });
+            if go {
+                when.hurry();
+            }
+            // Enter cancels: going ahead early has to be clicked.
+            if stop || enter {
                 return Outcome::Close;
             }
         }

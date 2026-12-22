@@ -250,6 +250,27 @@ impl App {
         });
     }
 
+    /// What "When done" reports.
+    fn when_done(&mut self, p: &serde_json::Value) {
+        if let Some(text) = p["say"].as_str() {
+            if p["error"].as_bool().unwrap_or(false) {
+                self.error(text.to_string());
+            } else {
+                self.toast(text.to_string());
+            }
+        }
+        if let Some(mount) = p["leave"].as_str() {
+            for pi in 0..2 {
+                if std::path::Path::new(&self.panes[pi].tab().path).starts_with(mount) {
+                    self.load_dir(pi, "~".into(), LoadOpts::default());
+                }
+            }
+        }
+        if p["counting"].as_bool().unwrap_or(false) && !self.dialogs.iter().any(|d| matches!(d.kind, dialogs::Kind::Countdown)) {
+            self.dialogs.push(dialogs::Dialog::countdown());
+        }
+    }
+
     pub fn toast(&mut self, text: impl Into<String>) {
         self.push_toast(text.into(), false, 3000);
     }
@@ -590,6 +611,7 @@ impl App {
                     self.job_finished(d);
                 }
             }
+            "when-done" => self.when_done(&e.payload),
             "themes-changed" => self.reload_themes(),
             "fonts-changed" => self.fonts_at = Some(Instant::now() + Duration::from_millis(300)),
             "player-track" | "player-position" | "player-ended" | "player-error" | "player-meter" | "mpris" => music::event(self, &e.name, &e.payload),
