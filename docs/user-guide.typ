@@ -337,6 +337,7 @@ Copies run in the background, so you can keep working meanwhile.
   move lists all its files as soon as they are counted, each waiting, on its way (with how far it is), done,
   skipped, failed or verified. #ui[Follow] keeps the file being copied in view; scrolling turns it off.
   #ui[Failed], #ui[Skipped] and #ui[Verified] show only those.
+- Under a job's title a line says where it takes from and where to, as #ui[folder → folder].
 - #ui[Destination] is the folder each file goes to. Drag the line before it to give one of #ui[File] and
   #ui[Destination] more room; a long name or path is cut short, and pointing at the row shows both in full.
 - While transfers are unfinished, #ui[When done] in the window says what to do after the last of them:
