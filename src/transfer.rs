@@ -109,7 +109,7 @@ pub struct Progress<'a> {
     /// File results since the previous event.
     files: &'a [FileEvent],
     /// Once, after counting: what the job is going to do, as (source, size).
-    planned: &'a [(String, u64)],
+    planned: &'a [(String, u64, String)],
     /// The file being copied or checked: its source, how far it is, and its size.
     file: Option<(&'a str, u64, u64)>,
     /// Seconds this job has run so far: the clock for its speed. The window may read these
@@ -201,8 +201,9 @@ pub struct Transfer {
     failed: Vec<FileEvent>,
     pending: Vec<FileEvent>,
     /// Whether to list the files while counting them (copy and move jobs).
-    list_files: bool,
-    planned: Vec<(String, u64)>,
+    /// Where the job goes, when its files are to be listed in advance.
+    list_into: Option<PathBuf>,
+    planned: Vec<(String, u64, String)>,
     /// The file on its way: source as shown, size, and the byte counts when it started.
     file: Option<(String, u64, u64, u64)>,
     last_hash: Option<String>,
@@ -482,7 +483,7 @@ impl Transfer {
             verified: 0,
             failed: Vec::new(),
             pending: Vec::new(),
-            list_files: false,
+            list_into: None,
             planned: Vec::new(),
             file: None,
             last_hash: None,
@@ -523,8 +524,8 @@ impl Transfer {
     }
 
     /// Makes `measure` report the files it finds, for the job's file list.
-    pub(crate) fn list_files(&mut self) {
-        self.list_files = true;
+    pub(crate) fn list_files(&mut self, dest: &Path) {
+        self.list_into = Some(dest.to_path_buf());
     }
 
     /// Bytes and files the job will transfer, counted without `measure`.
@@ -788,10 +789,11 @@ impl Transfer {
             return self.measure_local(work);
         }
         let src = std::mem::replace(&mut self.src, Fs::Local);
-        for (s, _) in work {
+        let targets = self.targets(work);
+        for (i, (s, _)) in work.iter().enumerate() {
             let mut m = space::Measured::default();
             let mut found = Vec::new();
-            let list = self.list_files;
+            let list = self.list_into.is_some();
             let finished = src.walk_until(s, &mut |path, meta| {
                 if meta.is_dir {
                     m.dirs += 1;
@@ -812,7 +814,7 @@ impl Transfer {
             self.sizes.push(m);
             // Shown as the server's paths, not this computer's.
             let now = std::mem::replace(&mut self.src, src.clone());
-            self.plan(found);
+            self.plan(found, s, &targets[i]);
             self.src = now;
             if !finished {
                 break;
@@ -829,10 +831,11 @@ impl Transfer {
     fn measure_local(&mut self, work: &[(PathBuf, Option<PathBuf>)]) {
         let files = AtomicU64::new(0);
         let bytes = AtomicU64::new(0);
-        for (s, _) in work {
+        let targets = self.targets(work);
+        for (i, (s, _)) in work.iter().enumerate() {
             let ctl = self.ctl.clone();
             let list = std::sync::Mutex::new(Vec::new());
-            let listed = self.list_files.then_some(&list);
+            let listed = self.list_into.is_some().then_some(&list);
             let m = std::thread::scope(|scope| {
                 let walker = scope.spawn(|| count_local(s, &files, &bytes, &|| ctl.cancelled(), listed));
                 while !walker.is_finished() {
@@ -843,7 +846,7 @@ impl Transfer {
                 walker.join().unwrap_or_default()
             });
             self.sizes.push(m);
-            self.plan(list.into_inner().unwrap());
+            self.plan(list.into_inner().unwrap(), s, &targets[i]);
             if self.cancelled() {
                 break;
             }
@@ -854,11 +857,36 @@ impl Transfer {
     }
 
     /// Adds one source's files to the list to send, in the order they will be copied.
-    fn plan(&mut self, mut found: Vec<(PathBuf, u64)>) {
+    fn plan(&mut self, mut found: Vec<(PathBuf, u64)>, source: &Path, target: &Path) {
         found.sort();
         let room = PLAN_CAP.saturating_sub(self.planned.len());
-        let shown: Vec<(String, u64)> = found.iter().take(room).map(|(p, len)| (self.display_src(p), *len)).collect();
+        let shown: Vec<(String, u64, String)> = found
+            .iter()
+            .take(room)
+            .map(|(p, len)| {
+                let dst = match p.strip_prefix(source) {
+                    Ok(rest) if !rest.as_os_str().is_empty() => target.join(rest),
+                    _ => target.to_path_buf(),
+                };
+                (self.display_src(p), *len, self.dst.display(&dst))
+            })
+            .collect();
         self.planned.extend(shown);
+    }
+
+    /// Where each source of `work` will go, as `run` decides it; nothing if no list is wanted.
+    fn targets(&mut self, work: &[(PathBuf, Option<PathBuf>)]) -> Vec<PathBuf> {
+        let Some(dest) = self.list_into.clone() else { return vec![PathBuf::new(); work.len()] };
+        // Several sources make the folder they go into, if it isn't there.
+        let made = work.len() > 1 && work.iter().all(|(_, t)| t.is_none()) && !self.dst.exists(&dest);
+        let into_dir = made || self.dst.stat(&dest).is_ok_and(|m| m.is_dir);
+        work.iter()
+            .map(|(src, target)| match (target, src.file_name()) {
+                (Some(t), _) => t.clone(),
+                (None, Some(name)) if into_dir => dest.join(name),
+                _ => dest.clone(),
+            })
+            .collect()
     }
 
     pub fn asks(&self) -> bool {
@@ -2181,20 +2209,22 @@ mod tests {
         let t = Tmp::new("plan");
         t.write("src/b.txt", b"22");
         t.write("src/a/x.txt", b"1");
-        type Sent = (Vec<String>, u64);
+        type Sent = (Vec<(String, String)>, u64);
         let seen: Arc<Mutex<Vec<Sent>>> = Arc::default();
         let log = seen.clone();
         let mut tr = Transfer::new(1, Op::Copy, Conflict::Skip, Some(Algo::Xxh3), Arc::default(), Box::new(move |p: &Progress| {
             if !p.planned.is_empty() {
-                log.lock().unwrap().push((p.planned.iter().map(|(s, _)| s.clone()).collect(), p.done_bytes));
+                log.lock().unwrap().push((p.planned.iter().map(|(s, _, d)| (s.clone(), d.clone())).collect(), p.done_bytes));
             }
             assert!(p.files.iter().all(|f| f.status != "verified" || f.hash.is_some()));
         }));
-        tr.list_files();
+        tr.list_files(&t.0.join("dst"));
         tr.run(vec![(t.0.join("src"), None)], t.0.join("dst"));
         let seen = seen.lock().unwrap();
         let [(names, done)] = seen.as_slice() else { panic!("sent once: {seen:?}") };
-        assert!(names[0].ends_with("a/x.txt") && names[1].ends_with("b.txt"), "{names:?}");
+        assert!(names[0].0.ends_with("a/x.txt") && names[1].0.ends_with("b.txt"), "{names:?}");
+        // "dst" isn't there yet, so it becomes the copy of "src".
+        assert!(names[0].1.ends_with("dst/a/x.txt") && names[1].1.ends_with("dst/b.txt"), "{names:?}");
         assert_eq!(*done, 0, "before anything is copied");
     }
 

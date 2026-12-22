@@ -120,7 +120,7 @@ impl FileLog {
         i
     }
 
-    fn plan(&mut self, src: String, size: u64) {
+    fn plan(&mut self, src: String, size: u64, dst: String) {
         if !self.index.contains_key(&src) {
             let folder = |p: &str| p.rsplit_once('/').map_or(String::new(), |(dir, _)| dir.to_string());
             if self.planned == 0 {
@@ -129,7 +129,7 @@ impl FileLog {
             while !self.root.is_empty() && !src.strip_prefix(&self.root).is_some_and(|r| r.starts_with('/')) {
                 self.root = folder(&self.root);
             }
-            self.add(FileRow { src, size, planned: true, ..Default::default() });
+            self.add(FileRow { src, dst, size, planned: true, ..Default::default() });
             self.planned += 1;
         }
     }
@@ -336,7 +336,12 @@ pub struct JobList {
     selected: Option<u64>,
     /// The file list's filter: all, failed, skipped, verified.
     filter: usize,
+    /// How much of the list's name columns "File" takes, the rest being "Destination".
+    split: Option<f32>,
 }
+
+/// The setting holding where the file list's divider is.
+const SPLIT: &str = "transferSplit";
 
 /// What a job works on, in a few words: the one item's name, or how many.
 pub fn name_of(paths: &[String], many: &str) -> String {
@@ -466,7 +471,8 @@ impl JobList {
         {
             let mut log = j.log.borrow_mut();
             for f in p["planned"].as_array().into_iter().flatten() {
-                log.plan(f[0].as_str().unwrap_or_default().to_string(), f[1].as_u64().unwrap_or(0));
+                let txt = |k: usize| f[k].as_str().unwrap_or_default().to_string();
+                log.plan(txt(0), f[1].as_u64().unwrap_or(0), txt(2));
             }
             for f in p["files"].as_array().into_iter().flatten() {
                 let txt = |k: &str| f[k].as_str().unwrap_or_default().to_string();
@@ -800,7 +806,10 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
     let mut open = true;
     let mut filter = app.jobs.filter;
     let mut follow = !app.jobs.unfollow;
-    let size = vec2(1000.0f32.min(screen.width() - 60.0), 640.0f32.min(screen.height() - 100.0));
+    let saved_split = app.settings.rest.get(SPLIT).and_then(Value::as_f64).map_or(0.55, |v| v as f32);
+    let mut split = app.jobs.split.unwrap_or(saved_split);
+    let mut split_set = false;
+    let size = vec2(1150.0f32.min(screen.width() - 60.0), 640.0f32.min(screen.height() - 100.0));
     egui::Window::new(RichText::new("Transfers").font(super::fonts::semibold_at(14.0)).color(theme.text))
         .id(egui::Id::unique("transfers-window"))
         .frame(frame(&theme))
@@ -923,7 +932,7 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                         });
                     }
                     ui.add_space(8.0);
-                    file_table(ui, j.id, &j.log, &mut filter, &mut follow, &theme);
+                    split_set |= file_table(ui, j.id, &j.log, &mut filter, &mut follow, &mut split, &theme);
                 });
             });
         });
@@ -931,6 +940,12 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
     app.jobs.selected = choose.or(app.jobs.selected);
     app.jobs.filter = filter;
     app.jobs.unfollow = !follow;
+    app.jobs.split = Some(split);
+    // Kept once the divider is let go.
+    if split_set {
+        app.settings.rest.insert(SPLIT.into(), f64::from(split).into());
+        app.save_soon();
+    }
     if clear {
         app.jobs.history.clear();
     }
@@ -1405,7 +1420,8 @@ fn eta(s: f64) -> String {
 /// A job's file list: filters (All, Failed, Skipped, Verified), the latest 2000 results in a
 /// table, how many there are and whether the job still runs.
 /// Every file of a job: waiting, on its way, or how it went.
-fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut usize, follow: &mut bool, theme: &super::theme::Theme) {
+/// True when the divider between the name columns has just been moved.
+fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut usize, follow: &mut bool, split: &mut f32, theme: &super::theme::Theme) -> bool {
     let log = log.borrow();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1438,13 +1454,28 @@ fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut u
     let mut t = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     t.set_clip_rect(inner);
     let (size_w, res_w) = (80.0, 170.0);
-    let cols = |r: egui::Rect| (r.min.x, r.min.x + 30.0, r.max.x - res_w - size_w, r.max.x - res_w);
+    // The two name columns share what the others leave, neither narrower than 80.
+    let names_w = (inner.width() - 30.0 - size_w - res_w).max(160.0);
+    let cut = |share: f32| (share * names_w).clamp(80.0, names_w - 80.0);
+    let mut file_w = cut(*split);
     let head = egui::Rect::from_min_size(inner.min, vec2(inner.width(), row_h));
     t.painter().rect_filled(head, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, theme.alt);
-    let (_, fx, sx, rx) = cols(head);
-    for (x, l) in [(fx, "File"), (sx, "Size"), (rx, "Result")] {
+    let handle = egui::Rect::from_center_size(pos2(head.min.x + 30.0 + file_w, head.center().y), vec2(10.0, row_h));
+    let grip = t.interact(handle, egui::Id::unique("file-list-split"), egui::Sense::drag());
+    if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+        *split = cut((at.x - head.min.x - 30.0) / names_w) / names_w;
+        file_w = cut(*split);
+    }
+    let hot = grip.hovered() || grip.dragged();
+    if hot {
+        t.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let cols = |r: egui::Rect| (r.min.x, r.min.x + 30.0, r.min.x + 30.0 + file_w, r.max.x - res_w - size_w, r.max.x - res_w);
+    let (_, fx, dx, sx, rx) = cols(head);
+    for (x, l) in [(fx, "File"), (dx, "Destination"), (sx, "Size"), (rx, "Result")] {
         t.painter().text(pos2(x + 8.0, head.center().y), egui::Align2::LEFT_CENTER, l, font.clone(), theme.muted);
     }
+    t.painter().vline(dx, head.shrink(4.0).y_range(), egui::Stroke::new(if hot { 2.0 } else { 1.0 }, if hot { theme.accent } else { theme.muted }));
     t.spacing_mut().item_spacing.y = 0.0;
     t.advance_cursor_after_rect(head);
     let mut area = egui::ScrollArea::vertical().id_salt(("job-files", id)).auto_shrink([false, false]);
@@ -1465,7 +1496,7 @@ fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut u
                 let tip = if f.dst.is_empty() { f.src.clone() } else { format!("{} → {}", f.src, f.dst) };
                 resp.on_hover_text(if f.hash.is_empty() { tip } else { format!("{tip}\n{}", f.hash) });
             }
-            let (ix, fx, sx, rx) = cols(rect);
+            let (ix, fx, dx, sx, rx) = cols(rect);
             let p = ui.painter_at(rect);
             let waiting = f.status.is_empty() && live.is_none();
             let text = if waiting || f.status == "skipped" || f.status == "complete" { theme.muted } else { theme.text };
@@ -1495,8 +1526,12 @@ fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut u
                     }
                 }
             };
-            let g = start_cut(ui, log.name(&f.src), font.clone(), text, sx - fx - 16.0);
+            let g = start_cut(ui, log.name(&f.src), font.clone(), text, dx - fx - 16.0);
             p.galley(pos2(fx + 8.0, rect.center().y - g.size().y / 2.0), g, text);
+            let to = going_to(&f.src, &f.dst);
+            let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), text).size().x <= sx - dx - 16.0;
+            let to = middle_cut("", &to, "", fits);
+            p.text(pos2(dx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, to, font.clone(), text);
             p.text(pos2(sx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::size(f.size), font.clone(), text);
             let (label, color) = match f.status.as_str() {
                 _ if f.error.is_empty() => (label.as_str(), text),
@@ -1518,6 +1553,17 @@ fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut u
     };
     ui.add_space(4.0);
     ui.label(RichText::new(note).size(11.5).color(theme.muted));
+    grip.drag_stopped()
+}
+
+/// What the "Destination" column says: the folder the file goes to, and its name there only if
+/// that is another one.
+fn going_to(src: &str, dst: &str) -> String {
+    let name = |p: &str| p.rsplit_once('/').map_or(p, |(_, n)| n).to_string();
+    match dst.rsplit_once('/') {
+        Some((folder, new)) if new == name(src) => fmt::tilde(if folder.is_empty() { "/" } else { folder }),
+        _ => fmt::tilde(dst),
+    }
 }
 
 /// A circle that fills clockwise from the top.
@@ -1561,10 +1607,18 @@ mod tests {
     }
 
     #[test]
+    fn the_destination_is_the_folder_unless_the_name_changes() {
+        assert_eq!(super::going_to("/s/a/x.txt", "/mnt/b/a/x.txt"), "/mnt/b/a");
+        assert_eq!(super::going_to("/s/x.txt", "/x.txt"), "/");
+        assert_eq!(super::going_to("/s/x.txt", "/mnt/x (2).txt"), "/mnt/x (2).txt");
+        assert_eq!(super::going_to("/s/x.txt", ""), "");
+    }
+
+    #[test]
     fn listed_names_leave_out_the_folder_they_share() {
         let mut log = FileLog::default();
         for f in ["/s/a/x", "/s/a/y", "/s/b"] {
-            log.plan(f.into(), 1);
+            log.plan(f.into(), 1, String::new());
         }
         assert_eq!((log.name("/s/a/x"), log.name("/s/b"), log.name("/elsewhere")), ("a/x", "b", "/elsewhere"));
     }
@@ -1584,7 +1638,7 @@ mod tests {
     fn results_fill_in_the_listed_files() {
         let mut log = FileLog::default();
         for f in ["/s/a", "/s/dir/b", "/s/dir/c"] {
-            log.plan(f.into(), 1);
+            log.plan(f.into(), 1, String::new());
         }
         log.result(result("/s/a", "verified"));
         log.result(result("/s/dir", "done")); // a folder renamed into place

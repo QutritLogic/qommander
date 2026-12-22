@@ -337,6 +337,8 @@ Copies run in the background, so you can keep working meanwhile.
   move lists all its files as soon as they are counted, each waiting, on its way (with how far it is), done,
   skipped, failed or verified. #ui[Follow] keeps the file being copied in view; scrolling turns it off.
   #ui[Failed], #ui[Skipped] and #ui[Verified] show only those.
+- #ui[Destination] is the folder each file goes to. Drag the line before it to give one of #ui[File] and
+  #ui[Destination] more room; a long name or path is cut short, and pointing at the row shows both in full.
 - A finished job shows how long it ran, its average speed and its speed graph. After a verified copy or move
   to a drive of this computer, #ui[Save checksums] writes a checksum file of the verified files in the folder
   they are in, from the hashes the copy made (#link(<checksums>)[Checksums] tells how to check it later). A
