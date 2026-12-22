@@ -116,8 +116,12 @@ pub struct Progress<'a> {
     /// Seconds this job has run so far: the clock for its speed. The window may read these
     /// reports long after they were sent (it doesn't draw while hidden).
     ran: f64,
-    /// `done_bytes` and `verified_bytes` less the files left as they were, for the speed.
-    moved: u64,
+    /// Of `ran`, the seconds spent reading back to verify.
+    #[serde(rename = "checkSecs")]
+    check_secs: f64,
+    /// `done_bytes` and `verified_bytes` less the files left as they were, for the speeds.
+    copied: u64,
+    checked: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -136,9 +140,13 @@ pub struct Done {
     failed: Vec<FileEvent>,
     /// The folders on this computer's drives that files arrived in.
     to: Vec<PathBuf>,
-    /// Time spent copying and checking (not counting, queued or paused), and the bytes that took.
+    /// Time spent copying and checking (not counting, queued or paused); of it, the checking;
+    /// and the bytes each took.
     secs: f64,
-    moved: u64,
+    #[serde(rename = "checkSecs")]
+    check_secs: f64,
+    copied: u64,
+    checked: u64,
 }
 
 impl Done {
@@ -157,7 +165,9 @@ impl Done {
             verified: 0,
             to: Vec::new(),
             secs: 0.0,
-            moved: 0,
+            check_secs: 0.0,
+            copied: 0,
+            checked: 0,
             failed: vec![FileEvent { src: String::new(), dst: String::new(), status: "failed", size: 0, error: Some(why), hash: None }],
         }
     }
@@ -177,7 +187,9 @@ impl From<&Transfer> for Done {
             verified: t.verified,
             failed: t.failed.clone(),
             secs: (t.ran + t.ran_from.map_or(Duration::ZERO, |f| f.elapsed())).as_secs_f64(),
-            moved: t.moved_bytes(t.done_bytes),
+            check_secs: (t.checking + t.ran_from.filter(|_| t.phase == "verifying").map_or(Duration::ZERO, |f| f.elapsed())).as_secs_f64(),
+            copied: t.copied_checked(t.done_bytes).0,
+            checked: t.copied_checked(t.done_bytes).1,
         }
     }
 }
@@ -233,8 +245,11 @@ pub struct Transfer {
     /// Running time so far, and since when if running now.
     ran: Duration,
     ran_from: Option<Instant>,
+    checking: Duration,
+    /// Of `untouched_bytes`, those on the verification's side.
+    untouched_checked: u64,
     /// What counts as done but was never read or written (files left as they were), in the
-    /// units of `moved_bytes`: with verification a file is read twice.
+    /// units of bytes read and written: with verification a file is read twice.
     untouched_bytes: u64,
     measured: bool,
     /// What each source holds, from `measure`, for the free-space check.
@@ -513,6 +528,8 @@ impl Transfer {
             set_aside: None,
             ran: Duration::ZERO,
             ran_from: None,
+            checking: Duration::ZERO,
+            untouched_checked: 0,
             untouched_bytes: 0,
             measured: false,
             sizes: Vec::new(),
@@ -573,7 +590,7 @@ impl Transfer {
 
     /// Progress of checking files against their checksums outside the engine.
     pub(crate) fn verify_step(&mut self, current: &str, verified_bytes: u64) -> bool {
-        self.phase = "verifying";
+        self.set_phase("verifying");
         self.current = current.to_string();
         self.verified_bytes = verified_bytes;
         self.emit(false);
@@ -649,7 +666,7 @@ impl Transfer {
             self.ctl.wait_unpaused();
             self.state = "running";
         }
-        self.phase = phase;
+        self.set_phase(phase);
         self.state = "running";
         if self.current != current {
             self.current = current.to_string();
@@ -685,7 +702,8 @@ impl Transfer {
 
     /// Starts the copy part of an extraction over: files are moved from the scratch folder.
     pub fn restart_counts(&mut self) {
-        (self.done_bytes, self.phase) = (self.bytes_before, "copying");
+        self.done_bytes = self.bytes_before;
+        self.set_phase("copying");
     }
 
     fn cancelled(&self) -> bool {
@@ -714,15 +732,33 @@ impl Transfer {
         if self.verify.is_some() { 2 } else { 1 }
     }
 
-    /// Bytes read and written so far: what counts as done, less the files left as they were.
-    fn moved_bytes(&self, done: u64) -> u64 {
-        (done + self.verified_bytes).saturating_sub(self.untouched_bytes)
+    /// Leaves a file's bytes, done without being read, out of the speeds.
+    fn leave_out(&mut self, len: u64) {
+        self.untouched_bytes += len * self.passes();
+        self.untouched_checked += len * (self.passes() - 1);
+    }
+
+    /// Bytes copied and bytes read back to verify: what counts as done, less what was left as
+    /// it was.
+    fn copied_checked(&self, done: u64) -> (u64, u64) {
+        let copied = done.saturating_sub(self.untouched_bytes - self.untouched_checked);
+        (copied, self.verified_bytes.saturating_sub(self.untouched_checked))
+    }
+
+    fn set_phase(&mut self, phase: &'static str) {
+        // The time so far belongs to the phase ending.
+        self.clock();
+        self.phase = phase;
     }
 
     /// Adds the time since the last report to the job's running time, if it was running then.
     fn clock(&mut self) {
         if let Some(t) = self.ran_from.take() {
-            self.ran += t.elapsed();
+            let spent = t.elapsed();
+            self.ran += spent;
+            if self.phase == "verifying" {
+                self.checking += spent;
+            }
         }
         if self.state == "running" {
             self.ran_from = Some(Instant::now());
@@ -743,7 +779,9 @@ impl Transfer {
         }
         let p = Progress {
             ran: self.ran.as_secs_f64(),
-            moved: self.moved_bytes(if self.label == Some("extract") { self.bytes_shown } else { self.done_bytes }),
+            check_secs: self.checking.as_secs_f64(),
+            copied: self.copied_checked(if self.label == Some("extract") { self.bytes_shown } else { self.done_bytes }).0,
+            checked: self.copied_checked(self.done_bytes).1,
             id: self.id,
             op: self.op_name(),
             state: self.state,
@@ -1091,9 +1129,9 @@ impl Transfer {
         // Also after a cancel: what arrived is at the destination, so the source of it goes,
         // and moving again later only has the rest left to do.
         if self.op == Op::Move {
-            self.phase = "removing";
+            self.set_phase("removing");
             self.remove_arrived(src);
-            self.phase = "copying";
+            self.set_phase("copying");
             self.emit(true);
             self.arrived.clear();
             self.arrived_in.clear();
@@ -1114,6 +1152,8 @@ impl Transfer {
         }
         self.done_bytes += b;
         self.verified_bytes += if self.verify.is_some() { b } else { 0 };
+        // Renamed into place: nothing was read.
+        self.leave_out(b);
         self.done_files += n;
         self.moved.insert(src.to_path_buf());
         self.record(src, target, "done", b, None);
@@ -1432,14 +1472,14 @@ impl Transfer {
             Ok(Target::Write(d, o)) => (d, o),
             Ok(Target::Skip) => {
                 self.skipped += 1;
-                self.untouched_bytes += len * self.passes();
+                self.leave_out(len);
                 self.record(src, dst, "skipped", len, None);
                 settle(self);
                 return Ok(());
             }
             Ok(Target::Complete) => {
                 self.arrived_as.insert(src.to_path_buf(), (meta.len, meta.mtime));
-                self.untouched_bytes += len * self.passes();
+                self.leave_out(len);
                 self.complete += 1;
                 self.record(src, dst, "complete", len, None);
                 settle(self);
@@ -1552,7 +1592,7 @@ impl Transfer {
                 }
             }
         }
-        self.phase = "copying";
+        self.set_phase("copying");
         self.file = None;
         settle(self);
         Ok(())
@@ -1569,6 +1609,9 @@ impl Transfer {
         // What had been read and written of it did take time.
         let moved = (self.done_bytes - base.0) + (self.verified_bytes - base.1);
         self.untouched_bytes += (len * self.passes()).saturating_sub(moved);
+        if self.verify.is_some() {
+            self.untouched_checked += len.saturating_sub(self.verified_bytes - base.1);
+        }
         self.record(src, dst, "skipped", len, Some(Skipped.to_string()));
     }
 
@@ -1590,10 +1633,10 @@ impl Transfer {
     }
 
     fn copy_and_verify(&mut self, src: &Path, dst: &Path, meta: &Meta, offset: u64) -> io::Result<bool> {
-        self.phase = "copying";
+        self.set_phase("copying");
         let streamed = self.copy_file(src, dst, meta, offset)?;
         let Some(algo) = self.verify else { return Ok(false) };
-        self.phase = "verifying";
+        self.set_phase("verifying");
         let expected = match streamed {
             Some(d) => d,
             None => self.hash_file(src, algo, false)?,
@@ -1873,8 +1916,9 @@ mod tests {
             tr.run(vec![(t.0.join("src/d"), None)], t.0.join("dst"));
             let r = Done::from(&tr);
             assert_eq!((r.skipped, r.failed.len()), (1, 0), "{op:?} {verify:?}");
-            // "a" and "c" were moved; nothing of "big" was.
-            assert_eq!(r.moved, 6 * if verify.is_some() { 2 } else { 1 }, "{op:?} {verify:?}");
+            // "a" and "c" were copied, nothing of "big" was; a move on one disk only renames.
+            let bytes = if op == Op::Move { 0 } else { 6 };
+            assert_eq!((r.copied, r.checked), (bytes, if verify.is_some() { bytes } else { 0 }), "{op:?} {verify:?}");
             assert_eq!([t.read("dst/d/a"), t.read("dst/d/big"), t.read("dst/d/c")], ["new", "old", "new"]);
             assert_eq!(fs::read_dir(t.0.join("dst/d")).unwrap().count(), 3, "no part file left");
             // A move keeps the original of what it didn't take.

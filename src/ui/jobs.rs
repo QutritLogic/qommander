@@ -35,8 +35,10 @@ pub struct Job {
     verify_name: String,
     failed: u64,
     started: Instant,
-    /// (seconds run, bytes) samples for the speed, over the last 5 s.
+    /// (seconds spent at it, bytes) samples for the speeds of copying and of reading back to
+    /// verify, over the last 5 s of each.
     samples: Vec<(f64, u64)>,
+    check_samples: Vec<(f64, u64)>,
     speeds: SpeedHistory,
     last_point: Option<f64>,
     paused: bool,
@@ -227,9 +229,11 @@ struct Past {
     job: Job,
     /// What it did, in a line.
     what: String,
-    /// Running time and the bytes moved in it.
+    /// Running time; of it, the verifying; and the bytes copied and read back.
     secs: f64,
-    moved: u64,
+    check_secs: f64,
+    copied: u64,
+    checked: u64,
     /// How its files were verified, if a checksum file can say so.
     sum: Option<Sum>,
     /// The checksum file saved from it.
@@ -242,12 +246,25 @@ impl Past {
         rows.iter().filter(|r| r.status == "verified" && !r.hash.is_empty() && r.dst.starts_with('/')).map(|r| (r.dst.as_str(), r.hash.as_str())).collect()
     }
 
+    /// Bytes a second while copying, if it copied anything that took measurable time.
+    fn copy_rate(&self) -> Option<f64> {
+        let secs = self.secs - self.check_secs;
+        (self.copied > 0 && secs > 0.01).then(|| self.copied as f64 / secs)
+    }
+
     fn took(&self) -> String {
         if self.secs < 1.0 {
             return "Took under a second".to_string();
         }
-        let rate = fmt::size((self.moved as f64 / self.secs) as u64);
-        format!("Took {} · average {rate}/s", eta(self.secs))
+        let mut line = format!("Took {}", eta(self.secs));
+        if let Some(rate) = self.copy_rate() {
+            line.push_str(&format!(" · copied at {}/s", fmt::size(rate as u64)));
+        }
+        if self.checked > 0 {
+            let time = if self.check_secs < 1.0 { "under a second".to_string() } else { eta(self.check_secs) };
+            line.push_str(&format!(" · verified in {time}"));
+        }
+        line
     }
 }
 
@@ -403,6 +420,7 @@ impl JobList {
             failed: 0,
             started: Instant::now(),
             samples: Vec::new(),
+            check_samples: Vec::new(),
             speeds: SpeedHistory::default(),
             last_point: None,
             paused: false,
@@ -511,16 +529,16 @@ impl JobList {
             log.current = p["file"].as_array().and_then(|f| Some((*log.index.get(f[0].as_str()?)?, f[1].as_u64()?, f[2].as_u64()?)));
             log.trim();
         }
-        // Speed counts copying and verification reads alike, over a 5 s window.
-        // The job's own clock, not ours: reports can arrive in a heap.
-        let now = p["ran"].as_f64().unwrap_or(0.0);
+        // Copying and reading back to verify each have their own clock and speed. The job's
+        // clocks, not ours: reports can arrive in a heap.
+        let secs = |k: &str| p[k].as_f64().unwrap_or(0.0);
+        let now = secs("ran") - secs("checkSecs");
         if j.state == "running" {
-            j.samples.push((now, n("moved")));
-            while j.samples.len() > 2 && now - j.samples[0].0 > 5.0 {
-                j.samples.remove(0);
-            }
+            sample(&mut j.samples, now, n("copied"));
+            sample(&mut j.check_samples, secs("checkSecs"), n("checked"));
         } else {
             j.samples.clear();
+            j.check_samples.clear();
         }
         if j.state != "running" {
             // Time spent paused or waiting isn't part of the graph.
@@ -598,17 +616,43 @@ impl JobList {
                 Some("blake3") => Some(Sum::Blake3),
                 _ => None,
             };
-            let secs = d["secs"].as_f64().unwrap_or(0.0);
-            let moved = d["moved"].as_u64().unwrap_or(0);
-            self.history.insert(0, Past { job: j, what, secs, moved, sum, saved: None });
+            let f = |k: &str| d[k].as_f64().unwrap_or(0.0);
+            let n = |k: &str| d[k].as_u64().unwrap_or(0);
+            let past = Past { job: j, what, secs: f("secs"), check_secs: f("checkSecs"), copied: n("copied"), checked: n("checked"), sum, saved: None };
+            self.history.insert(0, past);
             self.history.truncate(HISTORY_KEPT);
         }
         Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d["verify"].clone(), pairs })
     }
 }
 
-fn speed(j: &Job) -> Option<f64> {
-    let (a, b) = (j.samples.first()?, j.samples.last()?);
+/// Takes a reading, if the clock it goes by has moved, and drops those over 5 s old.
+fn sample(samples: &mut Vec<(f64, u64)>, at: f64, bytes: u64) {
+    if at <= 0.0 || samples.last().is_some_and(|s| at <= s.0) {
+        return;
+    }
+    samples.push((at, bytes));
+    while samples.len() > 2 && at - samples[0].0 > 5.0 {
+        samples.remove(0);
+    }
+}
+
+/// Seconds left, from what is still to copy and to verify and the speed of each; until one of
+/// the two has been measured, the other's stands in.
+fn time_left(copy: (u64, Option<f64>), check: (u64, Option<f64>)) -> Option<f64> {
+    let rate = |r: Option<f64>| r.filter(|r| *r > 0.0);
+    let (c, k) = (rate(copy.1).or(rate(check.1))?, rate(check.1).or(rate(copy.1))?);
+    Some(copy.0 as f64 / c + check.0 as f64 / k)
+}
+
+/// Bytes a job still has to copy, and to read back.
+fn left(j: &Job) -> (u64, u64) {
+    let check = if j.verify { j.total_bytes.saturating_sub(j.verified_bytes) } else { 0 };
+    (j.total_bytes.saturating_sub(j.done_bytes), check)
+}
+
+fn speed(samples: &[(f64, u64)]) -> Option<f64> {
+    let (a, b) = (samples.first()?, samples.last()?);
     let dt = b.0 - a.0;
     (dt > 0.5).then(|| (b.1.saturating_sub(a.1)) as f64 / dt)
 }
@@ -732,7 +776,11 @@ fn draw_card(app: &mut App, ctx: &egui::Context, music_top: Option<f32>, actions
     // Paused when nothing runs for the user's pausing.
     let paused = all.iter().all(|j| j.paused || jobs.is_waiting(j.id));
     let (done, total) = overall(all);
-    let rate: f64 = all.iter().filter_map(speed).sum();
+    let verifying = |j: &&Job| j.phase == "verifying";
+    let copy_rate: f64 = all.iter().filter_map(|j| speed(&j.samples)).sum();
+    let check_rate: f64 = all.iter().filter_map(|j| speed(&j.check_samples)).sum();
+    // The speed shown is of what is being done now.
+    let rate: f64 = all.iter().filter_map(|j| speed(if verifying(&j) { &j.check_samples } else { &j.samples })).sum();
     let mut line = Vec::new();
     if total > 0 {
         line.push(format!("{}%", (done * 100).checked_div(total).unwrap_or(0)));
@@ -744,7 +792,10 @@ fn draw_card(app: &mut App, ctx: &egui::Context, music_top: Option<f32>, actions
         line.push("paused".to_string());
     } else if rate > 0.0 {
         line.push(format!("{}/s", fmt::size(rate as u64)));
-        line.push(format!("{} left", eta(total.saturating_sub(done) as f64 / rate)));
+        let (copy, check) = all.iter().map(left).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        if let Some(s) = time_left((copy, Some(copy_rate)), (check, Some(check_rate))) {
+            line.push(format!("{} left", eta(s)));
+        }
     } else if all.iter().any(|j| j.state == "scanning") {
         line.push("counting files…".to_string());
     }
@@ -928,7 +979,7 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                         if past.secs >= 1.0 && j.speeds.points.len() >= 2 {
                             ui.add_space(6.0);
                             let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), egui::Sense::hover());
-                            graph(ui.painter(), g, &j.speeds, Some(past.moved as f64 / past.secs), &theme);
+                            graph(ui.painter(), g, &j.speeds, past.copy_rate(), &theme);
                         }
                         if past.sum.is_some() && j.log.borrow().counts[2] > 0 {
                             ui.add_space(6.0);
@@ -1441,7 +1492,10 @@ fn row(ui: &mut egui::Ui, j: &Job, selected: bool, can_start: bool, theme: &supe
         }
         c
     };
-    let sp = speed(j).filter(|s| *s > 0.0).map(|s| format!("{}/s · {} left", fmt::size(s as u64), eta(total.saturating_sub(done) as f64 / s)));
+    let (copy, check) = left(j);
+    let time = time_left((copy, speed(&j.samples)), (check, speed(&j.check_samples)));
+    let now = speed(if j.phase == "verifying" { &j.check_samples } else { &j.samples });
+    let sp = now.filter(|s| *s > 0.0).zip(time).map(|(s, t)| format!("{}/s · {} left", fmt::size(s as u64), eta(t)));
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), egui::Sense::hover());
     let small = egui::FontId::proportional(11.5);
     ui.painter().text(pos2(line.min.x, line.center().y), egui::Align2::LEFT_CENTER, counts, small.clone(), theme.muted);
@@ -1488,7 +1542,7 @@ fn graph(p: &egui::Painter, r: egui::Rect, speeds: &SpeedHistory, average: Optio
     }
     p.add(mesh);
     p.add(egui::epaint::PathShape::line(line, egui::epaint::PathStroke::new(1.5, theme.accent)));
-    // A finished job gives its own: all it moved over all the time it ran.
+    // A finished job gives its own: all it copied over all the time it copied.
     let average = average.unwrap_or_else(|| v.iter().sum::<f64>() / v.len() as f64);
     let at = y(average).round() + 0.5;
     p.line_segment([pos2(r.min.x, at), pos2(r.max.x, at)], egui::Stroke::new(1.0, theme.muted));
@@ -1732,6 +1786,23 @@ mod tests {
     }
 
     #[test]
+    fn verifying_does_not_count_in_the_copy_speed() {
+        let mut list = super::JobList::default();
+        // 4 s of copying at 1000 B/s, then 1 s of reading back at 50 000 B/s.
+        for i in 1..=50u64 {
+            let (copying, checking) = (i.min(40), i.saturating_sub(40));
+            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "checkSecs": checking as f64 / 10.0,
+                "copied": copying * 100, "checked": checking * 5000, "totalBytes": 100_000}));
+        }
+        let j = &list.jobs[0];
+        assert!((super::speed(&j.samples).unwrap() - 1000.0).abs() < 1.0);
+        assert!((super::speed(&j.check_samples).unwrap() - 50_000.0).abs() < 1.0);
+        assert!(j.speeds.points.iter().all(|v| (v - 1000.0).abs() < 1.0), "{:?}", j.speeds.points);
+        assert_eq!(super::time_left((2000, Some(1000.0)), (100_000, Some(50_000.0))), Some(4.0));
+        assert_eq!(super::time_left((2000, Some(1000.0)), (3000, None)), Some(5.0));
+    }
+
+    #[test]
     fn the_folders_a_job_is_between() {
         let mut log = FileLog::default();
         log.plan("/usb/dev/a/x".into(), 1, "/home/me/test/dev/a/x".into());
@@ -1756,7 +1827,7 @@ mod tests {
         let mut list = super::JobList::default();
         // Ten seconds of a steady copy, all read at once, as after the window was hidden.
         for i in 0..=100u64 {
-            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "moved": i * 1000, "totalBytes": 100_000}));
+            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "copied": i * 1000, "totalBytes": 100_000}));
         }
         let points = &list.jobs[0].speeds.points;
         assert!(points.len() >= 38 && points.iter().all(|v| (v - 10_000.0).abs() < 1.0), "{points:?}");

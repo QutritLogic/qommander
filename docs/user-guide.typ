@@ -345,7 +345,9 @@ Copies run in the background, so you can keep working meanwhile.
   drive, #ui[Eject] with its name is offered too. It's for these transfers only. Nothing is done if any of them failed or was
   cancelled. Before suspending or shutting down, a minute is counted down with #ui[Cancel]; it doesn't
   shut down or suspend while the recorder is recording.
-- A finished job shows how long it ran, its average speed and its speed graph. After a verified copy or move
+- A finished job shows how long it ran, how fast it copied, how long verifying took, and the graph of
+  the copying speed. Reading back to verify is measured by itself: it isn't in the graph or the average.
+  After a verified copy or move
   to a drive of this computer, #ui[Save checksums] writes a checksum file of the verified files in the folder
   they are in, from the hashes the copy made (#link(<checksums>)[Checksums] tells how to check it later). A
   copy verified with xxHash3 gives an XXH128 file.
