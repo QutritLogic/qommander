@@ -9,7 +9,7 @@ use crate::fsops::expand;
 use crate::hash::Algo;
 use crate::sftp;
 use crate::vfs::Fs;
-use crate::transfer::{Conflict, Done, Op, Progress, Transfer};
+use crate::transfer::{Clash, Conflict, Done, Op, Progress, Transfer};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
@@ -22,12 +22,53 @@ use crate::bus::{AppHandle, Emitter, Manager, State};
 
 /// Cancel and pause flags for one job. The condvar wakes a paused (or retry-sleeping)
 /// worker when it is resumed or cancelled.
+/// The rule for every file already there, and other rules for some of those asked about (by
+/// their place in the list).
+#[derive(Debug, Clone)]
+pub struct Answer {
+    pub all: Conflict,
+    pub each: Vec<(usize, Conflict)>,
+}
+
+/// What the window is told when a job asks.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Question {
+    id: u64,
+    total: u64,
+    clashes: Vec<Clash>,
+}
+
+/// Between counting and taking its turn: a job set to ask waits for the answer, out of the
+/// others' way.
+fn ask_first(app: &AppHandle, t: &mut Transfer, ctl: &Control, id: u64, work: &[(PathBuf, Option<PathBuf>)], dest: &Path) {
+    if !t.asks() {
+        return;
+    }
+    let (clashes, total) = t.clashes(work, dest);
+    if total == 0 {
+        // What turns up later is left alone.
+        t.answer(Conflict::Skip, &[]);
+        return;
+    }
+    let jobs = app.state::<Jobs>();
+    jobs.set_asking(id, true);
+    t.announce("asking");
+    let _ = app.emit("job-ask", Question { id, total, clashes });
+    if let Some(a) = ctl.wait_answer() {
+        t.answer(a.all, &a.each);
+    }
+    jobs.set_asking(id, false);
+}
+
 #[derive(Default)]
 pub struct Control {
     cancel: AtomicBool,
     paused: AtomicBool,
     /// Put on hold by the queue: another job was moved ahead of it. Stops like a pause.
     held: AtomicBool,
+    /// What to do with files already there, once the user has said.
+    answer: Mutex<Option<Answer>>,
     lock: Mutex<()>,
     cv: Condvar,
 }
@@ -60,6 +101,26 @@ impl Control {
         self.cv.notify_all();
     }
 
+    fn set_answer(&self, answer: Answer) {
+        let _g = self.lock.lock().unwrap();
+        *self.answer.lock().unwrap() = Some(answer);
+        self.cv.notify_all();
+    }
+
+    /// Waits for the answer; None if cancelled first.
+    fn wait_answer(&self) -> Option<Answer> {
+        let mut g = self.lock.lock().unwrap();
+        loop {
+            if self.cancelled() {
+                return None;
+            }
+            if let Some(a) = self.answer.lock().unwrap().take() {
+                return Some(a);
+            }
+            g = self.cv.wait(g).unwrap();
+        }
+    }
+
     pub fn wait_unpaused(&self) {
         let mut g = self.lock.lock().unwrap();
         while self.is_paused() && !self.cancelled() {
@@ -86,6 +147,8 @@ struct Entry {
     claim: Option<Claim>,
     /// Was running, and waits for its turn again.
     held: bool,
+    /// Waits for the user's answer: nothing waits behind it meanwhile.
+    asking: bool,
     /// Never started early or put on hold (Proton Drive's jobs).
     in_turn_only: bool,
 }
@@ -160,7 +223,7 @@ impl Queue {
         let shares = |e: &Entry| e.devices.iter().any(|d| me.devices.contains(d));
         let pos = self.order.iter().position(|&o| o == id).unwrap();
         let taken = self.entries.iter().any(|(&o, e)| o != id && e.running && shares(e))
-            || self.order[..pos].iter().any(|o| !self.entries[o].running && shares(&self.entries[o]));
+            || self.order[..pos].iter().any(|o| !self.entries[o].running && !self.entries[o].asking && shares(&self.entries[o]));
         taken && !(me.forced && !self.clashes(id))
     }
 
@@ -228,7 +291,7 @@ impl Jobs {
         let ctl = Arc::new(Control::default());
         let mut q = self.queue.lock().unwrap();
         q.order.push(id);
-        q.entries.insert(id, Entry { ctl: ctl.clone(), devices, running: false, held: false, forced: false, claim: None, in_turn_only: false });
+        q.entries.insert(id, Entry { ctl: ctl.clone(), devices, running: false, held: false, forced: false, asking: false, claim: None, in_turn_only: false });
         (id, ctl)
     }
 
@@ -255,6 +318,20 @@ impl Jobs {
 
     fn control(&self, id: u64) -> Option<Arc<Control>> {
         self.queue.lock().unwrap().entries.get(&id).map(|e| e.ctl.clone())
+    }
+
+    fn set_asking(&self, id: u64, asking: bool) {
+        if let Some(e) = self.queue.lock().unwrap().entries.get_mut(&id) {
+            e.asking = asking;
+        }
+        self.cv.notify_all();
+    }
+
+    /// The user's answer to job `id`'s question.
+    pub fn answer(&self, id: u64, answer: Answer) {
+        if let Some(ctl) = self.control(id) {
+            ctl.set_answer(answer);
+        }
     }
 
     fn set_claim(&self, id: u64, claim: Claim) {
@@ -412,9 +489,10 @@ pub fn start_transfer(
         let on_progress = Box::new(move |p: &Progress| {
             let _ = progress_app.emit("job-progress", p);
         });
-        let mut t = Transfer::new(id, op, conflict, verify, ctl, on_progress);
+        let mut t = Transfer::new(id, op, conflict, verify, ctl.clone(), on_progress);
         t.list_files();
         t.measure(&work);
+        ask_first(&app, &mut t, &ctl, id, &work, &dest);
         t.announce("queued");
         app.state::<Jobs>().wait_turn(id);
         t.run(work, dest);
@@ -558,7 +636,7 @@ fn spawn_remote(
         let on_progress = Box::new(move |p: &Progress| {
             let _ = progress_app.emit("job-progress", p);
         });
-        let mut t = Transfer::new(id, op, conflict, verify, ctl, on_progress);
+        let mut t = Transfer::new(id, op, conflict, verify, ctl.clone(), on_progress);
         // Connect (or reconnect) now; the panel showing the server was connected moments ago.
         let fs_for = |site: &Option<sftp::Site>| -> Result<(Fs, Option<Arc<sftp::Conn>>), String> {
             match site {
@@ -593,6 +671,7 @@ fn spawn_remote(
         t.set_fs(src_fs, dst_fs);
         t.list_files();
         t.measure(&work);
+        ask_first(&app, &mut t, &ctl, id, &work, &dest);
         t.announce("queued");
         app.state::<Jobs>().wait_turn(id);
         // The connection may have dropped while the job waited its turn.
@@ -896,6 +975,27 @@ mod tests {
         jobs.wait_turn(a);
         assert!(jobs.reorder(b, -1).is_err());
         assert!(!ctl.is_paused() && jobs.is_waiting(b));
+    }
+
+    #[test]
+    fn a_job_waiting_for_an_answer_blocks_nobody() {
+        let jobs = Jobs::default();
+        let (asking, ctl) = jobs.register(vec![1]);
+        let (next, _) = jobs.register(vec![1]);
+        jobs.set_asking(asking, true);
+        jobs.wait_turn(next); // would hang if the one ahead still counted
+        let waiter = std::thread::spawn(move || ctl.wait_answer().map(|a| a.all));
+        jobs.answer(asking, Answer { all: Conflict::Older, each: Vec::new() });
+        assert_eq!(waiter.join().unwrap(), Some(Conflict::Older));
+    }
+
+    #[test]
+    fn cancelling_ends_the_question() {
+        let ctl = Arc::new(Control::default());
+        let c = ctl.clone();
+        let waiter = std::thread::spawn(move || c.wait_answer().is_none());
+        ctl.cancel();
+        assert!(waiter.join().unwrap());
     }
 
     #[test]

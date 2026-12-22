@@ -40,12 +40,24 @@ fn message(done: &Value) -> Option<(String, String)> {
     Some((title, format!("{files} file{} in {}:{:02}", if files == 1 { "" } else { "s" }, s / 60, s % 60)))
 }
 
+/// A job waits for an answer about files already there.
+pub fn job_asks(question: &Value) {
+    let n = question["total"].as_u64().unwrap_or(0);
+    let files = if n == 1 { "1 file is".to_string() } else { format!("{n} files are") };
+    send("A copy is waiting for you".to_string(), format!("{files} already there."));
+}
+
 /// Called for every finished job, from the job's thread's side: the window may not be drawing.
 pub fn job_done(done: &Value) {
+    if let Some((title, body)) = message(done) {
+        send(title, body);
+    }
+}
+
+fn send(title: String, body: String) {
     if FOCUSED.load(Relaxed) {
         return;
     }
-    let Some((title, body)) = message(done) else { return };
     std::thread::spawn(move || {
         // No session bus or nobody to show it: nothing to do about either.
         let Ok(conn) = zbus::blocking::Connection::session() else { return };

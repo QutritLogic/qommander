@@ -308,11 +308,15 @@ other compressed tarballs count as one extension, there and in the Ext column.
 
 #shot("copy-dialog.jpg", [The copy dialog: where to, what to do with existing files, and verification.], width: 80%)
 
-/ When a file already exists: #ui[Overwrite older] replaces it only if the source is newer;
-  #ui[Skip existing] and #ui[Overwrite all] do what they say; #ui[Keep both] gives the new copy a numbered
-  name. #ui[Resume] skips files
-  that are already complete and continues partial ones, for example after a crash or an unplugged drive; it
-  first checks that the partial data matches the source as it is now (files up to 1 MB just start over).
+/ When a file already exists: #ui[Ask if files exist] looks once the files are counted: if any are there
+  already, the Transfers window lists them with the size and date of both, and you choose a rule for all of
+  them and, where you like, another for single files. Other jobs go on meanwhile. #ui[Overwrite older]
+  replaces a file only if the source is newer; #ui[Replace if size or date differs] leaves those that match
+  in both; #ui[Skip existing] and #ui[Overwrite all] do what they say. #ui[Keep both] gives a numbered name to
+  the new copy, or to the file that was there. #ui[Resume] skips files that are already complete and continues
+  partial ones, for example after a crash or an unplugged drive; it first checks that the partial data matches
+  the source as it is now (files up to 1 MB just start over). Unpacking and Proton Drive can't ask: they skip
+  what is there.
 / Verify after copying: #ui[Off], #ui[xxHash3] (fast), #ui[SHA-256] or #ui[BLAKE3]. Each copy is flushed to
   the disk, dropped from the memory cache and read back, and its checksum is compared with the source's. The
   source is hashed while it's copied, so it's read only once. That waiting and reading back takes time: to a
@@ -834,8 +838,8 @@ rename, and move things to Drive's trash. It works through Proton's own command-
 - *Verify after copying* compares each file with the SHA-1 checksum Proton Drive keeps of it. No second
   download is needed.
 - *When a file already exists on Drive*, an upload adds a new revision (Drive keeps the old one, under
-  #ui[Version history] on the website), skips it, or keeps both under a new name. A file with the same content
-  is never uploaded again. Downloads offer the usual choices.
+  #ui[Version history] on the website), skips it, or keeps both under a new name (the new one is renamed). A
+  file with the same content is never uploaded again. Downloads offer the usual choices, except asking.
 - *Moving* from Drive puts the originals in Drive's trash once they have arrived here. Moving to Drive removes
   the originals here only once Drive has them.
 - *Deleting* (#key("F8")) moves files to Drive's trash, where they can be restored on the Proton Drive website.

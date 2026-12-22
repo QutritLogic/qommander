@@ -178,7 +178,8 @@ fn tally(
                     let replaced = if old.is_file { vol.on_disk(old.len) } else { 0 };
                     match conflict {
                         Conflict::Skip => 0,
-                        Conflict::Rename => new,
+                        Conflict::Rename | Conflict::RenameOld => new,
+                        Conflict::Different if old.is_file && old.len == m.len && old.mtime == m.mtime => 0,
                         Conflict::Older if old.mtime >= m.mtime => 0,
                         Conflict::Resume if old.is_file && old.len == m.len => 0,
                         _ => new - replaced,
