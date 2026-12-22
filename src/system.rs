@@ -240,7 +240,8 @@ fn parent<'a>(blocks: &'a [Block], b: &Block) -> Option<&'a Block> {
 fn is_removable(blocks: &[Block], device: &str) -> bool {
     let mut cur = blocks.iter().find(|b| b.path == device);
     while let Some(b) = cur {
-        if b.rm || b.hotplug {
+        // Many USB disks say neither.
+        if b.rm || b.hotplug || b.tran.as_deref() == Some("usb") {
             return true;
         }
         cur = parent(blocks, b);

@@ -581,6 +581,11 @@ impl Drop for Session {
 pub struct Recorder(Mutex<Option<Session>>);
 
 impl Recorder {
+    /// Whether a recording is being made (paused too).
+    pub fn recording(&self) -> bool {
+        self.0.lock().unwrap().as_ref().is_some_and(|s| s.shared.mode.load(Ordering::SeqCst) != IDLE)
+    }
+
     /// Closes the recorder, finishing a recording that is still running (at exit).
     pub fn shut(&self) {
         drop(self.0.lock().unwrap().take());

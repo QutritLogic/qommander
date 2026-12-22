@@ -339,6 +339,11 @@ Copies run in the background, so you can keep working meanwhile.
   #ui[Failed], #ui[Skipped] and #ui[Verified] show only those.
 - #ui[Destination] is the folder each file goes to. Drag the line before it to give one of #ui[File] and
   #ui[Destination] more room; a long name or path is cut short, and pointing at the row shows both in full.
+- While transfers are unfinished, #ui[When done] in the window says what to do after the last of them:
+  #ui[Nothing], #ui[Suspend] or #ui[Shut down]. When the files go to a USB stick, card or other removable
+  drive, #ui[Eject] with its name is offered too. It's for these transfers only. Nothing is done if any of them failed or was
+  cancelled. Before suspending or shutting down, a minute is counted down with #ui[Cancel]; it doesn't
+  shut down or suspend while the recorder is recording.
 - A finished job shows how long it ran, its average speed and its speed graph. After a verified copy or move
   to a drive of this computer, #ui[Save checksums] writes a checksum file of the verified files in the folder
   they are in, from the hashes the copy made (#link(<checksums>)[Checksums] tells how to check it later). A

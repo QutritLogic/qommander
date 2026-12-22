@@ -54,7 +54,7 @@ pub fn job_done(done: &Value) {
     }
 }
 
-fn send(title: String, body: String) {
+pub fn send(title: String, body: String) {
     if FOCUSED.load(Relaxed) {
         return;
     }
