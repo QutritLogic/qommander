@@ -160,6 +160,12 @@ pub struct Transfer {
     last_emit: Instant,
     /// Shown instead of copy/move, for archive jobs ("extract", "pack").
     label: Option<&'static str>,
+    /// An unpack job of several archives: the bytes of those before the current one, and whether
+    /// more follow it.
+    bytes_before: u64,
+    more_parts: bool,
+    /// The most bytes an unpack job has reported (see `emit`).
+    bytes_shown: u64,
     /// Files this job wrote (device, inode). On drives that ignore case (FAT, exFAT) two
     /// sources such as Readme and README land on one file; the second must not replace the first.
     written: HashMap<(u64, u64), PathBuf>,
@@ -383,6 +389,9 @@ impl Transfer {
             sizes: Vec::new(),
             last_emit: Instant::now(),
             label: None,
+            bytes_before: 0,
+            more_parts: false,
+            bytes_shown: 0,
             written: HashMap::new(),
             arrived: Default::default(),
             arrived_in: Default::default(),
@@ -489,6 +498,13 @@ impl Transfer {
         (self.total_bytes, self.total_files, self.measured) = (total_bytes, total_files, true);
     }
 
+    /// The next of an unpack job's archives starts, `bytes_before` bytes into the job.
+    pub fn next_part(&mut self, bytes_before: u64, more: bool) {
+        (self.bytes_before, self.done_bytes, self.more_parts) = (bytes_before, bytes_before, more);
+        // Archives holding the same names meet as separate unpackings would.
+        self.written.clear();
+    }
+
     /// Progress of an archive step (extracting, packing) that isn't a file copy.
     /// Returns false when the job is cancelled; holds here while it's paused.
     pub fn step(&mut self, phase: &'static str, current: &str, done_bytes: u64) -> bool {
@@ -502,7 +518,7 @@ impl Transfer {
         if self.current != current {
             self.current = current.to_string();
         }
-        self.done_bytes = done_bytes;
+        self.done_bytes = self.bytes_before + done_bytes;
         self.emit(false);
         !self.cancelled()
     }
@@ -533,7 +549,7 @@ impl Transfer {
 
     /// Starts the copy part of an extraction over: files are moved from the scratch folder.
     pub fn restart_counts(&mut self) {
-        (self.done_bytes, self.phase) = (0, "copying");
+        (self.done_bytes, self.phase) = (self.bytes_before, "copying");
     }
 
     fn cancelled(&self) -> bool {
@@ -553,7 +569,8 @@ impl Transfer {
     }
 
     pub fn announce(&mut self, state: &'static str) {
-        self.state = state;
+        // One archive done is not the job done.
+        self.state = if state == "done" && self.more_parts { "running" } else { state };
         self.emit(true);
     }
 
@@ -563,13 +580,18 @@ impl Transfer {
         }
         self.last_emit = Instant::now();
         let files = std::mem::take(&mut self.pending);
+        // Unpacking counts each archive twice over, extracting it and then moving it into
+        // place: the bar stays put for the second, it doesn't start the archive again.
+        if self.label == Some("extract") {
+            self.bytes_shown = self.bytes_shown.max(self.done_bytes);
+        }
         let p = Progress {
             id: self.id,
             op: self.op_name(),
             state: self.state,
             phase: self.phase,
             current: &self.current,
-            done_bytes: self.done_bytes,
+            done_bytes: if self.label == Some("extract") { self.bytes_shown } else { self.done_bytes },
             verified_bytes: self.verified_bytes,
             total_bytes: self.total_bytes,
             verify: self.verify,

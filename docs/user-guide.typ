@@ -642,8 +642,10 @@ Archives are *read-only*: to change one, unpack it, change the files and pack it
 / Pack: select files and press #key("Alt", "P") (or #key("Alt", "F5"), which the desktop may take) to pack them into an archive in the
   other panel or, chosen in the dialog, next to the files: zip, tar.gz, tar.xz, tar.zst or, with `7z`
   installed, 7z. #ui[Preferences → Copy & move] sets which is offered first.
-/ Unpack: #key("Alt", "F9") (or #key("Alt", "U")) unpacks the archive under the cursor into the other panel,
-  into a folder of its own when it holds several items.
+/ Unpack: #key("Alt", "F9") (or #key("Alt", "U")) unpacks the selected archives (or the one under the
+  cursor), after asking where: into the other panel, or this one, next to the archives (#key("↑") #key("↓") switch,
+  and the last choice is remembered). Several archives are one job, with the progress of them all; each gets a
+  folder of its own when it holds several items. The right-click menu offers it too.
 
 = Finding and organising
 

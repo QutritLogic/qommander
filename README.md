@@ -93,8 +93,8 @@ distributions) from
 - Archives as folders: Enter opens zip, tar (.gz/.bz2/.xz/.zst), single .gz/.xz files, and through the `7z` program 7z,
   RAR and ISO. Inside, F3, quick view (audio plays straight from the archive) and Enter (opens a temporary copy) work,
   and F5 or dragging copies files out with the usual conflict choices. Archives are read-only here.
-  Pack the selection into the other panel with Alt+F5 or Alt+P (zip, tar.gz, tar.xz, tar.zst, 7z); unpack the archive
-  under the cursor with Alt+F9 or Alt+U (into a folder of its own when it holds several items)
+  Pack the selection into the other panel with Alt+F5 or Alt+P (zip, tar.gz, tar.xz, tar.zst, 7z); unpack the selected
+  archives with Alt+F9, Alt+U or the right-click menu (into the other panel or next to them; each into a folder of its own when it holds several items)
 - Audio in quick view (wav, mp3, flac, ogg, opus, aiff, m4a): the waveform per channel, zoomed with the mouse wheel down to
   single samples (Shift+wheel scrolls, Fit shows it all, the view follows playback); click anywhere to play from there,
   loop seamlessly (Ctrl+P play/pause, Ctrl+Shift+P loop), and Auto-play to audition samples while moving the cursor.

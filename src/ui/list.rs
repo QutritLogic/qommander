@@ -880,7 +880,8 @@ struct MenuInfo {
     one: Option<bool>,
     /// Music files, playlists or folders (their music) on this computer.
     music: bool,
-    archive: bool,
+    /// How many archives Unpack would take.
+    archives: usize,
     sum_file: bool,
 }
 
@@ -896,7 +897,7 @@ impl MenuInfo {
             music: t.archive.is_none()
                 && !fmt::is_remote(&t.path)
                 && t.targets().iter().any(|r| !r.up && (r.is_dir || super::music::is_music(&r.name) || super::music::is_playlist(&r.name))),
-            archive: one.as_ref().is_some_and(|r| !r.is_dir && crate::archive::kind_of(&r.name).is_some()),
+            archives: super::tools::unpackable(t).len(),
             sum_file: one.as_ref().is_some_and(|r| !r.is_dir && super::tools::sum_of_name(&r.name).is_some()),
         }
     }
@@ -927,8 +928,10 @@ fn row_menu(m: &MenuInfo, pi: usize, at: Pos2) -> super::menu::Menu {
     menu.sep();
     menu.cmd("Copy to other panel…", "F5", Cmd::Copy);
     menu.cmd("Move to other panel…", "F6", Cmd::Move);
-    if m.archive {
-        menu.cmd("Unpack to other panel", "Alt+F9", Cmd::Unpack);
+    if m.archives == 1 {
+        menu.cmd("Unpack…", "Alt+F9", Cmd::Unpack);
+    } else if m.archives > 1 {
+        menu.cmd(&format!("Unpack {} archives…", m.archives), "Alt+F9", Cmd::Unpack);
     }
     menu.cmd("Pack into archive…", "Alt+P", Cmd::Pack);
     if m.one.is_some() {

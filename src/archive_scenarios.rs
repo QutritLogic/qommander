@@ -11,7 +11,7 @@
 //! - hostile archives (../ and absolute names, writing through a link) write nothing outside.
 
 use super::*;
-use crate::jobs::{extract_job, Control};
+use crate::jobs::{extract_job, unpack_job, Control};
 use crate::testtree::*;
 use crate::transfer::{Conflict, Op, Transfer};
 use std::sync::Arc;
@@ -192,6 +192,36 @@ fn unpack(arch: &Path, dest: &Path, conflict: Conflict, trip: u64) -> (u64, Vec<
     let bytes = total_size(arch, &[String::new()]).unwrap().0;
     extract_job(&mut t, 1, arch, &[String::new()], "", dest, bytes);
     (t.checks.get(), t.failures())
+}
+
+#[test]
+fn several_archives_unpack_as_one_job() {
+    let (tree, orig) = tree("batch");
+    let dir = scratch("batch-arch", false);
+    let archives: Vec<_> = ["one.tar.zst", "two.tar.zst"].iter().map(|n| dir.join(n)).collect();
+    for a in &archives {
+        pack_all(&tree, a, PackFormat::TarZst);
+    }
+    // A broken one in the middle: reported, and the rest still unpack.
+    let broken = dir.join("broken.zip");
+    fs::write(&broken, b"not a zip").unwrap();
+    let all = [archives[0].clone(), broken, archives[1].clone()];
+    let dest = scratch("batch-dest", true);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let ctl = Arc::new(Control::default());
+    let on_progress = Box::new(move |p: &crate::transfer::Progress| log.lock().unwrap().push(serde_json::to_value(p).unwrap()));
+    let mut t = Transfer::new(1, Op::Move, Conflict::Older, None, ctl.clone(), on_progress);
+    unpack_job(&mut t, 1, &ctl, &all, &dest);
+    assert_eq!(t.failures().len(), 1, "{:?}", t.failures());
+    // The same folder name in both: the second meets the first, as two unpackings would.
+    assert_same(&snapshot(&dest.join("tree")), &orig, "both unpacked");
+    let seen = seen.lock().unwrap();
+    let done: Vec<_> = seen.iter().filter(|p| p["state"] == "done").collect();
+    assert_eq!(done.len(), 1, "done is said once, at the end");
+    let bytes: Vec<u64> = seen.iter().map(|p| p["doneBytes"].as_u64().unwrap()).collect();
+    assert!(bytes.is_sorted(), "the bar never goes back: {bytes:?}");
+    assert_eq!(done[0]["totalBytes"].as_u64(), Some(2 * total_size(&archives[0], &[String::new()]).unwrap().0));
 }
 
 #[test]
