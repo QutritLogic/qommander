@@ -7,7 +7,7 @@ the approach before you put the work in.
 ## Sending a change
 
 - Keep a pull request to one change, and say in it what it changes and why.
-- Run `cargo test` and `cargo clippy` before sending; after JavaScript changes also `node --check ui/app.js`.
+- Run `cargo test` and `cargo clippy` before sending.
 - When a change shows in the app, update the user guide (`docs/user-guide.typ`) as well.
 
 ## Sign your commits (Developer Certificate of Origin)

@@ -176,9 +176,10 @@ distributions) from
   started, and Ctrl+Shift+J makes the current folder that point
 - Drag the bar between the panels to resize them; double-click it to make them equal
 - Drag and drop between panels (Shift = move), a context menu, and copy/cut/paste between folders
-- 11 colour themes (Preferences: Ctrl+, or **Preferences** in the toolbar): System (follows Mint light/dark, or Omarchy's
+- 43 colour themes (Preferences: Ctrl+, or **Preferences** in the toolbar). First among them: System (follows Mint light/dark, or Omarchy's
   theme as it switches; on Omarchy, monospace text uses the desktop's font), Dracula, Catppuccin Mocha and Latte, Tokyo Night, Gruvbox Dark, One Dark Pro, Rosé Pine,
-  Kanagawa, Everforest Dark and Solarized Dark. Palettes are shared with P12 Librarian; credits are in `THIRD-PARTY-NOTICES.md`
+  Kanagawa, Everforest Dark and Solarized Dark, palettes shared with P12 Librarian; 32 more are under More themes, and your
+  own go in `~/.config/qommander/themes` (a small TOML file or a kitty terminal theme). Credits are in `THIRD-PARTY-NOTICES.md`
 - File colours by name mask (e.g. `*.iso;*.img` in orange), edited under Preferences → File colours; none by default.
   Each theme has seven colours picked for readability with it, which rules use by name, so they follow the theme;
   custom colours stay fixed. Presets fill in rules for common file types, downloads or media. The first matching rule
@@ -306,27 +307,42 @@ Set `QOMMANDER_EDITOR` to choose the F4 editor. Otherwise it tries `xed`, `gnome
 
 ```
 src/
-  main.rs     window setup, command line, single instance
+  main.rs     window setup, command line
+  instance.rs one Qommander at a time
   bus.rs      shared state and events between the backend and the window
   ui/         the window (egui): panels, dialogs, viewer, quick views, music player, recorder, themes
   fsops.rs    listing, mkdir, rename, trash/delete, folder size
   jobs.rs     job registry: per-disk queue, pause/cancel control, transfer commands
   transfer.rs copy/move engine: retry, resume, verify, progress events (unit-tested)
+  when_done.rs    eject, suspend or shut down after the last transfer
+  notice.rs       desktop notification when a job ends while you are elsewhere
+  archive.rs      archives as folders, packing and unpacking
+  udisks.rs       mounting, unlocking and ejecting drives through UDisks2
   vfs.rs      what the copy engine reads and writes through: this computer or a server
   sftp.rs     SSH connections, logins and host keys, SFTP file operations (tokio + russh)
+  known_hosts.rs  SSH servers' host keys, from the known_hosts files
   remote_edit.rs  editing a server's file locally, uploaded on every save
   music.rs        the music player's tracks (tags, covers) and .m3u8 playlists
   player.rs       the music player's sound: symphonia → pw-cat, gapless, fades, levels for the analyser
+  clip.rs         the audio quick view's playback from memory
+  pwcat.rs        what pw-cat and pw-record take, across PipeWire versions
+  mpris.rs        the music player in the desktop's media controls (MPRIS)
   proton.rs       Proton Drive through Proton's proton-drive program: addresses, listings, quick operations
   proton_jobs.rs  copy/move jobs to, from and within Proton Drive (scratch-folder downloads, pty uploads)
   space.rs    free space and FAT's 4 GB limit, checked before a copy
+  audioinfo.rs    an audio file's format and tags, read from its headers
   audiolevels.rs  audio decoding (symphonia) and level/loudness analysis
   spectrum.rs     spectrogram from the analysis's mono mix (realfft), WAV export lives in audiolevels.rs
   recorder.rs     the recorder: pw-record capture, live meters/loudness/bands, the WAV writer thread
   hash.rs     xxHash3 / SHA-256 / BLAKE3 for verified copies (SHA-1 for Proton Drive)
   checksum.rs checksum files: create, verify, one file's hash (MD5, SHA-1/256/512, BLAKE3, XXH128, CRC32)
   search.rs   recursive name/content search, streamed to the UI
+  fuzzy.rs        Go to file and Go to folder
   viewer.rs   text / hex / image previews
+  highlight.rs    syntax colours for text previews
+  docview.rs      PDF, Word, slides and spreadsheets, drawn by the ArtCraft apps
+  themes.rs       your own colour themes
+  report.rs       "Report a problem…"
   system.rs   places, mounts, bookmarks, launching apps/terminal/commands
   usermenu.rs the user menu file, and running its commands with the output captured
   watch.rs    per-panel inotify watchers
@@ -334,6 +350,8 @@ src/
 resources/
   splash/      the About splash's text as masks, tinted with the theme, and the QutritLogic mark
   user-guide.pdf  built from docs/
+  syntaxes/       the Abaqus input file syntax
+  themes/         the themes under More themes
 icons/
   qommander.svg, qommander-small.svg    master icon, and a simplified one for 16–32 px
   16x16.png … 256x256.png, icon.png       PNG renders; icon.png (512 px) is the window icon
