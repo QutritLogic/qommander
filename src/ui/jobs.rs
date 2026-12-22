@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct Job {
     pub id: u64,
@@ -34,8 +34,7 @@ pub struct Job {
     started: Instant,
     /// (when, bytes) samples for the speed, over the last 5 s.
     samples: Vec<(Instant, u64)>,
-    /// The speed once a second, for the graph (90 points at most).
-    speeds: Vec<f64>,
+    speeds: SpeedHistory,
     last_point: Option<Instant>,
     paused: bool,
     /// Every file's result so far, shared with the file list (☰) while it is open.
@@ -323,7 +322,7 @@ impl JobList {
             failed: 0,
             started: Instant::now(),
             samples: Vec::new(),
-            speeds: Vec::new(),
+            speeds: SpeedHistory::default(),
             last_point: None,
             paused: false,
             log: Rc::default(),
@@ -394,14 +393,21 @@ impl JobList {
         } else {
             j.samples.clear();
         }
-        if let Some(s) = speed(j)
-            && j.last_point.is_none_or(|t| now.duration_since(t).as_secs_f32() >= 1.0)
-        {
-            j.speeds.push(s);
-            if j.speeds.len() > 90 {
-                j.speeds.remove(0);
+        if j.state != "running" {
+            // Time spent paused or waiting isn't part of the graph.
+            j.last_point = None;
+        } else if let Some(&(first, _)) = j.samples.first() {
+            let last = *j.last_point.get_or_insert(first);
+            // One point for every tick gone by, so a stall takes up its share of the graph.
+            let ticks = (now.duration_since(last).as_millis() / TICK.as_millis()) as u32;
+            if ticks > 0
+                && let Some(v) = recent_speed(&j.samples, now)
+            {
+                for _ in 0..ticks {
+                    j.speeds.push(v);
+                }
+                j.last_point = Some(last + TICK * ticks);
             }
-            j.last_point = Some(now);
         }
     }
 
@@ -463,6 +469,71 @@ fn speed(j: &Job) -> Option<f64> {
     let (a, b) = (j.samples.first()?, j.samples.last()?);
     let dt = b.0.duration_since(a.0).as_secs_f64();
     (dt > 0.5).then(|| (b.1.saturating_sub(a.1)) as f64 / dt)
+}
+
+/// How often the graph takes a reading.
+const TICK: Duration = Duration::from_millis(250);
+
+/// The speed over the last second or so, for the graph: quicker to follow than `speed`.
+fn recent_speed(samples: &[(Instant, u64)], now: Instant) -> Option<f64> {
+    let from = samples.iter().rev().find(|s| now.duration_since(s.0).as_secs_f32() >= 1.0).or_else(|| samples.first())?;
+    let to = samples.last()?;
+    let dt = to.0.duration_since(from.0).as_secs_f64();
+    (dt >= 0.2).then(|| to.1.saturating_sub(from.1) as f64 / dt)
+}
+
+/// Points the graph holds at most.
+const POINTS: usize = 480;
+
+/// A job's speed from start to now. When full, neighbours are averaged two and two and each point
+/// covers twice the time from then on, so what is already drawn keeps its shape.
+#[derive(Default)]
+struct SpeedHistory {
+    points: Vec<f64>,
+    /// How often this has been halved: a point is `1 << halved` readings.
+    halved: u32,
+    /// The readings towards the next point: their sum and number.
+    pending: (f64, u32),
+}
+
+impl SpeedHistory {
+    fn push(&mut self, v: f64) {
+        self.pending = (self.pending.0 + v, self.pending.1 + 1);
+        if self.pending.1 < 1 << self.halved {
+            return;
+        }
+        self.points.push(self.pending.0 / f64::from(self.pending.1));
+        self.pending = (0.0, 0);
+        if self.points.len() == POINTS {
+            self.points = self.points.chunks(2).map(|p| (p[0] + p[1]) / 2.0).collect();
+            self.halved += 1;
+        }
+    }
+}
+
+/// Slopes for a curve through evenly spaced points that never goes above or below them
+/// (Fritsch–Carlson): flat at every peak and dip.
+fn slopes(v: &[f64]) -> Vec<f64> {
+    let d: Vec<f64> = v.windows(2).map(|w| w[1] - w[0]).collect();
+    (0..v.len())
+        .map(|i| match (i.checked_sub(1).and_then(|k| d.get(k)), d.get(i)) {
+            (Some(&a), Some(&b)) if a * b > 0.0 => 2.0 * a * b / (a + b),
+            _ => 0.0,
+        })
+        .collect()
+}
+
+/// The curve a fraction `t` of the way from point `i` to the next.
+fn curve(v: &[f64], m: &[f64], i: usize, t: f64) -> f64 {
+    let (t2, t3) = (t * t, t * t * t);
+    v[i] * (2.0 * t3 - 3.0 * t2 + 1.0) + m[i] * (t3 - 2.0 * t2 + t) + v[i + 1] * (3.0 * t2 - 2.0 * t3) + m[i + 1] * (t3 - t2)
+}
+
+/// The top of the graph: the next round number above the fastest reading.
+fn round_up(v: f64) -> f64 {
+    let unit = 1024f64.powi((v.max(1.0).log2() / 10.0) as i32);
+    let n = v / unit;
+    [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1024.0].into_iter().find(|&s| s >= n).unwrap_or(2048.0) * unit
 }
 
 fn frame(theme: &super::theme::Theme) -> egui::Frame {
@@ -691,8 +762,8 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                     } else {
                         row(ui, j, false, false, &theme, actions);
                         ui.add_space(4.0);
-                        let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::hover());
-                        graph(ui.painter(), g, &j.speeds, theme.accent, super::theme::mix(theme.muted, theme.text, 0.35));
+                        let (g, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), egui::Sense::hover());
+                        graph(ui.painter(), g, &j.speeds, &theme);
                         ui.add_space(2.0);
                         let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), egui::Sense::hover());
                         let name = start_cut(ui, &j.current, egui::FontId::proportional(11.0), theme.muted, cr.width());
@@ -979,36 +1050,51 @@ fn row(ui: &mut egui::Ui, j: &Job, selected: bool, can_start: bool, theme: &supe
 /// The speed over time, drawn as the QutritLogic mark draws its wave: a stepped line with
 /// rounded joins in a quiet colour, and the highest step in the accent. The samples are averaged
 /// into at most 24 steps so the steps read as steps.
-fn graph(p: &egui::Painter, r: egui::Rect, values: &[f64], accent: egui::Color32, line: egui::Color32) {
-    if values.len() < 2 {
+fn graph(p: &egui::Painter, r: egui::Rect, speeds: &SpeedHistory, theme: &super::theme::Theme) {
+    let v = &speeds.points;
+    p.rect_filled(r, 4.0, theme.bg);
+    if v.len() < 2 {
         return;
     }
-    let steps = values.len().min(24);
-    let avg: Vec<f64> = (0..steps)
-        .map(|k| {
-            let (a, b) = (k * values.len() / steps, ((k + 1) * values.len() / steps).max(k * values.len() / steps + 1));
-            values[a..b].iter().sum::<f64>() / (b - a) as f64
-        })
-        .collect();
-    let max = avg.iter().cloned().fold(0.0, f64::max) * 1.15;
-    let max = if max > 0.0 { max } else { 1.0 };
-    let w = r.width() / steps as f32;
-    let y = |v: f64| (r.max.y - 1.0 - (v / max) as f32 * (r.height() - 2.0)).round() + 0.5;
-    let mut pts = Vec::with_capacity(steps * 2);
-    for (k, v) in avg.iter().enumerate() {
-        let x0 = r.min.x + k as f32 * w;
-        pts.push(pos2(x0, y(*v)));
-        pts.push(pos2(x0 + w, y(*v)));
+    let top = round_up(v.iter().cloned().fold(0.0, f64::max) * 1.05);
+    let y = |x: f64| r.max.y - 1.0 - (x / top) as f32 * (r.height() - 2.0);
+    // The first ten seconds fill from the left; after that the whole job spans the width.
+    let step = r.width() / (v.len().max(40) - 1) as f32;
+    let m = slopes(v);
+    let parts = (step / 3.0).ceil().max(1.0) as usize;
+    let mut line = vec![pos2(r.min.x, y(v[0]))];
+    for i in 0..v.len() - 1 {
+        for k in 1..=parts {
+            let t = k as f64 / parts as f64;
+            line.push(pos2(r.min.x + (i as f32 + t as f32) * step, y(curve(v, &m, i, t))));
+        }
     }
-    for k in 0..steps {
-        let rect = egui::Rect::from_min_max(pos2(pts[2 * k].x, pts[2 * k].y), pos2(pts[2 * k + 1].x, r.max.y));
-        p.rect_filled(rect, 0.0, accent.gamma_multiply(0.10));
+    let fill = theme.accent.gamma_multiply(0.35);
+    let mut mesh = egui::Mesh::default();
+    for (i, at) in line.iter().enumerate() {
+        mesh.colored_vertex(*at, fill);
+        mesh.colored_vertex(pos2(at.x, r.max.y), fill);
+        if i > 0 {
+            let n = 2 * i as u32;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
     }
-    p.add(egui::epaint::PathShape::line(pts.clone(), egui::epaint::PathStroke::new(1.5, line)));
-    // The peak step, as the mark's top bar.
-    if let Some(k) = (0..steps).max_by(|a, b| avg[*a].total_cmp(&avg[*b])) {
-        p.line_segment([pts[2 * k], pts[2 * k + 1]], egui::Stroke::new(2.5, accent));
-    }
+    p.add(mesh);
+    p.add(egui::epaint::PathShape::line(line, egui::epaint::PathStroke::new(1.5, theme.accent)));
+    let average = v.iter().sum::<f64>() / v.len() as f64;
+    let at = y(average).round() + 0.5;
+    p.line_segment([pos2(r.min.x, at), pos2(r.max.x, at)], egui::Stroke::new(1.0, theme.muted));
+    let font = egui::FontId::proportional(10.5);
+    let rate = |x: f64| format!("{}/s", fmt::size(x as u64));
+    p.text(pos2(r.max.x - 5.0, r.min.y + 3.0), egui::Align2::RIGHT_TOP, rate(top), font.clone(), theme.muted);
+    // Under the line, or above it when it runs low.
+    let (to, anchor) = if at + 15.0 < r.max.y { (at + 2.0, egui::Align2::LEFT_TOP) } else { (at - 2.0, egui::Align2::LEFT_BOTTOM) };
+    // On a patch of its own: the curve may run through it.
+    let text = p.layout_no_wrap(format!("average {}", rate(average)), font, theme.text);
+    let at = anchor.anchor_size(pos2(r.min.x + 5.0, to), text.size());
+    p.rect_filled(at.expand2(vec2(3.0, 0.0)), 3.0, theme.bg.gamma_multiply(0.85));
+    p.galley(at.min, text, theme.text);
 }
 
 /// One line; when too wide, the start gives way to "…".
@@ -1170,7 +1256,26 @@ fn ring(p: &egui::Painter, c: egui::Pos2, frac: f32, theme: &super::theme::Theme
 
 #[cfg(test)]
 mod tests {
-    use super::{FileLog, FileRow};
+    use super::{FileLog, FileRow, POINTS, SpeedHistory, curve, round_up, slopes};
+
+    #[test]
+    fn the_graph_keeps_its_shape_when_full_and_never_overshoots() {
+        let mut h = SpeedHistory::default();
+        for i in 0..POINTS * 3 {
+            h.push(if i < POINTS { 10.0 } else { 30.0 });
+        }
+        assert!(h.points.len() < POINTS && h.halved == 2);
+        assert_eq!((h.points[0], *h.points.last().unwrap()), (10.0, 30.0));
+        let v = [0.0, 10.0, 10.0, 2.0, 3.0, 40.0];
+        let m = slopes(&v);
+        for i in 0..v.len() - 1 {
+            for k in 0..=20 {
+                let y = curve(&v, &m, i, f64::from(k) / 20.0);
+                assert!(y >= v[i].min(v[i + 1]) - 1e-9 && y <= v[i].max(v[i + 1]) + 1e-9);
+            }
+        }
+        assert_eq!((round_up(95.0 * 1048576.0), round_up(700.0 * 1048576.0)), (100.0 * 1048576.0, 1024.0 * 1048576.0));
+    }
 
     fn result(src: &str, status: &str) -> FileRow {
         FileRow { src: src.into(), status: status.into(), ..Default::default() }
