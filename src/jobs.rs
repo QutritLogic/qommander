@@ -67,6 +67,10 @@ pub struct Control {
     paused: AtomicBool,
     /// Put on hold by the queue: another job was moved ahead of it. Stops like a pause.
     held: AtomicBool,
+    /// The file the user wants left out, as progress reports name it. Named, so a click that
+    /// comes as that file finishes doesn't take the next one.
+    skip: Mutex<Option<String>>,
+    skip_asked: AtomicBool,
     /// What to do with files already there, once the user has said.
     answer: Mutex<Option<Answer>>,
     lock: Mutex<()>,
@@ -101,6 +105,18 @@ impl Control {
         self.cv.notify_all();
     }
 
+    pub fn skip(&self, file: String) {
+        let _g = self.lock.lock().unwrap();
+        *self.skip.lock().unwrap() = Some(file);
+        self.skip_asked.store(true, Ordering::Relaxed);
+        self.cv.notify_all();
+    }
+
+    /// Whether `file` is to be left out.
+    pub fn skips(&self, file: &str) -> bool {
+        self.skip_asked.load(Ordering::Relaxed) && self.skip.lock().unwrap().as_deref() == Some(file)
+    }
+
     fn set_answer(&self, answer: Answer) {
         let _g = self.lock.lock().unwrap();
         *self.answer.lock().unwrap() = Some(answer);
@@ -128,10 +144,10 @@ impl Control {
         }
     }
 
-    /// Sleeps unless cancelled first. Returns false if cancelled.
+    /// Sleeps unless cancelled, or a file is to be skipped. Returns false if cancelled.
     pub fn sleep(&self, d: Duration) -> bool {
         let g = self.lock.lock().unwrap();
-        let _ = self.cv.wait_timeout_while(g, d, |_| !self.cancelled()).unwrap();
+        let _ = self.cv.wait_timeout_while(g, d, |_| !self.cancelled() && !self.skip_asked.load(Ordering::Relaxed)).unwrap();
         !self.cancelled()
     }
 }
@@ -406,6 +422,12 @@ pub fn cancel_job(id: u64, jobs: State<Jobs>) {
     if let Some(ctl) = jobs.control(id) {
         ctl.cancel();
         jobs.wake();
+    }
+}
+
+pub fn skip_file(id: u64, file: String, jobs: State<Jobs>) {
+    if let Some(ctl) = jobs.control(id) {
+        ctl.skip(file);
     }
 }
 
