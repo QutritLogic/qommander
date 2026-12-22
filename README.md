@@ -28,6 +28,11 @@ the panel.</td>
 <b>Archives as folders.</b> Open zip, 7z, tar and more like folders; copy files in and out, pack and unpack.</td>
 </tr>
 <tr>
+<td colspan="2"><img src="docs/img/copy-job.jpg" alt="The Transfers window during a verified copy: a speed graph and every file with its destination, size and result, with another job queued and one finished"><br>
+<b>Transfers in one window.</b> Every file is listed with where it goes and how it went; jobs can wait, start at once
+or take over, and the computer can suspend, shut down or eject the drive when they are done.</td>
+</tr>
+<tr>
 <td><img src="docs/img/copy-dialog.jpg" alt="The copy dialog, with verification after copying set to SHA-256"><br>
 <b>Verified copies.</b> Each copy can be read back from the disk and checked with SHA-256, BLAKE3 or XXH3;
 jobs queue per disk.</td>
