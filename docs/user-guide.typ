@@ -347,6 +347,10 @@ Copies run in the background, so you can keep working meanwhile.
   was written of it is removed, a file already under its name stays, and a move keeps the original. It acts
   between blocks, also while a failing file is being retried; a drive that doesn't answer at all has to
   give up first.
+- Closing Qommander while jobs are unfinished asks first. #ui[Keep running], also #key("Enter") and
+  #key("Esc"), goes back; #ui[Quit anyway] stops them. What is finished stays, the file on its way is left
+  as a hidden part file, and nothing starts again by itself: run the copy again, with #ui[Resume] to
+  continue a large file.
 - Finished jobs stay under #ui[History] until you close Qommander. To open the window when nothing runs, choose
   #ui[Transfers] in the command palette.
 - A job first counts what it will copy, showing the files and size found so far (#ui[Counting files…]); on a

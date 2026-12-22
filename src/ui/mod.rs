@@ -1070,6 +1070,13 @@ impl eframe::App for App {
         } else if self.dirty.is_some() {
             ctx.request_repaint_after(Duration::from_millis(450));
         }
+        // The window's close button, or the desktop asking it to close.
+        if !self.quit && self.jobs.busy() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            commands::ask_quit(self);
+            self.raise();
+            ctx.request_repaint();
+        }
         if self.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
