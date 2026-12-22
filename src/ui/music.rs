@@ -254,7 +254,7 @@ pub fn pause_for_preview(app: &mut App) {
 }
 
 pub fn toggle(app: &mut App) {
-    if app.music.queue.is_empty() {
+    if app.music.queue.is_empty() && !bring_back(app) {
         return app.toast("Nothing to play: Alt+Enter plays the selected music, Alt+Q queues it");
     }
     if !app.music.loaded {
@@ -263,6 +263,19 @@ pub fn toggle(app: &mut App) {
     }
     let p = !app.music.paused;
     set_paused(app, p);
+}
+
+/// The palette's "Resume last played": brings a closed player back, or lets a paused one go on.
+pub fn resume(app: &mut App) {
+    if !app.music.playing() {
+        toggle(app);
+    }
+}
+
+/// The queue the player was closed with, the track and the place in it. False if there is none.
+fn bring_back(app: &mut App) -> bool {
+    let saved = std::fs::read_to_string(music_file(LAST)).ok().and_then(|t| serde_json::from_str(&t).ok());
+    saved.is_some_and(|s| restore(&mut app.music, &s))
 }
 
 pub fn next(app: &mut App) {
@@ -303,6 +316,10 @@ fn seek(app: &mut App, ms: u64) {
 }
 
 pub fn close(app: &mut App) {
+    // Kept, so that closing isn't forgetting.
+    if !app.music.queue.is_empty() {
+        write_state(LAST, &snapshot(&app.music).1);
+    }
     crate::player::player_stop(player(app));
     let m = &mut app.music;
     m.queue.clear();
@@ -651,6 +668,40 @@ fn save(app: &mut App) {
     app.music.save_at.get_or_insert(Instant::now() + Duration::from_secs(2));
 }
 
+/// The queue as it was when the player was last closed.
+const LAST: &str = "music-last.json";
+
+fn write_state(name: &str, v: &Value) {
+    let path = music_file(name);
+    let tmp = path.with_extension("part");
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    if std::fs::write(&tmp, v.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// The part of the queue that is kept (and where it starts), as it is saved.
+fn snapshot(m: &Music) -> (usize, Value) {
+    let from = m.index.saturating_sub(2500).min(m.queue.len().saturating_sub(5000));
+    let tracks: Vec<&Track> = m.queue[from..(from + 5000).min(m.queue.len())].iter().map(|q| &q.t).collect();
+    (from, json!({"queue": tracks, "index": m.index - from, "atMs": m.pos()}))
+}
+
+/// Takes up a saved queue, paused at the place in it. False if it holds no tracks.
+fn restore(m: &mut Music, s: &Value) -> bool {
+    let tracks: Vec<Track> = serde_json::from_value(s["queue"].clone()).unwrap_or_default();
+    if tracks.is_empty() {
+        return false;
+    }
+    let n = tracks.len();
+    m.queue = m.wrap(tracks);
+    m.index = (s["index"].as_u64().unwrap_or(0) as usize).min(n - 1);
+    m.qcursor = m.index;
+    m.resume_at = s["atMs"].as_u64().unwrap_or(0);
+    (m.loaded, m.paused) = (false, true);
+    true
+}
+
 /// Writes what changed when its time has come (`now`: at once, on quitting).
 pub fn flush(app: &mut App, now: bool) {
     let Some(at) = app.music.save_at else { return };
@@ -660,18 +711,10 @@ pub fn flush(app: &mut App, now: bool) {
     }
     app.music.save_at = None;
     let m = &mut app.music;
-    let write = |name: &str, v: &Value| {
-        let path = music_file(name);
-        let tmp = path.with_extension("part");
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
-    };
     if m.queue.is_empty() {
         if m.saved_sig != (0, usize::MAX) {
-            write("music.json", &Value::Null);
-            write("music-at.json", &Value::Null);
+            write_state("music.json", &Value::Null);
+            write_state("music-at.json", &Value::Null);
             m.saved_sig = (0, usize::MAX);
         }
         return;
@@ -688,11 +731,10 @@ pub fn flush(app: &mut App, now: bool) {
     let sig = (h ^ kept.len() as u64, from);
     let at = json!({"index": m.index - from, "atMs": m.pos()});
     if sig != m.saved_sig {
-        let tracks: Vec<&Track> = kept.iter().map(|q| &q.t).collect();
-        write("music.json", &json!({"queue": tracks, "index": m.index - from, "atMs": m.pos()}));
+        write_state("music.json", &snapshot(m).1);
         m.saved_sig = sig;
     }
-    write("music-at.json", &at);
+    write_state("music-at.json", &at);
 }
 
 /// The queue saved at the last quit, here or (the first time) by the web version.
@@ -719,17 +761,9 @@ pub fn init(app: &mut App) {
     send_analysis(app);
     let saved = load_saved().or_else(|| app.settings.rest.get("music").cloned().filter(|v| v["queue"].is_array()));
     app.settings.rest.remove("music");
-    let Some(s) = saved else { return };
-    let tracks: Vec<Track> = serde_json::from_value(s["queue"].clone()).unwrap_or_default();
-    if tracks.is_empty() {
-        return;
+    if let Some(s) = saved {
+        restore(&mut app.music, &s);
     }
-    let n = tracks.len();
-    app.music.queue = app.music.wrap(tracks);
-    app.music.index = (s["index"].as_u64().unwrap_or(0) as usize).min(n - 1);
-    app.music.qcursor = app.music.index;
-    app.music.resume_at = s["atMs"].as_u64().unwrap_or(0);
-    app.music.paused = true;
 }
 
 // ── keys in the queue ──────────────────────────────────────────────────
@@ -741,6 +775,7 @@ fn queue_command(c: super::commands::Cmd) -> bool {
         c,
         SwitchPane
             | MusicToggle
+            | MusicResume
             | MusicNext
             | MusicPrev
             | MusicQueue
@@ -1098,7 +1133,7 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) {
     }
     let xr = col(30.0);
     let mut xui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(xr.center(), vec2(30.0, 24.0))));
-    if icon_button(&mut xui, vec2(30.0, 24.0), "Stop and close the player", &theme, |p, r, c| {
+    if icon_button(&mut xui, vec2(30.0, 24.0), "Stop and close the player (Alt+M brings it back)", &theme, |p, r, c| {
         p.text(r.center(), Align2::CENTER_CENTER, "✕", f12.clone(), c);
     }) {
         act = Some("close");
@@ -1640,12 +1675,28 @@ pub(super) fn meters(p: &egui::Painter, r: Rect, st: &mut Hold, peak: &[f32], th
 }
 
 pub fn exit(app: &mut App) {
+    // The place in the track too: while playing it is saved only every 15 s.
+    save(app);
     flush(app, true);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_queue_comes_back_where_it_was() {
+        let mut m = Music::default();
+        let tracks = [1, 2, 3].map(|n| Track { path: format!("/m/{n}.flac"), title: n.to_string(), artist: String::new(), album: String::new(), track: None, disc: None, duration_ms: 200_000, cover: false }).to_vec();
+        m.queue = m.wrap(tracks);
+        (m.index, m.loaded, m.ms) = (1, true, 83_000);
+        let saved = snapshot(&m).1;
+        let mut back = Music::default();
+        assert!(restore(&mut back, &saved));
+        assert_eq!((back.queue.len(), back.index, back.pos(), back.playing()), (3, 1, 83_000, false));
+        assert_eq!(back.cur().unwrap().path, "/m/2.flac");
+        assert!(!restore(&mut back, &Value::Null));
+    }
 
     #[test]
     fn times_and_kinds() {
