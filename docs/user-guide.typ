@@ -616,7 +616,8 @@ ALAC), WAV and AIFF files on this computer, network drives included; not Opus.
   play / pause and next, a slider to move in the track, the volume, and #ui[☰] for the queue.
   #key("Alt", "M") plays or pauses, #key("Alt", "N") and #key("Alt", "B") go to the next and previous
   track (in its first seconds #key("Alt", "B") goes back a track, later to the start of this one).
-  #ui[✕] stops and empties the queue.
+  #ui[✕] stops and closes the player. #key("Alt", "M"), or #ui[Resume last played music] in the command
+  palette, brings it back with the queue, the track and the place in it, also after a restart.
 - *Playing a sample in quick view* pauses the music.
 - The queue, the track and the place in it are there again after Qommander restarts (paused).
 
