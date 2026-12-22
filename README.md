@@ -68,10 +68,15 @@ distributions) from
     crash or an unplugged drive (after checking that the partial data matches the source).
   - **Per-disk queue.** Jobs that share a disk run one at a time and can be reordered, or started at once beside the
     others; other disks run in parallel.
-  - One small card for all transfers, opening a Transfers window with a live speed graph, time remaining and a
-    per-file result list filterable by outcome.
-  - Conflict policies: overwrite older, skip, overwrite, keep both, resume. Moves fall back to
-    copy+delete across filesystems, and the source is only removed when everything arrived.
+  - One small card for all transfers, opening a Transfers window with a speed graph, time remaining, and every file
+    with its destination and how it went, filterable by outcome. The file on its way can be skipped.
+  - A finished job shows how fast it copied and how long verifying took; after a verified copy, its checksums can
+    be saved as a file. A desktop notification tells of a long or failed job while you are elsewhere.
+  - **When done:** suspend, shut down, or eject the removable drive copied to, after the last transfer, unless
+    one failed or was cancelled. Quitting with unfinished transfers asks first.
+  - Conflict policies: ask (file by file or for all), overwrite older, replace if size or date differs, skip,
+    overwrite, keep both (renaming the new file or the one there), resume. Moves fall back to copy+delete across
+    filesystems, and the source is only removed when everything arrived.
 - SSH servers (SFTP) in a panel: Ctrl+N or the places menu connects (agent, keys, password or key passphrase;
   host keys checked against `~/.ssh/known_hosts`), saved servers in Places, copy/move both ways through the same
   engine (queue, retry, resume, verify), F3/quick view and audio from the server, and F4 edits a server's file
@@ -82,7 +87,8 @@ distributions) from
   folder, so a stopped one leaves nothing half-written
 - A music player: Alt+Enter plays (a file: the folder from it on; folders and .m3u playlists too), a queue
   to step through, select, drag and save as .m3u8, the playing track's cover, format and tags with a live
-  analyser, meters and loudness, and a whole-window music mode. Decoded with symphonia and played through
+  analyser, meters and loudness, and a whole-window music mode. A closed player comes back with Alt+M where it
+  stopped. Decoded with symphonia and played through
   PipeWire (`pw-cat`): it streams, plays albums gaplessly, and fades every change in level so nothing clicks
 - Delete goes to the Trash (freedesktop spec, shared with Nemo); Shift+Del deletes permanently
 - Lister (F3): text, hex and images, with N/P to step through files
