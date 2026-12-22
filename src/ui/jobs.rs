@@ -93,9 +93,21 @@ pub struct FileLog {
     planned: usize,
     /// The folder all listed files are in, left out of the names.
     root: String,
+    /// The folders all files come from and all go to, once any is known.
+    from: Option<String>,
+    to: Option<String>,
     /// The row on its way, how far it is, and its size.
     current: Option<(usize, u64, u64)>,
     finished: bool,
+}
+
+/// Widens `folder` until the file at `path` is inside it. ("" is the root, "/".)
+fn narrow(folder: &mut Option<String>, path: &str) {
+    let Some((parent, _)) = path.rsplit_once('/') else { return };
+    let Some(f) = folder else { return *folder = Some(parent.to_string()) };
+    while !f.is_empty() && !(parent == f || parent.strip_prefix(f.as_str()).is_some_and(|r| r.starts_with('/'))) {
+        f.truncate(f.rfind('/').unwrap_or(0));
+    }
 }
 
 /// Results kept beyond the list sent in advance: past twice this, every failure and the latest
@@ -117,6 +129,8 @@ fn counted(status: &str) -> Option<usize> {
 impl FileLog {
     fn add(&mut self, row: FileRow) -> usize {
         let i = self.rows.len();
+        narrow(&mut self.from, &row.src);
+        narrow(&mut self.to, &row.dst);
         self.index.insert(row.src.clone(), i);
         self.rows.push(row);
         i
@@ -149,6 +163,7 @@ impl FileLog {
     fn result(&mut self, row: FileRow) {
         let status = row.status.clone();
         if let Some(&i) = self.index.get(&row.src) {
+            narrow(&mut self.to, &row.dst);
             let r = &mut self.rows[i];
             (r.dst, r.error, r.hash) = (row.dst, row.error, row.hash);
             if row.size > 0 {
@@ -905,6 +920,7 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                     }
                     if let Some(past) = done {
                         ui.add(egui::Label::new(RichText::new(&j.name).font(super::fonts::semibold_at(13.0)).color(theme.text)).truncate());
+                        from_to(ui, j, &theme);
                         ui.add_space(4.0);
                         ui.label(RichText::new(&past.what).size(11.5).color(theme.muted));
                         ui.add_space(2.0);
@@ -1289,7 +1305,33 @@ fn queued_line(
             clicked = clickable(ui, RichText::new(&text).font(font.clone()).color(color), &whole);
         });
     });
+    from_to(ui, j, theme);
     clicked
+}
+
+/// Where the job takes from and where to: "folder → folder", each end cut in the middle if both
+/// don't fit.
+fn from_to(ui: &mut egui::Ui, j: &Job, theme: &super::theme::Theme) {
+    let log = j.log.borrow();
+    let (Some(from), Some(to)) = (&log.from, &log.to) else { return };
+    let show = |p: &str| fmt::tilde(if p.is_empty() { "/" } else { p });
+    let (from, to) = (show(from), show(to));
+    let font = egui::FontId::proportional(11.5);
+    let width = ui.available_width();
+    let wide = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme.muted).size().x;
+    let whole = format!("{from}  →  {to}");
+    let text = if wide(&whole) <= width {
+        whole.clone()
+    } else {
+        // A short end leaves the other the room it doesn't use.
+        let room = width - wide("  →  ");
+        let half = room / 2.0;
+        let first = middle_cut("", &from, "", |t| wide(t) <= half.max(room - wide(&to)));
+        let second = middle_cut("", &to, "", |t| wide(t) <= room - wide(&first));
+        format!("{first}  →  {second}")
+    };
+    ui.add_space(2.0);
+    ui.add(egui::Label::new(RichText::new(text).font(font.clone()).color(theme.muted)).truncate()).on_hover_text(whole);
 }
 
 /// Bytes done and to do; a verified file is read twice.
@@ -1369,6 +1411,7 @@ fn row(ui: &mut egui::Ui, j: &Job, selected: bool, can_start: bool, theme: &supe
             });
         });
     });
+    from_to(ui, j, theme);
     // The bar: 5 px high.
     let (done, total) = progress(j);
     ui.add_space(6.0);
@@ -1686,6 +1729,17 @@ mod tests {
         assert_eq!(super::going_to("/s/x.txt", "/x.txt"), "/");
         assert_eq!(super::going_to("/s/x.txt", "/mnt/x (2).txt"), "/mnt/x (2).txt");
         assert_eq!(super::going_to("/s/x.txt", ""), "");
+    }
+
+    #[test]
+    fn the_folders_a_job_is_between() {
+        let mut log = FileLog::default();
+        log.plan("/usb/dev/a/x".into(), 1, "/home/me/test/dev/a/x".into());
+        assert_eq!((log.from.as_deref(), log.to.as_deref()), (Some("/usb/dev/a"), Some("/home/me/test/dev/a")));
+        log.plan("/usb/dev/ab".into(), 1, "/home/me/test/dev/ab".into());
+        assert_eq!((log.from.as_deref(), log.to.as_deref()), (Some("/usb/dev"), Some("/home/me/test/dev")));
+        log.plan("/x".into(), 1, "/y".into());
+        assert_eq!((log.from.as_deref(), log.to.as_deref()), (Some(""), Some("")));
     }
 
     #[test]
