@@ -583,6 +583,7 @@ impl App {
                 }
             }
             "job-progress" => self.jobs.progress(&e.payload),
+            "job-ask" => self.jobs.ask(&e.payload),
             "job-done" => {
                 let refresh = self.jobs.done(&e.payload);
                 if let Some(d) = refresh {

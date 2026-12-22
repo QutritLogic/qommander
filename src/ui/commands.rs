@@ -1130,6 +1130,10 @@ pub fn start_transfer(app: &mut App, op: &str, sources: Vec<String>, dest: Strin
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let id = crate::jobs::start_transfer(app.handle.clone(), jobs, opv, sources.clone(), dest.clone(), conf, verify, None);
     app.jobs.track(id, op, super::jobs::name_of(&sources, "items"));
+    let cant = sources.iter().chain([&dest]).any(|p| fmt::is_proton(p)) || app.tab().archive.is_some();
+    if conf == crate::transfer::Conflict::Ask && cant {
+        app.toast("This job can't ask: files already there are skipped");
+    }
 }
 
 fn delete(app: &mut App, permanent: bool) {

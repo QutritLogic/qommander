@@ -47,6 +47,31 @@ pub enum Conflict {
     Rename,
     /// Skip files that are already complete and continue partial ones.
     Resume,
+    /// Replace unless size and date are the same.
+    Different,
+    /// Keep both: the file already there gets another name.
+    RenameOld,
+    /// Ask before copying (see `clashes` and `answer`); what can't ask skips.
+    Ask,
+}
+
+/// The files listed when asking; more follow the choice for all.
+pub const CLASHES_SHOWN: usize = 1000;
+
+/// A file that is already there, and the one that would take its place.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Clash {
+    src: String,
+    dst: String,
+    src_len: u64,
+    src_time: i64,
+    dst_len: u64,
+    dst_time: i64,
+}
+
+fn seconds(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 #[derive(Serialize, Clone)]
@@ -179,6 +204,13 @@ pub struct Transfer {
     /// The file on its way: source as shown, size, and the byte counts when it started.
     file: Option<(String, u64, u64, u64)>,
     last_hash: Option<String>,
+    /// Where the files asked about would go, in the order asked; the choices made for some of
+    /// them; and whether the question has been answered.
+    asked_about: Vec<PathBuf>,
+    choices: HashMap<PathBuf, Conflict>,
+    asked: bool,
+    /// The file to move aside before its replacement takes the name.
+    set_aside: Option<PathBuf>,
     /// Running time so far, and since when if running now.
     ran: Duration,
     ran_from: Option<Instant>,
@@ -435,6 +467,10 @@ impl Transfer {
             planned: Vec::new(),
             file: None,
             last_hash: None,
+            asked_about: Vec::new(),
+            choices: HashMap::new(),
+            asked: false,
+            set_aside: None,
             ran: Duration::ZERO,
             ran_from: None,
             untouched_bytes: 0,
@@ -796,6 +832,72 @@ impl Transfer {
         self.planned.extend(shown);
     }
 
+    pub fn asks(&self) -> bool {
+        self.conflict == Conflict::Ask
+    }
+
+    /// The files of `work` that are already at their destination: the first `CLASHES_SHOWN`,
+    /// and how many there are.
+    pub fn clashes(&mut self, work: &[(PathBuf, Option<PathBuf>)], dest: &Path) -> (Vec<Clash>, u64) {
+        self.state = "scanning";
+        self.asked_about.clear();
+        let (mut found, mut total) = (Vec::new(), 0);
+        let into_dir = self.dst.stat(dest).is_ok_and(|m| m.is_dir);
+        for (src, target) in work {
+            let target = match (target, src.file_name()) {
+                (Some(t), _) => t.clone(),
+                (None, Some(name)) if into_dir => dest.join(name),
+                (None, Some(_)) => dest.to_path_buf(),
+                (None, None) => continue,
+            };
+            if !(self.src.same_as(&self.dst) && *src == target) {
+                self.find_clashes(src, &target, &mut found, &mut total);
+            }
+        }
+        (found, total)
+    }
+
+    fn find_clashes(&mut self, src: &Path, dst: &Path, found: &mut Vec<Clash>, total: &mut u64) {
+        if self.cancelled() || src.components().count() > 1000 {
+            return;
+        }
+        // Nothing there: nothing below it can be there either.
+        let Ok(there) = self.dst.lstat(dst) else { return };
+        let Ok(mine) = self.src.lstat(src) else { return };
+        self.emit(false);
+        if mine.is_dir && there.is_dir {
+            let mut children = self.src.read_dir(src).unwrap_or_default();
+            children.sort();
+            for child in children {
+                if let Some(name) = child.file_name() {
+                    self.find_clashes(&child, &dst.join(name), found, total);
+                }
+            }
+        } else if !there.is_dir {
+            // (A folder in the way of a file is not a choice: it stays, and the file fails.)
+            *total += 1;
+            if found.len() < CLASHES_SHOWN {
+                found.push(Clash {
+                    src: self.display_src(src),
+                    dst: self.dst.display(dst),
+                    src_len: mine.len,
+                    src_time: seconds(mine.mtime),
+                    dst_len: there.len,
+                    dst_time: seconds(there.mtime),
+                });
+                self.asked_about.push(dst.to_path_buf());
+            }
+        }
+    }
+
+    /// The answer to `clashes`: what to do with every file, and with some of those listed
+    /// (by their place in the list) something else.
+    pub fn answer(&mut self, all: Conflict, each: &[(usize, Conflict)]) {
+        self.conflict = all;
+        self.asked = true;
+        self.choices = each.iter().filter_map(|&(i, c)| Some((self.asked_about.get(i)?.clone(), c))).collect();
+    }
+
     /// `work` holds sources, each with an exact target or None to go into/onto `dest`.
     pub fn run(&mut self, work: Vec<(PathBuf, Option<PathBuf>)>, dest: PathBuf) {
         if !self.measured {
@@ -867,7 +969,9 @@ impl Transfer {
 
     fn transfer_one(&mut self, src: &Path, target: &Path) -> io::Result<()> {
         let renamed;
-        let target = if self.conflict == Conflict::Rename && self.dst.exists(target) {
+        // (Asked about, the files were listed one by one: folders then merge, and the choice is
+        // applied to each file in them.)
+        let target = if self.conflict == Conflict::Rename && !self.asked && self.dst.exists(target) {
             renamed = unique_name(&self.dst, target);
             &renamed
         } else {
@@ -1024,8 +1128,10 @@ impl Transfer {
 
     /// Applies the conflict policy to an existing destination.
     fn resolve(&mut self, src_meta: &Meta, src: &Path, dst: &Path) -> io::Result<Target> {
+        let rule = self.choices.get(dst).copied().unwrap_or(self.conflict);
+        self.set_aside = None;
         // Resume continues the hidden part file an interrupted copy left, if it matches.
-        if self.conflict == Conflict::Resume && src_meta.is_file {
+        if rule == Conflict::Resume && src_meta.is_file {
             let part = part_path(dst);
             let made_from_this = || {
                 let mut mark = String::new();
@@ -1054,7 +1160,7 @@ impl Transfer {
         // then the content, compared (size and date alone aren't enough to delete anything:
         // files written within one clock tick share a date); a link when it points to the same
         // place. Copies just skip as before.
-        if self.op == Op::Move && matches!(self.conflict, Conflict::Skip | Conflict::Older) {
+        if self.op == Op::Move && matches!(rule, Conflict::Skip | Conflict::Older | Conflict::Different) {
             let same = if existing.is_symlink && src_meta.is_symlink {
                 self.src.read_link(src)? == self.dst.read_link(dst)?
             } else {
@@ -1068,9 +1174,20 @@ impl Transfer {
                 return Ok(Target::Complete);
             }
         }
-        match self.conflict {
-            Conflict::Overwrite => {}
-            Conflict::Skip => return Ok(Target::Skip),
+        match rule {
+            Conflict::Overwrite | Conflict::RenameOld => {}
+            // Unanswered (a job that can't ask) leaves what is there.
+            Conflict::Skip | Conflict::Ask => return Ok(Target::Skip),
+            Conflict::Different => {
+                let same = if existing.is_symlink && src_meta.is_symlink {
+                    self.src.read_link(src)? == self.dst.read_link(dst)?
+                } else {
+                    existing.is_file && src_meta.is_file && existing.len == src_meta.len && same_time(existing.mtime, src_meta.mtime)
+                };
+                if same {
+                    return Ok(Target::Skip);
+                }
+            }
             Conflict::Rename => return Ok(Target::Write(unique_name(&self.dst, dst), 0)),
             Conflict::Older => {
                 if !older_by_more_than_precision(existing.mtime, src_meta.mtime) {
@@ -1114,8 +1231,17 @@ impl Transfer {
         }
         // A file replacing a file stays until its replacement is complete (put_in_place renames
         // over it); a link in the way, or one being copied, has to go first.
+        // To keep both, the one there is moved aside instead: a file only once its replacement
+        // is complete, so a failed copy leaves it under its name.
+        let keep = rule == Conflict::RenameOld && !existing.is_dir;
         if !(existing.is_file && src_meta.is_file) {
-            self.dst.remove_all(dst)?;
+            if keep {
+                self.dst.rename(dst, &unique_name(&self.dst, dst))?;
+            } else {
+                self.dst.remove_all(dst)?;
+            }
+        } else if keep {
+            self.set_aside = Some(dst.to_path_buf());
         }
         Ok(Target::Write(dst.to_path_buf(), 0))
     }
@@ -1338,6 +1464,9 @@ impl Transfer {
     /// Renames a finished `part` to `dst`, replacing what is there (a server's rename may
     /// refuse to replace, and nothing renames a file over a folder: then that goes first).
     fn put_in_place(&self, part: &Path, dst: &Path) -> io::Result<()> {
+        if self.set_aside.as_deref() == Some(dst) && self.dst.exists(dst) {
+            self.dst.rename(dst, &unique_name(&self.dst, dst))?;
+        }
         // A server is asked once, not first whether the name is taken.
         match self.dst.rename_over(part, dst) {
             // A server's rename may refuse to replace a file: that file goes first. A folder
@@ -1607,6 +1736,46 @@ mod tests {
         let r = transfer(Op::Copy, Conflict::Skip, &[a], t.0.join("b.txt"));
         assert!(r.failed.is_empty());
         assert_eq!(t.read("b.txt"), "A");
+    }
+
+    #[test]
+    fn replace_if_different_and_keeping_the_old_one() {
+        let t = Tmp::new("conflict-new");
+        let a = t.write("src/a.txt", "new!");
+        t.write("dst/a.txt", "new!");
+        let when = SystemTime::now() - Duration::from_secs(3600);
+        for p in ["src/a.txt", "dst/a.txt"] {
+            File::options().write(true).open(t.0.join(p)).unwrap().set_modified(when).unwrap();
+        }
+        let r = transfer(Op::Copy, Conflict::Different, std::slice::from_ref(&a), t.0.join("dst"));
+        assert_eq!(r.skipped, 1);
+        t.write("dst/a.txt", "old contents");
+        transfer(Op::Copy, Conflict::Different, std::slice::from_ref(&a), t.0.join("dst"));
+        assert_eq!(t.read("dst/a.txt"), "new!");
+        t.write("dst/a.txt", "mine");
+        transfer(Op::Copy, Conflict::RenameOld, &[a], t.0.join("dst"));
+        assert_eq!((t.read("dst/a.txt").as_str(), t.read("dst/a (1).txt").as_str()), ("new!", "mine"));
+    }
+
+    #[test]
+    fn asking_lists_what_is_there_and_does_as_answered() {
+        let t = Tmp::new("ask");
+        for n in ["a", "b", "c", "only-new"] {
+            t.write(&format!("src/d/{n}.txt"), "new");
+        }
+        for n in ["a", "b", "c"] {
+            t.write(&format!("dst/d/{n}.txt"), "old");
+        }
+        let work = vec![(t.0.join("src/d"), None)];
+        let (mut tr, _) = new_transfer(Op::Copy, Conflict::Ask, None, Arc::default());
+        assert!(tr.asks());
+        let (found, total) = tr.clashes(&work, &t.0.join("dst"));
+        assert_eq!((total, found.len()), (3, 3));
+        // Overwrite for all, but the second is skipped and the third keeps both.
+        tr.answer(Conflict::Overwrite, &[(1, Conflict::Skip), (2, Conflict::Rename)]);
+        tr.run(work, t.0.join("dst"));
+        let read = |n: &str| t.read(&format!("dst/d/{n}.txt"));
+        assert_eq!([read("a"), read("b"), read("c"), read("c (1)"), read("only-new")], ["new", "old", "old", "new", "new"]);
     }
 
     #[test]

@@ -40,7 +40,30 @@ pub struct Job {
     paused: bool,
     /// Every file's result so far, shared with the file list (☰) while it is open.
     log: Rc<RefCell<FileLog>>,
+    /// What it asks about files already there, while it waits for the answer.
+    ask: Option<Ask>,
 }
+
+/// A job's question, and the choices so far.
+struct Ask {
+    total: u64,
+    rows: Vec<AskRow>,
+    /// The rule for all the others.
+    all: String,
+}
+
+struct AskRow {
+    src: String,
+    /// (bytes, seconds since 1970) of the file to copy and of the one there.
+    new: (u64, i64),
+    old: (u64, i64),
+    /// Empty: as for all.
+    choice: String,
+}
+
+/// The choices for one of the files asked about.
+const PER_FILE: [(&str, &str); 5] =
+    [("", "As for all"), ("overwrite", "Overwrite"), ("skip", "Skip"), ("rename", "Keep both (rename new)"), ("renameold", "Keep both (rename existing)")];
 
 /// One file of a job: still to come (`status` empty), or how it went.
 #[derive(Default)]
@@ -356,11 +379,26 @@ impl JobList {
             last_point: None,
             paused: false,
             log: Rc::default(),
+            ask: None,
         });
     }
 
     pub fn busy(&self) -> bool {
         !self.jobs.is_empty()
+    }
+
+    pub fn ask(&mut self, q: &Value) {
+        let id = q["id"].as_u64().unwrap_or(0);
+        let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
+        let rows = q["clashes"].as_array().into_iter().flatten().map(|c| {
+            let n = |k: &str| c[k].as_u64().unwrap_or(0);
+            let t = |k: &str| c[k].as_i64().unwrap_or(0);
+            AskRow { src: c["src"].as_str().unwrap_or_default().to_string(), new: (n("srcLen"), t("srcTime")), old: (n("dstLen"), t("dstTime")), choice: String::new() }
+        });
+        j.ask = Some(Ask { total: q["total"].as_u64().unwrap_or(0), rows: rows.collect(), all: "skip".into() });
+        // In front of the user, who has to answer before it goes on.
+        self.window = true;
+        self.selected = Some(id);
     }
 
     pub fn progress(&mut self, p: &Value) {
@@ -373,6 +411,9 @@ impl JobList {
         let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
         let n = |k: &str| p[k].as_u64().unwrap_or(0);
         j.state = s("state");
+        if j.state != "asking" && j.state != "scanning" {
+            j.ask = None;
+        }
         j.phase = s("phase");
         let cur = s("current");
         if !cur.is_empty() {
@@ -615,7 +656,7 @@ fn draw_card(app: &mut App, ctx: &egui::Context, music_top: Option<f32>, actions
     let lift = music_top.map_or(80.0, |top| (screen.bottom() - top + 8.0).max(80.0));
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let all = &app.jobs.jobs;
-    let queued = all.iter().filter(|j| jobs.is_waiting(j.id)).count();
+    let queued = all.iter().filter(|j| j.ask.is_some() || jobs.is_waiting(j.id)).count();
     let running = all.len() - queued;
     let title = match all.as_slice() {
         [j] => format!("{} · {}", word(&j.op).0, j.name),
@@ -634,6 +675,9 @@ fn draw_card(app: &mut App, ctx: &egui::Context, music_top: Option<f32>, actions
     let mut line = Vec::new();
     if total > 0 {
         line.push(format!("{}%", (done * 100).checked_div(total).unwrap_or(0)));
+    }
+    if all.iter().any(|j| j.ask.is_some()) {
+        line.push("waiting for your answer".to_string());
     }
     if paused {
         line.push("paused".to_string());
@@ -711,7 +755,7 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
     let theme = app.theme.clone();
     let screen = ctx.content_rect();
     let jobs = app.handle.state::<crate::jobs::Jobs>();
-    let (queued, active): (Vec<&Job>, Vec<&Job>) = app.jobs.jobs.iter().partition(|j| jobs.is_waiting(j.id));
+    let (queued, active): (Vec<&Job>, Vec<&Job>) = app.jobs.jobs.iter().partition(|j| j.ask.is_some() || jobs.is_waiting(j.id));
     // The job clicked, else the first running one, else the next in line or the last finished.
     let listed = || app.jobs.jobs.iter().chain(app.jobs.history.iter().map(|p| &p.job));
     let selected = listed()
@@ -720,6 +764,7 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
         .or_else(|| app.jobs.history.first().map(|p| &p.job));
     let done = selected.and_then(|s| app.jobs.history.iter().find(|p| p.job.id == s.id));
     let mut save = None;
+    let mut reply = None;
     let mut choose = None;
     let mut clear = false;
     let mut open = true;
@@ -794,6 +839,10 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
                         ui.label(RichText::new("No transfers").color(theme.muted));
                         return;
                     };
+                    if let Some(ask) = &j.ask {
+                        question(ui, j, ask, &theme, &mut reply);
+                        return;
+                    }
                     if let Some(past) = done {
                         ui.add(egui::Label::new(RichText::new(&j.name).font(super::fonts::semibold_at(13.0)).color(theme.text)).truncate());
                         ui.add_space(4.0);
@@ -843,8 +892,100 @@ fn draw_window(app: &mut App, ctx: &egui::Context, actions: &mut Vec<(u64, &'sta
     if clear {
         app.jobs.history.clear();
     }
+    if let Some((id, change)) = reply {
+        answer(app, id, change);
+    }
     if let Some(id) = save {
         save_checksums(app, id);
+    }
+}
+
+/// What was clicked in a job's question.
+enum Reply {
+    /// The rule for all the others, or for the file at this place.
+    Choose(Option<usize>, String),
+    Continue,
+    Cancel,
+}
+
+fn question(ui: &mut egui::Ui, j: &Job, ask: &Ask, theme: &super::theme::Theme, reply: &mut Option<(u64, Reply)>) {
+    let title = match ask.total {
+        1 => "1 file is already there".to_string(),
+        n => format!("{} files are already there", fmt::thousands(n)),
+    };
+    ui.label(RichText::new(format!("{title} · {}", j.name)).font(super::fonts::semibold_at(13.0)).color(theme.text));
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(RichText::new("For all of them").size(12.0).color(theme.muted));
+        let mut all = ask.all.clone();
+        // Every rule but asking again.
+        if super::widgets::select(ui, "ask-all", &mut all, &super::prefs::CONFLICTS[1..], 280.0) {
+            *reply = Some((j.id, Reply::Choose(None, all)));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(egui::Button::new("Continue").with_class(super::style::ON)).clicked() {
+                *reply = Some((j.id, Reply::Continue));
+            }
+            if ui.add(egui::Button::new("Cancel job").with_class(super::style::FRAMED)).clicked() {
+                *reply = Some((j.id, Reply::Cancel));
+            }
+        });
+    });
+    ui.add_space(8.0);
+    let font = egui::FontId::proportional(12.0);
+    let row_h = 46.0;
+    let height = (ui.available_height() - 22.0).max(90.0);
+    egui::ScrollArea::vertical().id_salt(("ask", j.id)).auto_shrink([false, false]).max_height(height).show_rows(ui, row_h, ask.rows.len(), |ui, range| {
+        for i in range {
+            let f = &ask.rows[i];
+            ui.push_id(i, |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::hover());
+                let choice_w = 220.0;
+                let text_w = (r.width() - choice_w - 16.0).max(100.0);
+                let p = ui.painter_at(r);
+                let name = start_cut(ui, j.log.borrow().name(&f.src), egui::FontId::proportional(12.5), theme.text, text_w);
+                let tip = f.src.clone();
+                p.galley(pos2(r.min.x, r.min.y + 5.0), name, theme.text);
+                let file = |(len, at): (u64, i64)| format!("{}, {}", fmt::size(len), fmt::date(at));
+                // Which is newer is what one usually wants to know.
+                let newer = match f.new.1 - f.old.1 {
+                    d if d > 2 => " (newer)",
+                    d if d < -2 => " (older)",
+                    _ => "",
+                };
+                let line = format!("New: {}{newer}   ·   There: {}", file(f.new), file(f.old));
+                p.text(pos2(r.min.x, r.min.y + 25.0), egui::Align2::LEFT_TOP, line, font.clone(), theme.muted);
+                ui.interact(egui::Rect::from_min_size(r.min, vec2(text_w, row_h)), ui.unique_id().with("tip"), egui::Sense::hover()).on_hover_text(tip);
+                let at = egui::Rect::from_min_size(pos2(r.max.x - choice_w - 4.0, r.min.y + 6.0), vec2(choice_w, 33.0));
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                let mut choice = f.choice.clone();
+                if super::widgets::select(&mut ui, "ask-one", &mut choice, &PER_FILE, choice_w) {
+                    *reply = Some((j.id, Reply::Choose(Some(i), choice)));
+                }
+            });
+        }
+    });
+    if ask.total > ask.rows.len() as u64 {
+        ui.label(RichText::new(format!("{} more are not listed; they follow the choice for all", fmt::thousands(ask.total - ask.rows.len() as u64))).size(11.5).color(theme.muted));
+    }
+}
+
+fn answer(app: &mut App, id: u64, reply: Reply) {
+    let jobs = app.handle.state::<crate::jobs::Jobs>();
+    let Some(j) = app.jobs.jobs.iter_mut().find(|j| j.id == id) else { return };
+    let Some(ask) = &mut j.ask else { return };
+    let rule = |c: &str| serde_json::from_value::<crate::transfer::Conflict>(c.into()).ok();
+    match reply {
+        Reply::Choose(None, c) => ask.all = c,
+        Reply::Choose(Some(i), c) => ask.rows[i].choice = c,
+        Reply::Cancel => crate::jobs::cancel_job(id, jobs),
+        Reply::Continue => {
+            let Some(all) = rule(&ask.all) else { return };
+            let each = ask.rows.iter().enumerate().filter_map(|(i, r)| Some((i, rule(&r.choice)?))).collect();
+            jobs.answer(id, crate::jobs::Answer { all, each });
+            j.ask = None;
+        }
     }
 }
 
@@ -871,7 +1012,9 @@ fn section(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {
 
 /// What a queued job's entry says below its name.
 fn waiting_line(j: &Job, held: bool) -> String {
-    if held {
+    if j.ask.is_some() {
+        "Waiting for your answer".to_string()
+    } else if held {
         let (done, of) = progress(j);
         format!("On hold at {}%", (done * 100).checked_div(of).unwrap_or(0))
     } else if j.state == "scanning" {

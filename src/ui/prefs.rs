@@ -19,11 +19,14 @@ const SECTIONS: [&str; 5] = ["Appearance", "File list", "File colours", "Copy & 
 /// The section shown last, opened again next time.
 static SECTION: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) const CONFLICTS: [(&str, &str); 5] = [
+pub(super) const CONFLICTS: [(&str, &str); 8] = [
+    ("ask", "Ask if files exist"),
     ("older", "Overwrite older"),
+    ("different", "Replace if size or date differs"),
     ("skip", "Skip existing"),
     ("overwrite", "Overwrite all"),
     ("rename", "Keep both (rename new)"),
+    ("renameold", "Keep both (rename existing)"),
     ("resume", "Resume (skip complete files, continue partial ones)"),
 ];
 pub(super) const VERIFY: [(&str, &str); 4] = [("", "Off"), ("xxh3", "xxHash3 (fast)"), ("sha256", "SHA-256"), ("blake3", "BLAKE3")];

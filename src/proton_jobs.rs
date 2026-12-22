@@ -518,9 +518,10 @@ impl Job {
             plan.push((src.clone(), parent, name));
         }
         let (strategy, folders) = match self.conflict {
-            Conflict::Overwrite | Conflict::Older => ("create-new-revision", "merge"),
-            Conflict::Skip | Conflict::Resume => ("skip", "merge"),
-            Conflict::Rename => ("rename", "rename"),
+            Conflict::Overwrite | Conflict::Older | Conflict::Different => ("create-new-revision", "merge"),
+            Conflict::Skip | Conflict::Resume | Conflict::Ask => ("skip", "merge"),
+            // Drive's program can't rename what is there while uploading: the new one is renamed.
+            Conflict::Rename | Conflict::RenameOld => ("rename", "rename"),
         };
         // One upload per Drive folder; an item that gets another name goes from a staged copy.
         let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
@@ -736,7 +737,13 @@ impl Job {
         let mut name = proton::base(target).to_string();
         if let Some(existing) = proton::stat(target)? {
             match self.conflict {
-                Conflict::Skip | Conflict::Resume => return Ok(false),
+                Conflict::Skip | Conflict::Resume | Conflict::Ask => return Ok(false),
+                Conflict::Different if !existing.is_dir && proton::stat(src)?.is_some_and(|n| n.size == existing.size && n.mtime == existing.mtime) => return Ok(false),
+                Conflict::RenameOld => {
+                    let names: HashSet<String> = proton::list(&parent)?.into_iter().map(|n| n.name).collect();
+                    let aside = (1..).map(|n| numbered(&name, n)).find(|n| !names.contains(n)).unwrap_or_else(|| name.clone());
+                    proton::rename(target, &proton::join(&parent, &aside))?;
+                }
                 Conflict::Older if !existing.is_dir && proton::stat(src)?.is_some_and(|n| n.mtime <= existing.mtime) => return Ok(false),
                 Conflict::Rename => {
                     let names: HashSet<String> = proton::list(&parent)?.into_iter().map(|n| n.name).collect();

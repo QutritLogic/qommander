@@ -165,6 +165,9 @@ pub fn unpack_dialog(app: &mut App) {
 fn unpack(app: &mut App, archives: Vec<String>, dest: &str) {
     let conflict: Result<crate::transfer::Conflict, _> = serde_json::from_value(app.settings.conflict.clone().into());
     let conflict = conflict.unwrap_or(crate::transfer::Conflict::Older);
+    if conflict == crate::transfer::Conflict::Ask {
+        app.toast("Unpacking can't ask: files already there are skipped");
+    }
     let name = super::jobs::name_of(&archives, "archives");
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let id = crate::jobs::unpack_archives(app.handle.clone(), jobs, archives, dest.to_string(), conflict);
