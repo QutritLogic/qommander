@@ -390,6 +390,32 @@ impl JobList {
         !self.jobs.is_empty()
     }
 
+    /// A line on each job not yet finished.
+    pub fn unfinished(&self, jobs: &crate::jobs::Jobs) -> Vec<String> {
+        self.jobs
+            .iter()
+            .map(|j| {
+                let (done, of) = progress(j);
+                let waits = j.ask.is_some() || jobs.is_waiting(j.id);
+                let state = match (done * 100).checked_div(of) {
+                    _ if j.ask.is_some() => "waiting for your answer".to_string(),
+                    _ if waits => "queued".to_string(),
+                    Some(percent) => format!("{percent}% done"),
+                    None => "starting".to_string(),
+                };
+                // "Copying" is for what is under way.
+                let what = match j.op.as_str() {
+                    _ if !waits => word(&j.op).0,
+                    "move" => "Move",
+                    "extract" => "Unpack",
+                    "pack" => "Pack",
+                    _ => "Copy",
+                };
+                format!("{what} · {} · {state}", j.name)
+            })
+            .collect()
+    }
+
     pub fn ask(&mut self, q: &Value) {
         let id = q["id"].as_u64().unwrap_or(0);
         let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else { return };

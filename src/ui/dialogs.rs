@@ -3,6 +3,7 @@
 
 //! Dialogs over the window. One is shown at a time (the last one opened); Esc closes it.
 
+use crate::bus::Manager;
 use super::commands::{self, Cmd, PALETTE};
 use super::{App, LoadOpts, fmt};
 use eframe::egui::{self, Key, RichText};
@@ -86,6 +87,8 @@ pub enum Kind {
     Ask { label: String, text: String, select: Option<usize>, first: bool, secret: bool, on_ok: Option<OnText> },
     Confirm { text: String, ok: String, danger: bool, on_ok: Option<OnOk> },
     Errors { items: Vec<(String, String)> },
+    /// Closing while jobs are unfinished.
+    Quit,
     Transfer { op: String, sources: Vec<String>, dest: String, conflict: String, verify: String, first: bool, src_dir: String },
     Pick(Box<super::picklist::PickList>),
     Find(Box<super::finders::Find>),
@@ -129,6 +132,10 @@ impl Dialog {
 
     pub fn confirm(title: &str, text: &str, ok: &str, danger: bool, on_ok: impl FnOnce(&mut App) + 'static) -> Dialog {
         Dialog { title: title.into(), kind: Kind::Confirm { text: text.into(), ok: ok.into(), danger, on_ok: Some(Box::new(on_ok)) } }
+    }
+
+    pub fn quit() -> Dialog {
+        Dialog { title: "Quit while transfers are unfinished?".into(), kind: Kind::Quit }
     }
 
     pub fn errors(title: &str, items: Vec<(String, String)>) -> Dialog {
@@ -353,6 +360,39 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
                 return Outcome::Then(on_ok.take().unwrap());
             }
             if no {
+                return Outcome::Close;
+            }
+        }
+        Kind::Quit => {
+            use egui::class::HasClasses;
+            // Read every time: jobs go on, and may finish, while this is open.
+            let lines = app.jobs.unfinished(&app.handle.state::<crate::jobs::Jobs>());
+            if lines.is_empty() {
+                ui.label("They have all finished.");
+            } else {
+                egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    for line in &lines {
+                        ui.add(egui::Label::new(line.as_str()).truncate());
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new("Quitting stops them. What is finished stays, and nothing starts again by itself.").color(theme.muted));
+            }
+            ui.add_space(10.0);
+            let (mut quit, mut keep) = (false, false);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (text, class) = if lines.is_empty() { ("Quit", super::style::PRIMARY) } else { ("Quit anyway", super::style::DANGER) };
+                quit = ui.add(egui::Button::new(text).with_class(class)).clicked();
+                if !lines.is_empty() {
+                    keep = ui.add(egui::Button::new("Keep running").with_class(super::style::PRIMARY)).clicked();
+                }
+            });
+            if quit {
+                return Outcome::Then(Box::new(commands::quit));
+            }
+            // Enter keeps running: quitting has to be clicked.
+            if keep || enter {
                 return Outcome::Close;
             }
         }

@@ -852,9 +852,11 @@ pub fn run(app: &mut App, cmd: Cmd) {
             }
         }
         Quit => {
-            // A recording still running is finished and kept.
-            super::recorder::quit(app);
-            app.quit = true;
+            if app.jobs.busy() {
+                ask_quit(app);
+            } else {
+                quit(app);
+            }
         }
         Search => super::finders::find_dialog(app),
         Connect => super::servers::connect_dialog(app, None),
@@ -1116,6 +1118,20 @@ pub fn transfer_dialog(app: &mut App, op: &str, rows: &[super::pane::Row], sourc
     let conflict = app.settings.conflict.clone();
     let verify = app.settings.verify.clone();
     app.dialogs.push(Dialog::transfer(title, op, sources, dest, conflict, verify, src_dir));
+}
+
+/// Closes the app, whatever is running.
+pub fn quit(app: &mut App) {
+    // A recording still running is finished and kept.
+    super::recorder::quit(app);
+    app.quit = true;
+}
+
+/// Asks first; once, however often closing is tried.
+pub fn ask_quit(app: &mut App) {
+    if !app.dialogs.iter().any(|d| matches!(d.kind, super::dialogs::Kind::Quit)) {
+        app.dialogs.push(Dialog::quit());
+    }
 }
 
 /// Starts a copy or move job (called by the transfer dialog).
