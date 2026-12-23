@@ -643,6 +643,14 @@ impl Fs {
         };
     }
 
+    /// `set_mode`, saying why it failed.
+    pub fn try_set_mode(&self, p: &Path, mode: u32) -> io::Result<()> {
+        match self {
+            Fs::Local => fs::set_permissions(p, fs::Permissions::from_mode(mode & 0o7777)),
+            Fs::Remote(c) => c.set_attrs(&s(p), Some(mode), None),
+        }
+    }
+
     /// Reads from `offset`. `uncached`: past this computer's page cache (for verification).
     pub fn open_read(&self, p: &Path, offset: u64, uncached: bool) -> io::Result<Box<dyn Read + Send>> {
         match self {

@@ -85,6 +85,7 @@ pub enum Kind {
     Server(Box<super::servers::Server>),
     Colors(Box<super::colors::Colors>),
     Failures(Box<super::jobs::Failures>),
+    Permissions(Box<super::perms::Perms>),
     Preferences(Box<super::prefs::Prefs>),
     Legal(Box<super::legal::Legal>),
 }
@@ -508,6 +509,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         Kind::Server(s) => return super::servers::draw(app, ui, s),
         Kind::Colors(c) => return super::colors::draw(app, ui, c),
         Kind::Failures(f) => return super::jobs::draw_failures(app, ui, f),
+        Kind::Permissions(p) => return super::perms::draw(app, ui, p),
         Kind::Fuzzy(f) => return super::finders::draw_fuzzy(app, ui, f),
         Kind::Pick(p) => return super::picklist::draw(app, ui, p, cmds),
         Kind::Preferences(p) => return super::prefs::show(app, ui, p),

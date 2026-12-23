@@ -430,6 +430,23 @@ writable, so that the Trash can be emptied.
   bypass the Trash. Check the selection before you confirm.
 ]
 
+== Permissions <permissions>
+
+Right-click a file, folder or selection and choose #ui[Permissions…] (also in the command palette) to say who
+may *read*, *write* (change) and *execute* (run) it: the owner, the group, and others. The same can be typed as
+a number, such as `644` or `755`. A folder needs execute to be opened, and write for files to be added to it or
+removed from it.
+
+- With several items, a box with a dash means they differ: each keeps its own unless you click the box.
+- #ui[Apply to everything inside] also goes through the selected folders. Only the boxes you clicked, or the
+  number you typed, are applied, and execute isn't added to files that have none, so documents don't turn into
+  programs. Links are left alone, and what they lead to.
+- What couldn't be changed is listed with the reason: for one thing, only an item's owner can change it.
+  Changing the owner or group isn't possible here.
+
+It works on this computer's drives and on servers reached with SFTP, not on Proton Drive or in archives.
+FAT and exFAT drives don't store permissions.
+
 == New folders and files
 
 #key("F7") makes a new folder and opens it in the same panel (for `a/b/c`, the deepest one), so you

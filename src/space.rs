@@ -47,6 +47,18 @@ pub fn volume(p: &Path) -> Option<Volume> {
     })
 }
 
+const EXFAT_SUPER_MAGIC: i64 = 0x2011_bab0;
+
+/// Whether the drive `p` is on keeps permissions: FAT and exFAT don't.
+pub fn keeps_permissions(p: &Path) -> bool {
+    let Ok(c) = CString::new(p.ancestors().find(|a| a.is_dir()).unwrap_or(p).as_os_str().as_bytes()) else { return true };
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut fs) } != 0 {
+        return true;
+    }
+    !matches!(fs.f_type as i64, MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC)
+}
+
 /// A drive without room for a job.
 #[derive(Debug, PartialEq)]
 pub struct Shortfall {

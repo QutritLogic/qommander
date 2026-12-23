@@ -87,6 +87,7 @@ pub enum Cmd {
     SortDate,
     SortSize,
     CalcAllSizes,
+    Permissions,
     Favourite,
     Places,
     TogglePin,
@@ -191,6 +192,7 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::MkDir), "New folder", &[]),
             (Some(Cmd::Delete), "Move to Trash", &[]),
             (Some(Cmd::DeletePerm), "Delete permanently", &[]),
+            (Some(Cmd::Permissions), "Permissions: read, write and execute", &[]),
             (Some(Cmd::ClipCopy), "Copy files", &[]),
             (Some(Cmd::ClipCut), "Cut files", &[]),
             (Some(Cmd::ClipPaste), "Paste files", &[]),
@@ -853,6 +855,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         Copy | Move | CopySame => transfer(app, cmd),
         Delete | DeletePerm => delete(app, cmd == DeletePerm),
+        Permissions => permissions(app),
         Terminal => {
             let dir = app.tab().real_dir();
             if fmt::is_remote(&dir) {
@@ -1178,6 +1181,20 @@ pub fn start_transfer(app: &mut App, op: &str, sources: Vec<String>, dest: Strin
     if conf == crate::transfer::Conflict::Ask && cant {
         app.toast("This job can't ask: files already there are skipped");
     }
+}
+
+fn permissions(app: &mut App) {
+    let rows = app.tab().targets();
+    if rows.is_empty() {
+        return;
+    }
+    let paths = targets_paths(app);
+    if app.tab().archive.is_some() || paths.iter().any(|p| fmt::is_proton(p)) {
+        app.toast("Permissions can't be changed in archives or on Proton Drive");
+        return;
+    }
+    let (dir, what) = (app.tab().path.clone(), describe(&rows));
+    super::perms::open(app, paths, dir, what);
 }
 
 fn delete(app: &mut App, permanent: bool) {
