@@ -79,6 +79,8 @@ pub struct LoadOpts {
     pub no_history: bool,
     /// Don't log in when the server isn't connected (already tried).
     pub no_login: bool,
+    /// Back and Forward: where in the tab's history this folder is.
+    pub hpos: Option<usize>,
 }
 
 pub struct App {
@@ -387,6 +389,7 @@ impl App {
         let token = self.load_tokens;
         let tab = self.panes[pi].tab_mut();
         tab.load_seq += 1;
+        tab.going = opts.hpos;
         let (seq, tab_id) = (tab.load_seq, tab.id);
         let list = tab.list.clone().filter(|_| path == tab.path);
         tab.reading = Some((Instant::now(), token, 0, path.clone()));
@@ -468,7 +471,11 @@ impl App {
         // A pinned tab stays where it is: going elsewhere opens a new tab next to it.
         let mut ti = ti;
         if pane.tabs[ti].pinned && !pane.tabs[ti].path.is_empty() && listing.path != pane.tabs[ti].path {
-            let next = Tab::new("", pane.tabs[ti].sort.clone());
+            let mut next = Tab::new("", pane.tabs[ti].sort.clone());
+            // Back and Forward go on from the new tab.
+            if opts.hpos.is_some() {
+                next.history = pane.tabs[ti].history.clone();
+            }
             pane.tabs.insert(ti + 1, next);
             ti += 1;
             pane.cur = ti;
@@ -477,6 +484,10 @@ impl App {
         let changed = listing.path != tab.path && listing.archive.is_none();
         tab.list = list;
         tab.take_listing(listing.path.clone(), rows, listing.free, listing.archive, opts.focus.clone(), !opts.no_history);
+        // Only now that it is shown: a folder that is gone leaves the position where it was.
+        if let Some(p) = opts.hpos {
+            tab.hpos = p;
+        }
         if changed && !opts.silent {
             self.record_visit(&listing.path);
         }

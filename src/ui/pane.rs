@@ -72,6 +72,8 @@ pub struct Tab {
     pub sort: Sort,
     pub history: Vec<String>,
     pub hpos: usize,
+    /// Where in the history the folder being read is, for Back and Forward pressed again.
+    pub going: Option<usize>,
     pub dir_sizes: HashMap<String, u64>,
     pub filter: String,
     pub filter_mode: FilterMode,
@@ -104,6 +106,7 @@ impl Tab {
             sort,
             history: Vec::new(),
             hpos: 0,
+            going: None,
             dir_sizes: HashMap::new(),
             filter: String::new(),
             filter_mode: FilterMode::Types,

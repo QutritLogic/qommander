@@ -200,3 +200,38 @@ fn app_cd_takes_names_as_tab_writes_them() {
     assert_eq!(at(&mut a, "cd R\\&D && touch made"), start);
     assert!(dir.0.join("a/R&D/made").exists());
 }
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_back_keeps_its_place_when_a_folder_is_gone() {
+    let (mut a, dir) = in_a(&egui::Context::default(), "back");
+    let (in_folder, b) = (text(&dir.0.join("a")), text(&dir.0.join("b")));
+    a.load_dir(0, b.clone(), LoadOpts::default());
+    pump(&mut a);
+    let pos = a.tab().hpos;
+    fs::remove_dir_all(&in_folder).unwrap();
+    commands::run(&mut a, commands::Cmd::Back);
+    pump(&mut a);
+    assert_eq!((a.tab().path.clone(), a.tab().hpos), (b.clone(), pos));
+    // Back twice before the first has arrived goes two steps.
+    fs::create_dir_all(&in_folder).unwrap();
+    let c = text(&dir.0.join("c"));
+    fs::create_dir_all(&c).unwrap();
+    a.load_dir(0, c, LoadOpts::default());
+    pump(&mut a);
+    commands::run(&mut a, commands::Cmd::Back);
+    commands::run(&mut a, commands::Cmd::Back);
+    pump(&mut a);
+    assert_eq!(a.tab().path, in_folder);
+    // On a pinned tab, Back opens a new tab, and the pinned one stays put.
+    commands::run(&mut a, commands::Cmd::Forward);
+    pump(&mut a);
+    a.tab_mut().pinned = true;
+    let (path, pos, tabs) = (a.tab().path.clone(), a.tab().hpos, a.pane().tabs.len());
+    commands::run(&mut a, commands::Cmd::Back);
+    pump(&mut a);
+    assert_eq!(a.pane().tabs.len(), tabs + 1);
+    assert_eq!((a.tab().path.clone(), a.tab().hpos), (in_folder, pos - 1));
+    let pinned = &a.pane().tabs[a.pane().cur - 1];
+    assert_eq!((pinned.path.clone(), pinned.hpos), (path, pos));
+}

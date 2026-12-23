@@ -637,14 +637,14 @@ fn go_parent(app: &mut App) {
 
 fn go_history(app: &mut App, d: isize) {
     let a = app.active;
-    let t = app.tab_mut();
-    let to = t.hpos as isize + d;
+    let t = app.tab();
+    let from = t.going.filter(|_| t.reading.is_some()).unwrap_or(t.hpos);
+    let to = from as isize + d;
     if to < 0 || to as usize >= t.history.len() {
         return;
     }
-    t.hpos = to as usize;
-    let path = t.history[t.hpos].clone();
-    app.load_dir(a, path, LoadOpts { no_history: true, ..Default::default() });
+    let path = t.history[to as usize].clone();
+    app.load_dir(a, path, LoadOpts { no_history: true, hpos: Some(to as usize), ..Default::default() });
 }
 
 fn calc_size(app: &mut App, pi: usize, name: String) {
