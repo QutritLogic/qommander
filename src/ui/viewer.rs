@@ -10,7 +10,7 @@ use super::{App, fmt};
 use eframe::egui::{self, Color32, FontId, Key, RichText, text::LayoutJob};
 
 /// A run of text and its colour class ("" plain, "c" comment, "k" keyword …).
-type Run = (String, String);
+use crate::highlight::Run;
 
 pub enum Content {
     Loading,
@@ -63,14 +63,7 @@ fn load(path: String, hex: bool, highlight: bool, doc_px: u32) -> Loaded {
     match crate::viewer::read_preview(path, hex, Some(highlight)) {
         Err(e) => Loaded::Err(e),
         Ok(p) if p.kind == "image" => {
-            let Some((_, b64)) = p.data_url.split_once(',') else {
-                return Loaded::Err("bad picture".into());
-            };
-            use base64::Engine;
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
-                return Loaded::Err("bad picture".into());
-            };
-            match image::load_from_memory(&bytes) {
+            match image::load_from_memory(&p.picture) {
                 Ok(img) => {
                     let img = img.to_rgba8();
                     let size = [img.width() as usize, img.height() as usize];
@@ -81,44 +74,6 @@ fn load(path: String, hex: bool, highlight: bool, doc_px: u32) -> Loaded {
         }
         Ok(p) => Loaded::Text(p, hint),
     }
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
-}
-
-/// The backend's coloured HTML (spans with hl-* classes, never across lines) as runs per line.
-fn parse_html(html: &str) -> Vec<Vec<Run>> {
-    let mut lines = vec![Vec::new()];
-    let mut class = String::new();
-    let mut rest = html;
-    while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix("<span class=\"") {
-            let end = r.find("\">").unwrap_or(r.len());
-            class = r[..end].split_whitespace().map(|c| c.trim_start_matches("hl-")).collect::<Vec<_>>().join(" ");
-            rest = &r[(end + 2).min(r.len())..];
-            continue;
-        }
-        if let Some(r) = rest.strip_prefix("</span>") {
-            class.clear();
-            rest = r;
-            continue;
-        }
-        let stop = rest.find(['<', '\n']).unwrap_or(rest.len());
-        let stop = if stop == 0 && rest.starts_with('<') { rest[1..].find(['<', '\n']).map_or(rest.len(), |i| i + 1) } else { stop };
-        if stop > 0 {
-            lines.last_mut().unwrap().push((unescape(&rest[..stop]), class.clone()));
-            rest = &rest[stop..];
-        }
-        if let Some(r) = rest.strip_prefix('\n') {
-            lines.push(Vec::new());
-            rest = r;
-        }
-    }
-    if lines.last().is_some_and(Vec::is_empty) && lines.len() > 1 {
-        lines.pop();
-    }
-    lines
 }
 
 fn into_content(ctx: &egui::Context, name: &str, l: Loaded) -> Content {
@@ -136,9 +91,9 @@ fn into_content(ctx: &egui::Context, name: &str, l: Loaded) -> Content {
         Loaded::Text(p, _) if p.kind == "hex" => {
             Content::Hex { lines: p.text.lines().map(str::to_string).collect(), truncated: p.truncated, size: p.size }
         }
-        Loaded::Text(p, hint) => {
-            let lines = if !p.html.is_empty() {
-                parse_html(&p.html)
+        Loaded::Text(mut p, hint) => {
+            let lines = if !p.lines.is_empty() {
+                std::mem::take(&mut p.lines)
             } else {
                 let text = p.text.replace("\r\n", "\n");
                 let mut v: Vec<Vec<Run>> = text.split('\n').map(|l| vec![(l.to_string(), String::new())]).collect();
@@ -755,14 +710,5 @@ mod tests {
         };
         assert!(shown(true));
         assert!(!shown(false));
-    }
-
-    #[test]
-    fn parses_coloured_html() {
-        let lines = parse_html("<span class=\"hl-k\">fn</span> main() &lt;x&gt;\n<span class=\"hl-c hl-i\">// hi</span>\n");
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0][0], ("fn".to_string(), "k".to_string()));
-        assert_eq!(lines[0][1].0, " main() <x>");
-        assert_eq!(lines[1][0], ("// hi".to_string(), "c i".to_string()));
     }
 }

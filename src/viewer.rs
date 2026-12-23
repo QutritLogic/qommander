@@ -4,8 +4,6 @@
 //! File previews for the F3 lister and Ctrl+Q quick view.
 
 use crate::fsops::{err, expand};
-use base64::Engine;
-use serde::Serialize;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,32 +13,22 @@ const HEX_LIMIT: u64 = 256 << 10;
 const IMAGE_LIMIT: u64 = 40 << 20;
 pub const AUDIO_LIMIT: u64 = 512 << 20;
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub kind: &'static str,
     pub text: String,
-    pub data_url: String,
+    /// A picture's file, as it is.
+    pub picture: Vec<u8>,
     pub size: u64,
     pub truncated: bool,
-    /// The text with syntax colours, as HTML, when its language is known.
-    pub html: String,
-    /// The language's name, when `html` is set.
+    /// The text in coloured runs, when its language is known.
+    pub lines: Vec<Vec<crate::highlight::Run>>,
+    /// The language's name, when `lines` is set.
     pub syntax: String,
 }
 
-fn image_mime(p: &Path) -> Option<&'static str> {
-    let ext = p.extension()?.to_string_lossy().to_lowercase();
-    Some(match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "svg" => "image/svg+xml",
-        _ => return None,
-    })
+fn is_picture(p: &Path) -> bool {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
+    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg"))
 }
 
 fn hex_dump(data: &[u8]) -> String {
@@ -101,17 +89,16 @@ pub fn read_preview(path: String, hex: bool, highlight: Option<bool>) -> Result<
     let mut preview = Preview {
         kind: "text",
         text: String::new(),
-        data_url: String::new(),
+        picture: Vec::new(),
         size,
         truncated: false,
-        html: String::new(),
+        lines: Vec::new(),
         syntax: String::new(),
     };
 
-    if let Some(mime) = image_mime(&path).filter(|_| !hex && size <= IMAGE_LIMIT) {
-        let data = read(IMAGE_LIMIT)?;
+    if is_picture(&path) && !hex && size <= IMAGE_LIMIT {
+        preview.picture = read(IMAGE_LIMIT)?;
         preview.kind = "image";
-        preview.data_url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data));
         return Ok(preview);
     }
 
@@ -126,8 +113,8 @@ pub fn read_preview(path: String, hex: bool, highlight: Option<bool>) -> Result<
         preview.truncated = size > TEXT_LIMIT;
         preview.text = String::from_utf8_lossy(&data).into_owned();
         let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-        if let Some(h) = highlight.unwrap_or(false).then(|| crate::highlight::to_html(&name, &preview.text)).flatten() {
-            preview.html = h.html;
+        if let Some(h) = highlight.unwrap_or(false).then(|| crate::highlight::colour(&name, &preview.text)).flatten() {
+            preview.lines = h.lines;
             preview.syntax = h.syntax;
             preview.text.clear();
         }
