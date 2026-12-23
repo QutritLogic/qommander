@@ -269,7 +269,7 @@ pub fn error_from(stderr: &str, stdout: &str) -> io::Error {
     }
     let signed_out = ["log in", "login", "sign in", "signed in", "logged in", "unauthori", "authenticat", "session"]
         .iter()
-        .any(|w| low.contains(w));
+        .any(|w| without_names(&low).contains(w));
     if signed_out {
         return io::Error::new(io::ErrorKind::PermissionDenied, format!("{SIGNED_OUT} ({line})"));
     }
@@ -281,6 +281,14 @@ pub fn error_from(stderr: &str, stdout: &str) -> io::Error {
         io::ErrorKind::Other
     };
     io::Error::new(kind, line)
+}
+
+/// An error line without the names of files in it, which may hold any word ("session.mp4"):
+/// what follows "not found:", and everything from a Drive path on.
+fn without_names(line: &str) -> &str {
+    let line = line.split("not found:").next().unwrap_or(line);
+    let path = line.match_indices('/').find(|(i, _)| line[..*i].chars().next_back().is_none_or(|c| c.is_whitespace() || c == '\'' || c == '"'));
+    path.map_or(line, |(i, _)| &line[..i])
 }
 
 /// Waits for `child`, reading its output. `tick` runs every 20 ms meanwhile (to pause it or
@@ -750,6 +758,11 @@ mod tests {
     #[test]
     fn errors() {
         assert_eq!(error_from("Node not found: nope\n", "").kind(), io::ErrorKind::NotFound);
+        // Words of a sign-in in a file's name are only its name.
+        for line in ["Node not found: session.mp4", "Error: /my-files/session.mp4 not found", "Error: /my-files/a login page not found"] {
+            assert_eq!(error_from(line, "").kind(), io::ErrorKind::NotFound, "{line}");
+        }
+        assert_eq!(error_from("Session not found, please log in", "").kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(error_from("A file or folder with that name already exists", "").kind(), io::ErrorKind::AlreadyExists);
         let e = error_from("\u{1b}[31mPlease log in first: run auth login\u{1b}[0m\n", "");
         assert!(e.to_string().starts_with(SIGNED_OUT), "{e}");
