@@ -118,7 +118,7 @@ pub fn not_connected(site: &Site) -> io::Error {
     io::Error::new(io::ErrorKind::NotConnected, format!("not connected: {}", site.url("/")))
 }
 
-fn io_err(site: &Site, e: SftpError) -> io::Error {
+fn io_err(conn: &Conn, e: SftpError) -> io::Error {
     use io::ErrorKind::*;
     match e {
         SftpError::Status(s) => {
@@ -134,8 +134,8 @@ fn io_err(site: &Site, e: SftpError) -> io::Error {
         }
         // The connection went away: forget it, so the next use reconnects.
         SftpError::IO(_) | SftpError::Timeout => {
-            drop_conn(site);
-            io::Error::new(ConnectionAborted, format!("lost the connection to {}: {e}", site.authority()))
+            drop_this(conn);
+            io::Error::new(ConnectionAborted, format!("lost the connection to {}: {e}", conn.site.authority()))
         }
         other => io::Error::other(other.to_string()),
     }
@@ -531,7 +531,7 @@ impl Conn {
                 drop_this(self);
                 io::Error::new(io::ErrorKind::ConnectionAborted, format!("lost the connection to {}: {e}", self.site.authority()))
             } else {
-                io_err(&self.site, e)
+                io_err(self, e)
             }
         })
     }
@@ -718,7 +718,7 @@ pub struct RemoteRead {
 impl Read for RemoteRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("closed"))?;
-        block(f.read(buf)).map_err(|e| lost(&self.conn.site, e))
+        block(f.read(buf)).map_err(|e| lost(&self.conn, e))
     }
 }
 
@@ -747,12 +747,12 @@ pub struct RemoteWrite {
 impl Write for RemoteWrite {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("closed"))?;
-        block(f.write(buf)).map_err(|e| lost(&self.conn.site, e))
+        block(f.write(buf)).map_err(|e| lost(&self.conn, e))
     }
 
     fn flush(&mut self) -> io::Result<()> {
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("closed"))?;
-        block(f.flush()).map_err(|e| lost(&self.conn.site, e))
+        block(f.flush()).map_err(|e| lost(&self.conn, e))
     }
 }
 
@@ -760,14 +760,14 @@ impl RemoteWrite {
     /// Waits for every write to land, closes the file, then sets its mode and time.
     pub fn finish(mut self, mode: Option<u32>, mtime: Option<SystemTime>) -> io::Result<()> {
         let f = self.file.take().ok_or_else(|| io::Error::other("closed"))?;
-        let site = self.conn.site.clone();
+        let conn = self.conn.clone();
         block(async move {
             let mut f = f;
             f.flush().await?;
             f.shutdown().await?;
             f.close().await
         })
-        .map_err(|e| lost(&site, e))?;
+        .map_err(|e| lost(&conn, e))?;
         // Some servers refuse to change times or modes; the data is what matters.
         let _ = self.conn.set_attrs(&self.path, mode, mtime);
         Ok(())
@@ -783,12 +783,12 @@ impl Drop for RemoteWrite {
 }
 
 /// I/O errors from a file handle: a broken connection is forgotten so it reconnects.
-fn lost(site: &Site, e: io::Error) -> io::Error {
+fn lost(conn: &Conn, e: io::Error) -> io::Error {
     let gone = matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::TimedOut)
         || e.to_string().contains("session closed");
     if gone {
-        drop_conn(site);
-        return io::Error::new(io::ErrorKind::ConnectionAborted, format!("lost the connection to {}: {e}", site.authority()));
+        drop_this(conn);
+        return io::Error::new(io::ErrorKind::ConnectionAborted, format!("lost the connection to {}: {e}", conn.site.authority()));
     }
     e
 }
