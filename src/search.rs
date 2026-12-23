@@ -107,6 +107,13 @@ pub fn start_search(
                 break;
             }
             scanned += 1;
+            // What was found so far and how far it is, also while nothing more matches.
+            if last.elapsed() > Duration::from_millis(150) {
+                let current = e.path().parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let _ = app.emit("search-result", Batch { id, hits: &hits, scanned, current: &current });
+                hits.clear();
+                last = Instant::now();
+            }
             if !set.is_match(e.file_name()) {
                 continue;
             }
@@ -125,12 +132,6 @@ pub fn start_search(
                 mtime: entry.mtime,
             });
             found += 1;
-            if last.elapsed() > Duration::from_millis(150) {
-                let current = e.path().parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                let _ = app.emit("search-result", Batch { id, hits: &hits, scanned, current: &current });
-                hits.clear();
-                last = Instant::now();
-            }
         }
         let _ = app.emit("search-result", Batch { id, hits: &hits, scanned, current: "" });
         app.state::<Jobs>().finish(id);
