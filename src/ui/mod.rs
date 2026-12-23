@@ -158,10 +158,15 @@ impl App {
     ) -> App {
         let ctx = cc.egui_ctx.clone();
         handle.attach(ctx.clone());
-        install_fonts(&ctx);
+        // The fonts and the desktop's settings are asked of other programs: all at the same time.
+        let (system_dark, animations) = std::thread::scope(|s| {
+            let dark = s.spawn(theme::desktop_is_dark);
+            let animations = s.spawn(theme::animations_enabled);
+            install_fonts(&ctx);
+            (dark.join().unwrap_or(true), animations.join().unwrap_or(true))
+        });
         let stored = settings::load();
         let settings = stored.settings.clone();
-        let system_dark = theme::desktop_is_dark();
         let themes = Catalogue::load();
         let theme = themes.theme(&settings.theme, system_dark);
         let saved_pane = |id: &str| {
@@ -194,7 +199,7 @@ impl App {
             anchors: [[egui::Pos2::ZERO; 2]; 2],
             viewer: None,
             quick: viewer::Quick::default(),
-            animations: theme::animations_enabled(),
+            animations,
             audio: None,
             multi: None,
             audio_focus: None,
@@ -1276,38 +1281,52 @@ fn install_fonts(ctx: &egui::Context) {
         let local = exe.parent()?.parent()?.join("share/qommander/fonts").join(file);
         std::fs::read(local).or_else(|_| std::fs::read(std::path::Path::new("/usr/share/qommander/fonts").join(file))).ok()
     };
-    let mut fonts = egui::FontDefinitions::default();
-    // The web window's fonts: Ubuntu (variable: one file, the weight chosen per family) and
-    // Ubuntu Mono, with DejaVu and Noto for the symbols they lack.
-    let at = |weight: f32| FontTweak { coords: VariationCoords::new([("wght", weight)]), ..Default::default() };
-    let sans = find_family("Ubuntu:style=Regular", "Ubuntu").or_else(|| packaged("Ubuntu[wdth,wght].ttf"))
-        // Last, the system's own sans-serif (asking for Ubuntu gets an odd stand-in, e.g. a maths font).
-        .or_else(|| find("sans-serif"));
-    for (name, weight) in [("sans", 400.0), ("sans-medium", 500.0), ("sans-semibold", 600.0), ("sans-bold", 700.0)] {
-        if let Some(data) = &sans {
-            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data.clone()).tweak(at(weight))));
-        }
-    }
-    // On Omarchy, the desktop's monospace font (omarchy-font-set), as its terminals and bar use;
-    // not a bitmap font (Terminus), which egui loads but draws nothing with.
     let outline = |pattern: &str| -> Option<Vec<u8>> {
         let out = std::process::Command::new("fc-match").args(["-f", "%{outline}\n%{file}", pattern]).output().ok()?;
         let text = String::from_utf8(out.stdout).ok()?;
         let (outline, file) = text.split_once('\n')?;
         (outline.trim() == "True").then(|| std::fs::read(file.trim()).ok()).flatten()
     };
-    let desktop_mono = crate::themes::is_omarchy().then(|| outline("monospace")).flatten();
-    if let Some(data) = desktop_mono {
-        fonts.font_data.insert("mono".into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
-    } else if let Some(data) =
-        find_family("Ubuntu Mono:style=Regular", "Ubuntu Mono").or_else(|| packaged("UbuntuMono[wght].ttf")).or_else(|| find("DejaVu Sans Mono"))
-    {
-        fonts.font_data.insert("mono".into(), std::sync::Arc::new(egui::FontData::from_owned(data).tweak(at(400.0))));
+    let omarchy = crate::themes::is_omarchy();
+    // The web window's fonts: Ubuntu (variable: one file, the weight chosen per family) and
+    // Ubuntu Mono, with DejaVu and Noto for the symbols they lack. Each lookup runs a program,
+    // so they run at the same time.
+    let (sans, mono, others) = std::thread::scope(|s| {
+        let sans = s.spawn(|| {
+            find_family("Ubuntu:style=Regular", "Ubuntu").or_else(|| packaged("Ubuntu[wdth,wght].ttf"))
+                // Last, the system's own sans-serif (asking for Ubuntu gets an odd stand-in, e.g. a maths font).
+                .or_else(|| find("sans-serif"))
+        });
+        // On Omarchy, the desktop's monospace font (omarchy-font-set), as its terminals and bar use;
+        // not a bitmap font (Terminus), which egui loads but draws nothing with. (True: its weight
+        // is left as it is.)
+        let mono = s.spawn(|| match omarchy.then(|| outline("monospace")).flatten() {
+            Some(data) => Some((data, true)),
+            None => find_family("Ubuntu Mono:style=Regular", "Ubuntu Mono")
+                .or_else(|| packaged("UbuntuMono[wght].ttf"))
+                .or_else(|| find("DejaVu Sans Mono"))
+                .map(|data| (data, false)),
+        });
+        let find = &find;
+        let others: Vec<_> = [("dejavu", "DejaVu Sans"), ("dejavu-mono", "DejaVu Sans Mono"), ("symbols", "Noto Sans Symbols2"), ("math", "Noto Sans Math")]
+            .map(|(name, pattern)| (name, s.spawn(move || find(pattern))))
+            .into();
+        let others: Vec<_> = others.into_iter().map(|(name, found)| (name, found.join().ok().flatten())).collect();
+        (sans.join().ok().flatten(), mono.join().ok().flatten(), others)
+    });
+    let mut fonts = egui::FontDefinitions::default();
+    let at = |weight: f32| FontTweak { coords: VariationCoords::new([("wght", weight)]), ..Default::default() };
+    for (name, weight) in [("sans", 400.0), ("sans-medium", 500.0), ("sans-semibold", 600.0), ("sans-bold", 700.0)] {
+        if let Some(data) = &sans {
+            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data.clone()).tweak(at(weight))));
+        }
     }
-    for (name, pattern) in
-        [("dejavu", "DejaVu Sans"), ("dejavu-mono", "DejaVu Sans Mono"), ("symbols", "Noto Sans Symbols2"), ("math", "Noto Sans Math")]
-    {
-        if let Some(data) = find(pattern) {
+    if let Some((data, desktop)) = mono {
+        let data = egui::FontData::from_owned(data);
+        fonts.font_data.insert("mono".into(), std::sync::Arc::new(if desktop { data } else { data.tweak(at(400.0)) }));
+    }
+    for (name, data) in others {
+        if let Some(data) = data {
             fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
         }
     }
