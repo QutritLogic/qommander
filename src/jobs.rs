@@ -144,10 +144,11 @@ impl Control {
         }
     }
 
-    /// Sleeps unless cancelled, or a file is to be skipped. Returns false if cancelled.
-    pub fn sleep(&self, d: Duration) -> bool {
+    /// Sleeps unless cancelled, or `file` (the one being waited for) is to be skipped. Returns
+    /// false if cancelled.
+    pub fn sleep(&self, d: Duration, file: Option<&str>) -> bool {
         let g = self.lock.lock().unwrap();
-        let _ = self.cv.wait_timeout_while(g, d, |_| !self.cancelled() && !self.skip_asked.load(Ordering::Relaxed)).unwrap();
+        let _ = self.cv.wait_timeout_while(g, d, |_| !self.cancelled() && !file.is_some_and(|f| self.skips(f))).unwrap();
         !self.cancelled()
     }
 }
@@ -882,6 +883,18 @@ pub fn pack_files(app: AppHandle, jobs: State<Jobs>, sources: Vec<String>, dest:
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_skip_ends_only_the_wait_for_its_own_file() {
+        let c = Control::default();
+        c.skip("a".into());
+        let t = std::time::Instant::now();
+        assert!(c.sleep(Duration::from_millis(60), Some("b")));
+        assert!(t.elapsed() >= Duration::from_millis(60), "an earlier skip doesn't cut later waits short");
+        let t = std::time::Instant::now();
+        assert!(c.sleep(Duration::from_secs(20), Some("a")));
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn jobs_on_the_same_disk_wait_their_turn() {

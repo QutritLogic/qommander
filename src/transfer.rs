@@ -1593,7 +1593,7 @@ impl Transfer {
                     self.dst.refresh();
                     self.current = format!("{} — retry {attempt}/{} after: {e}", src.display(), self.retries);
                     self.emit(true);
-                    if !self.ctl.sleep(self.retry_delay) {
+                    if !self.ctl.sleep(self.retry_delay, self.file.as_ref().map(|f| f.0.as_str())) {
                         let _ = self.dst.remove_file(&part);
                         let _ = self.dst.remove_file(&mark);
                         return Err(interrupted());
