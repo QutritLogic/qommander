@@ -262,7 +262,9 @@ pub struct Transfer {
     /// Sources whose file is now at the destination (copied, verified, or already there the
     /// same): what a move may remove. Only these, so a skipped file or one that appeared on
     /// the source meanwhile is never deleted.
-    arrived: std::collections::HashSet<PathBuf>,
+    arrived: HashMap<PathBuf, PathBuf>,
+    /// The same for a move's folders, so a failed removal can say where one went.
+    arrived_dirs: HashMap<PathBuf, PathBuf>,
     /// The folders holding something in `arrived`, so removing skips the rest unlisted.
     arrived_in: std::collections::HashSet<PathBuf>,
     /// Size and date of each source when it was copied: a source changed since then (new work
@@ -284,6 +286,17 @@ pub struct Transfer {
     shown: Vec<(PathBuf, String)>,
     /// Scratch files already verified against Drive's checksum: their move counts as verified.
     pre_verified: std::collections::HashSet<PathBuf>,
+}
+
+/// A folder nothing can be added to or removed from: no one has write permission on it.
+/// Only looked up on this computer's drives.
+fn is_read_only_folder(fs: &Fs, folder: Option<&Path>) -> bool {
+    fs.is_local() && folder.is_some_and(|f| fs.stat(f).is_ok_and(|m| m.is_dir && m.mode & 0o222 == 0))
+}
+
+/// Whether `e` is what a read-only folder gives for something done to `path` in it.
+fn in_read_only_folder(fs: &Fs, path: &Path, e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied && is_read_only_folder(fs, path.parent())
 }
 
 fn interrupted() -> io::Error {
@@ -533,6 +546,7 @@ impl Transfer {
             bytes_shown: 0,
             written: HashMap::new(),
             arrived: Default::default(),
+            arrived_dirs: Default::default(),
             arrived_in: Default::default(),
             arrived_as: Default::default(),
             moved: Default::default(),
@@ -807,6 +821,12 @@ impl Transfer {
         {
             self.landed_in.insert(folder.to_path_buf());
         }
+        let error = match error {
+            Some(e) if e.ends_with("(os error 13)") && is_read_only_folder(&self.dst, dst.parent()) && !e.starts_with("copied") => {
+                Some("the destination folder is read-only".into())
+            }
+            e => e,
+        };
         let ev = FileEvent {
             hash,
             src: self.display_src(src),
@@ -819,7 +839,7 @@ impl Transfer {
             self.failed.push(ev.clone());
         }
         if self.op == Op::Move && matches!(status, "done" | "verified" | "complete") {
-            self.arrived.insert(src.to_path_buf());
+            self.arrived.insert(src.to_path_buf(), dst.to_path_buf());
             self.arrived_within(src.parent());
         }
         self.pending.push(ev);
@@ -1127,6 +1147,7 @@ impl Transfer {
             self.set_phase("copying");
             self.emit(true);
             self.arrived.clear();
+            self.arrived_dirs.clear();
             self.arrived_in.clear();
             self.arrived_as.clear();
             self.moved.clear();
@@ -1170,7 +1191,7 @@ impl Transfer {
         if self.moved.contains(src) {
             return true;
         }
-        let arrived_below = |t: &Transfer| t.arrived_in.contains(src) || t.arrived.contains(src);
+        let arrived_below = |t: &Transfer| t.arrived_in.contains(src) || t.arrived.contains_key(src);
         if !arrived_below(self) {
             return false;
         }
@@ -1186,7 +1207,7 @@ impl Transfer {
             }
         };
         if !m.is_dir {
-            if !self.arrived.contains(src) {
+            if !self.arrived.contains_key(src) {
                 return false;
             }
             // Saved into since it was copied (a long move): the copy is older, so the source stays.
@@ -1241,8 +1262,11 @@ impl Transfer {
         }
     }
 
+    /// Recorded with where the copy went, not the source: Retry copies to what is recorded.
     fn record_kept(&mut self, src: &Path, e: &io::Error) {
-        self.record(src, src, "failed", 0, Some(format!("copied, but the original couldn't be removed: {e}")));
+        let dst = self.arrived.get(src).or_else(|| self.arrived_dirs.get(src)).cloned().unwrap_or_else(|| src.to_path_buf());
+        let why = if in_read_only_folder(&self.src, src, e) { "its folder is read-only".into() } else { e.to_string() };
+        self.record(src, &dst, "failed", 0, Some(format!("copied, but the original couldn't be removed: {why}")));
     }
 
     fn remember(&mut self, dst: &Path) {
@@ -1441,6 +1465,7 @@ impl Transfer {
         if self.op == Op::Move {
             // Its originals may go, empty folders too, once everything in them arrived.
             self.arrived_within(Some(src));
+            self.arrived_dirs.insert(src.to_path_buf(), dst.clone());
         }
         let children = match self.src.read_dir(src) {
             Ok(mut c) => {
@@ -1859,6 +1884,48 @@ mod tests {
         let (mut t, _) = new_transfer(op, conflict, None, Arc::default());
         t.run(sources.iter().map(|s| (s.clone(), None)).collect(), dest);
         t
+    }
+
+    /// A move out of a read-only folder copies the files and then can't remove them. The
+    /// failures must say where each copy went, or Retry copies the source onto itself.
+    #[test]
+    fn retrying_originals_that_could_not_be_removed() {
+        for conflict in [Conflict::Overwrite, Conflict::Rename] {
+            let t = Tmp::new(&format!("kept-{conflict:?}"));
+            t.write("src/proj/a", "a");
+            t.write("src/proj/sub/b", "b");
+            fs::create_dir_all(t.0.join("dst")).unwrap();
+            if conflict == Conflict::Rename {
+                t.write("dst/proj", "another file of that name");
+            }
+            let folders = [t.0.join("src/proj/sub"), t.0.join("src/proj")];
+            let mode = |m| folders.iter().rev().for_each(|d| fs::set_permissions(d, fs::Permissions::from_mode(m)).unwrap());
+            mode(0o555);
+            let r = transfer(Op::Move, conflict, &[t.0.join("src/proj")], t.0.join("dst"));
+            let copies = fs::read_dir(t.0.join("dst")).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+            assert_eq!(r.failed.len(), 2);
+            for f in &r.failed {
+                assert!(Path::new(&f.dst).starts_with(&copies), "{} is not in {}", f.dst, copies.display());
+                assert_eq!(f.error.as_deref(), Some("copied, but the original couldn't be removed: its folder is read-only"));
+            }
+
+            // The copies took the folders' permissions: into those, and the message says so.
+            let pairs: Vec<_> = r.failed.iter().map(|f| (PathBuf::from(&f.src), Some(PathBuf::from(&f.dst)))).collect();
+            let (mut again, _) = new_transfer(Op::Move, Conflict::Overwrite, None, Arc::default());
+            again.run(pairs.clone(), PathBuf::new());
+            assert!(again.failed.iter().all(|f| f.error.as_deref() == Some("the destination folder is read-only")), "{:?}", again.failed.iter().map(|f| &f.error).collect::<Vec<_>>());
+
+            // Both made writable: Retry finishes the move.
+            mode(0o755);
+            for d in [copies.join("sub"), copies.clone()] {
+                fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let (mut again, _) = new_transfer(Op::Move, Conflict::Overwrite, None, Arc::default());
+            again.run(pairs, PathBuf::new());
+            assert!(again.failed.is_empty());
+            assert!(!t.0.join("src/proj/a").exists() && !t.0.join("src/proj/sub/b").exists());
+            assert_eq!(fs::read_to_string(copies.join("sub/b")).unwrap(), "b");
+        }
     }
 
     #[test]
