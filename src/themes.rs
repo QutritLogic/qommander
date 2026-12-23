@@ -16,7 +16,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use crate::bus::{AppHandle, Emitter, Manager};
+use crate::bus::{AppHandle, Event, Manager};
 
 /// The theme's keys, and the CSS variables they set.
 const KEYS: [(&str, &str); 14] = [
@@ -631,10 +631,10 @@ pub fn watch(app: &AppHandle) {
         }
         let ours = |p: &PathBuf| p.starts_with(&themes) || p.file_name().is_some_and(|n| n == "theme.generation");
         if e.paths.iter().any(ours) {
-            let _ = handle.emit("themes-changed", ());
+            handle.send(Event::ThemesChanged);
         }
         if e.paths.contains(&font_file) {
-            let _ = handle.emit("fonts-changed", ());
+            handle.send(Event::FontsChanged);
         }
     }) else {
         return;

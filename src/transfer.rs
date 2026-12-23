@@ -8,7 +8,7 @@ use crate::hash::{Algo, Hasher};
 use crate::jobs::Control;
 use crate::space;
 use crate::vfs::{Fs, Meta, fault};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -60,93 +60,86 @@ pub enum Conflict {
 pub const CLASHES_SHOWN: usize = 1000;
 
 /// A file that is already there, and the one that would take its place.
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct Clash {
-    src: String,
-    dst: String,
-    src_len: u64,
-    src_time: i64,
-    dst_len: u64,
-    dst_time: i64,
+    pub src: String,
+    pub src_len: u64,
+    pub src_time: i64,
+    pub dst_len: u64,
+    pub dst_time: i64,
 }
 
 fn seconds(t: SystemTime) -> i64 {
     t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Default)]
 pub struct FileEvent {
-    src: String,
-    dst: String,
+    pub src: String,
+    pub dst: String,
     /// done | verified | complete | skipped | failed
-    status: &'static str,
-    size: u64,
-    error: Option<String>,
+    pub status: &'static str,
+    pub size: u64,
+    pub error: Option<String>,
     /// The checksum both copies gave, of a verified file.
-    hash: Option<String>,
+    pub hash: Option<String>,
 }
 
 /// The longest list of files to come that is sent; files past it are listed as they finish.
 pub const PLAN_CAP: usize = 200_000;
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress<'a> {
-    id: u64,
-    op: &'static str,
+#[derive(Default)]
+pub struct Progress {
+    pub id: u64,
+    pub op: &'static str,
     /// queued | running | paused | done | cancelled
-    state: &'static str,
+    pub state: &'static str,
     /// copying | verifying | removing (a move's originals, once they arrived)
-    phase: &'static str,
-    current: &'a str,
-    done_bytes: u64,
-    verified_bytes: u64,
-    total_bytes: u64,
-    verify: Option<Algo>,
-    done_files: u64,
-    total_files: u64,
+    pub phase: &'static str,
+    pub current: String,
+    pub done_bytes: u64,
+    pub verified_bytes: u64,
+    pub total_bytes: u64,
+    pub verify: Option<Algo>,
+    pub done_files: u64,
+    pub total_files: u64,
     /// File results since the previous event.
-    files: &'a [FileEvent],
+    pub files: Vec<FileEvent>,
     /// Once, after counting: what the job is going to do, as (source, size).
-    planned: &'a [(String, u64, String)],
+    pub planned: Vec<(String, u64, String)>,
     /// The file being copied or checked: its source, how far it is, and its size.
-    file: Option<(&'a str, u64, u64)>,
+    pub file: Option<(String, u64, u64)>,
     /// Seconds this job has run so far: the clock for its speed. The window may read these
     /// reports long after they were sent (it doesn't draw while hidden).
-    ran: f64,
+    pub ran: f64,
     /// Of `ran`, the seconds spent reading back to verify.
-    #[serde(rename = "checkSecs")]
-    check_secs: f64,
+    pub check_secs: f64,
     /// `done_bytes` and `verified_bytes` less the files left as they were, for the speeds.
-    copied: u64,
-    checked: u64,
+    pub copied: u64,
+    pub checked: u64,
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct Done {
-    id: u64,
-    op: &'static str,
-    verify: Option<Algo>,
-    cancelled: bool,
+    pub id: u64,
+    pub op: &'static str,
+    pub verify: Option<Algo>,
+    pub cancelled: bool,
     /// Files that arrived: not those skipped, failed or already there.
-    done_files: u64,
-    skipped: u64,
+    pub done_files: u64,
+    pub skipped: u64,
     /// Files found complete at the destination (Resume).
-    complete: u64,
-    verified: u64,
-    failed: Vec<FileEvent>,
+    pub complete: u64,
+    pub verified: u64,
+    pub failed: Vec<FileEvent>,
     /// The folders on this computer's drives that files arrived in.
-    to: Vec<PathBuf>,
+    pub to: Vec<PathBuf>,
     /// Time spent copying and checking (not counting, queued or paused); of it, the checking;
     /// and the bytes each took.
-    secs: f64,
-    #[serde(rename = "checkSecs")]
-    check_secs: f64,
-    copied: u64,
-    checked: u64,
+    pub secs: f64,
+    pub check_secs: f64,
+    pub copied: u64,
+    pub checked: u64,
 }
 
 impl Done {
@@ -208,7 +201,7 @@ pub struct Transfer {
     /// Whether the file last recorded arrived, and the folders any did.
     last_arrived: bool,
     landed_in: BTreeSet<PathBuf>,
-    on_progress: Box<dyn FnMut(&Progress) + Send>,
+    on_progress: Box<dyn FnMut(Progress) + Send>,
     id: u64,
     op: Op,
     conflict: Conflict,
@@ -491,7 +484,7 @@ impl Transfer {
         conflict: Conflict,
         verify: Option<Algo>,
         ctl: Arc<Control>,
-        on_progress: Box<dyn FnMut(&Progress) + Send>,
+        on_progress: Box<dyn FnMut(Progress) + Send>,
     ) -> Self {
         Transfer {
             on_progress,
@@ -786,21 +779,21 @@ impl Transfer {
             op: self.op_name(),
             state: self.state,
             phase: self.phase,
-            current: &self.current,
+            current: self.current.clone(),
             done_bytes: if self.label == Some("extract") { self.bytes_shown } else { self.done_bytes },
             verified_bytes: self.verified_bytes,
             total_bytes: self.total_bytes,
             verify: self.verify,
             done_files: self.done_files,
             total_files: self.total_files,
-            files: &files,
-            planned: &std::mem::take(&mut self.planned),
+            files,
+            planned: std::mem::take(&mut self.planned),
             file: self.file.as_ref().map(|(src, size, done, checked)| {
                 let got = if self.phase == "verifying" { self.verified_bytes.saturating_sub(*checked) } else { self.done_bytes.saturating_sub(*done) };
-                (src.as_str(), got.min(*size), *size)
+                (src.clone(), got.min(*size), *size)
             }),
         };
-        (self.on_progress)(&p);
+        (self.on_progress)(p);
     }
 
     fn record(&mut self, src: &Path, dst: &Path, status: &'static str, size: u64, error: Option<String>) {
@@ -1004,7 +997,6 @@ impl Transfer {
             if found.len() < CLASHES_SHOWN {
                 found.push(Clash {
                     src: self.display_src(src),
-                    dst: self.dst.display(dst),
                     src_len: mine.len,
                     src_time: seconds(mine.mtime),
                     dst_len: there.len,
@@ -1854,7 +1846,7 @@ mod tests {
     fn new_transfer(op: Op, conflict: Conflict, verify: Option<Algo>, ctl: Arc<Control>) -> (Transfer, Arc<Mutex<Vec<String>>>) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = log.clone();
-        let mut t = Transfer::new(1, op, conflict, verify, ctl, Box::new(move |p: &Progress| {
+        let mut t = Transfer::new(1, op, conflict, verify, ctl, Box::new(move |p: Progress| {
             let mut l = sink.lock().unwrap();
             l.push(format!("state:{}", p.state));
             l.extend(p.files.iter().map(|f| format!("{}:{}", f.status, Path::new(&f.src).file_name().unwrap().to_string_lossy())));
@@ -2417,7 +2409,7 @@ mod tests {
         type Sent = (Vec<(String, String)>, u64);
         let seen: Arc<Mutex<Vec<Sent>>> = Arc::default();
         let log = seen.clone();
-        let mut tr = Transfer::new(1, Op::Copy, Conflict::Skip, Some(Algo::Xxh3), Arc::default(), Box::new(move |p: &Progress| {
+        let mut tr = Transfer::new(1, Op::Copy, Conflict::Skip, Some(Algo::Xxh3), Arc::default(), Box::new(move |p: Progress| {
             if !p.planned.is_empty() {
                 log.lock().unwrap().push((p.planned.iter().map(|(s, _, d)| (s.clone(), d.clone())).collect(), p.done_bytes));
             }

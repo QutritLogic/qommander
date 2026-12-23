@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
-use crate::bus::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Event, Manager, State};
 use walkdir::WalkDir;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -316,40 +316,36 @@ pub fn save_copied(sum: Sum, files: &[(&str, &str)]) -> Result<(PathBuf, usize),
 
 // ── jobs ──────────────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Progress<'a> {
-    id: u64,
-    done: u64,
-    total: u64,
-    files_done: usize,
-    files: usize,
-    file: &'a str,
+pub struct Progress {
+    pub id: u64,
+    pub done: u64,
+    pub total: u64,
+    pub files_done: usize,
+    pub files: usize,
+    pub file: String,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Check {
-    name: String,
+    pub name: String,
     /// "ok", "failed" (different hash), "missing" or "error" (couldn't be read).
-    status: &'static str,
-    expected: String,
-    actual: Option<String>,
-    error: Option<String>,
+    pub status: &'static str,
+    pub expected: String,
+    pub actual: Option<String>,
+    pub error: Option<String>,
 }
 
-#[derive(Serialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-struct Done {
-    id: u64,
-    cancelled: bool,
-    error: Option<String>,
+#[derive(Default)]
+pub struct Done {
+    pub id: u64,
+    pub cancelled: bool,
+    pub error: Option<String>,
     /// Verify: one per listed file.
-    results: Vec<Check>,
+    pub results: Vec<Check>,
     /// Create: the checksum files written.
-    written: Vec<String>,
+    pub written: Vec<String>,
     /// One file's hashes, in the order asked for.
-    hashes: Vec<String>,
+    pub hashes: Vec<String>,
 }
 
 /// Reports progress at most ten times a second.
@@ -368,7 +364,7 @@ impl Reporter<'_> {
         if force || self.last.elapsed() >= Duration::from_millis(100) {
             self.last = Instant::now();
             let (id, done, total, files_done, files) = (self.id, self.done, self.total, self.files_done, self.files);
-            let _ = self.app.emit("checksum-progress", Progress { id, done, total, files_done, files, file });
+            self.app.send(Event::ChecksumProgress(Progress { id, done, total, files_done, files, file: file.to_string() }));
         }
     }
 }
@@ -385,7 +381,7 @@ fn spawn(app: AppHandle, jobs: &Jobs, dir: &Path, work: impl FnOnce(&mut Reporte
         done.cancelled = ctl.cancelled();
         app.state::<Jobs>().finish(id);
         crate::when_done::other_job_done(&app);
-        let _ = app.emit("checksum-done", done);
+        app.send(Event::ChecksumDone(done));
     });
     id
 }

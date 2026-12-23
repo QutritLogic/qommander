@@ -6,9 +6,9 @@
 //! Decided and done here rather than in the window, which doesn't draw while hidden or behind a
 //! locked screen. The choice is for the transfers under way only, and is never saved.
 
-use crate::bus::{AppHandle, Emitter, Manager};
+use crate::transfer::Done;
+use crate::bus::{AppHandle, Event, Manager};
 use crate::system::Place;
-use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -40,6 +40,16 @@ struct Inner {
     waiting: bool,
 }
 
+/// What the window is told.
+pub enum Report {
+    /// How it went, to show.
+    Say { text: String, error: bool },
+    /// The countdown to suspending or shutting down has started.
+    Counting,
+    /// The drive mounted here is about to be ejected: panels showing it leave.
+    Leave(String),
+}
+
 /// What to do about a run that has just ended.
 #[derive(Debug, PartialEq)]
 enum Verdict {
@@ -50,10 +60,10 @@ enum Verdict {
 }
 
 impl Inner {
-    fn note(&mut self, done: &Value) {
+    fn note(&mut self, done: &Done) {
         self.waiting = true;
-        self.targets.extend(done["to"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from));
-        self.spoiled |= done["cancelled"].as_bool().unwrap_or(false) || done["failed"].as_array().is_some_and(|f| !f.is_empty());
+        self.targets.extend(done.to.iter().cloned());
+        self.spoiled |= done.cancelled || !done.failed.is_empty();
     }
 
     /// No transfer is left.
@@ -123,7 +133,7 @@ impl WhenDone {
 }
 
 /// Every finished transfer passes by here.
-pub fn job_done(app: &AppHandle, done: &Value) {
+pub fn job_done(app: &AppHandle, done: &Done) {
     let (Some(state), Some(jobs)) = (app.try_state::<WhenDone>(), app.try_state::<crate::jobs::Jobs>()) else { return };
     let verdict = {
         let mut s = state.0.lock().unwrap();
@@ -164,7 +174,7 @@ fn act(app: &AppHandle, verdict: Verdict) {
 /// Tells the user, in the window and (when another is in use) on the desktop.
 fn say(app: &AppHandle, title: &str, text: &str, error: bool) {
     crate::notice::send(title.to_string(), text.to_string());
-    let _ = app.emit("when-done", json!({ "say": format!("{title}: {text}"), "error": error }));
+    app.send(Event::WhenDone(Report::Say { text: format!("{title}: {text}"), error }));
 }
 
 fn run(app: &AppHandle, action: Action, token: u64) {
@@ -192,7 +202,7 @@ fn run(app: &AppHandle, action: Action, token: u64) {
     let what = if action == Action::Suspend { "Suspending" } else { "Shutting down" };
     state.0.lock().unwrap().left = Some(COUNTDOWN);
     crate::notice::send("Transfers finished".into(), format!("{what} in {COUNTDOWN} seconds. Open Qommander to cancel."));
-    let _ = app.emit("when-done", json!({ "counting": true }));
+    app.send(Event::WhenDone(Report::Counting));
     loop {
         thread::sleep(Duration::from_secs(1));
         let mut s = state.0.lock().unwrap();
@@ -266,7 +276,7 @@ fn eject(app: &AppHandle, targets: &BTreeSet<PathBuf>) {
     }
     for d in drives {
         // Panels showing it leave first.
-        let _ = app.emit("when-done", json!({ "leave": d.path }));
+        app.send(Event::WhenDone(Report::Leave(d.path.clone())));
         thread::sleep(Duration::from_millis(300));
         match crate::system::eject_volume(d.device.clone().unwrap_or_default()) {
             Ok(()) => say(app, "Ejected", &format!("{} can be removed safely.", d.name), false),
@@ -281,11 +291,11 @@ mod tests {
 
     #[test]
     fn a_failure_or_a_cancel_calls_it_off() {
-        let fine = json!({"to": ["/mnt/usb/a"], "failed": [], "cancelled": false});
+        let fine = Done { to: vec!["/mnt/usb/a".into()], ..Default::default() };
         let mut s = Inner { action: Some(Action::ShutDown), ..Default::default() };
         s.note(&fine);
         assert!(matches!(s.ended(), Verdict::Start(Action::ShutDown, _)));
-        for bad in [json!({"failed": [{}]}), json!({"cancelled": true})] {
+        for bad in [Done { failed: vec![Default::default()], ..Default::default() }, Done { cancelled: true, ..Default::default() }] {
             let mut s = Inner { action: Some(Action::ShutDown), ..Default::default() };
             s.note(&bad);
             s.note(&fine);
@@ -301,7 +311,7 @@ mod tests {
         let mut s = Inner { action: Some(Action::Suspend), ..Default::default() };
         // A search that ends before any transfer has starts nothing.
         assert_eq!(s.other_ended(true), Verdict::Nothing);
-        s.note(&json!({})); // the last transfer, with the search still running
+        s.note(&Done::default()); // the last transfer, with the search still running
         assert_eq!(s.other_ended(false), Verdict::Nothing);
         assert!(matches!(s.other_ended(true), Verdict::Start(Action::Suspend, _)));
         assert_eq!(s.other_ended(true), Verdict::Nothing, "once");

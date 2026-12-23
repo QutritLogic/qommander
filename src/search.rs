@@ -6,37 +6,32 @@
 use crate::fsops::{entry_for, err, expand};
 use crate::jobs::Jobs;
 use globset::{GlobBuilder, GlobSetBuilder};
-use serde::Serialize;
 use std::thread;
 use std::time::{Duration, Instant};
-use crate::bus::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Event, Manager, State};
 use walkdir::WalkDir;
 
 const MAX_CONTENT_BYTES: u64 = 64 << 20;
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Hit {
-    path: String,
-    is_dir: bool,
-    size: u64,
-    mtime: i64,
+pub struct Hit {
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Batch<'a> {
-    id: u64,
-    hits: &'a [Hit],
-    scanned: u64,
-    current: &'a str,
+pub struct Batch {
+    pub id: u64,
+    pub hits: Vec<Hit>,
+    pub scanned: u64,
+    /// The folder being searched, "" once it is done.
+    pub current: String,
 }
 
-#[derive(Serialize, Clone)]
-struct SearchDone {
-    id: u64,
-    found: u64,
-    cancelled: bool,
+pub struct SearchDone {
+    pub id: u64,
+    pub found: u64,
+    pub cancelled: bool,
 }
 
 /// Text to look for in files. Without case sensitivity, letters outside ASCII (å, Ö, é…)
@@ -110,8 +105,7 @@ pub fn start_search(
             // What was found so far and how far it is, also while nothing more matches.
             if last.elapsed() > Duration::from_millis(150) {
                 let current = e.path().parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                let _ = app.emit("search-result", Batch { id, hits: &hits, scanned, current: &current });
-                hits.clear();
+                app.send(Event::SearchResult(Batch { id, hits: std::mem::take(&mut hits), scanned, current }));
                 last = Instant::now();
             }
             if !set.is_match(e.file_name()) {
@@ -133,10 +127,10 @@ pub fn start_search(
             });
             found += 1;
         }
-        let _ = app.emit("search-result", Batch { id, hits: &hits, scanned, current: "" });
+        app.send(Event::SearchResult(Batch { id, hits, scanned, current: String::new() }));
         app.state::<Jobs>().finish(id);
         crate::when_done::other_job_done(&app);
-        let _ = app.emit("search-done", SearchDone { id, found, cancelled: ctl.cancelled() });
+        app.send(Event::SearchDone(SearchDone { id, found, cancelled: ctl.cancelled() }));
     });
     Ok(id)
 }

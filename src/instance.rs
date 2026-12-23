@@ -5,7 +5,7 @@
 //! (e.g. Nemo's "Open in Qommander") hands the folder to that one, which opens it in a new tab
 //! and comes to the front, and the new process ends.
 
-use crate::bus::{AppHandle, Emitter, WindowAsk};
+use crate::bus::{AppHandle, Event, WindowAsk};
 use crate::system::StartPath;
 
 const NAME: &str = "se.qutrit.Qommander";
@@ -21,7 +21,7 @@ impl Instance {
     fn open(&self, dir: String, focus: String) {
         if !dir.is_empty() {
             let focus = (!focus.is_empty()).then_some(focus);
-            let _ = self.app.emit("open-path", StartPath { dir, focus });
+            self.app.send(Event::OpenPath(StartPath { dir, focus }));
         }
         self.app.window(WindowAsk::Raise);
     }

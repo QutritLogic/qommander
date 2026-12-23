@@ -37,6 +37,7 @@ mod recorder;
 #[cfg(test)]
 mod apptests;
 
+use crate::when_done::Report;
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;
 use dialogs::Dialog;
@@ -311,23 +312,21 @@ impl App {
     }
 
     /// What "When done" reports.
-    fn when_done(&mut self, p: &serde_json::Value) {
-        if let Some(text) = p["say"].as_str() {
-            if p["error"].as_bool().unwrap_or(false) {
-                self.error(text.to_string());
-            } else {
-                self.toast(text.to_string());
-            }
-        }
-        if let Some(mount) = p["leave"].as_str() {
-            for pi in 0..2 {
-                if std::path::Path::new(&self.panes[pi].tab().path).starts_with(mount) {
-                    self.load_dir(pi, "~".into(), LoadOpts::default());
+    fn when_done(&mut self, report: Report) {
+        match report {
+            Report::Say { text, error: true } => self.error(text),
+            Report::Say { text, error: false } => self.toast(text),
+            Report::Leave(mount) => {
+                for pi in 0..2 {
+                    if std::path::Path::new(&self.panes[pi].tab().path).starts_with(&mount) {
+                        self.load_dir(pi, "~".into(), LoadOpts::default());
+                    }
                 }
             }
-        }
-        if p["counting"].as_bool().unwrap_or(false) && !self.dialogs.iter().any(|d| matches!(d.kind, dialogs::Kind::Countdown)) {
-            self.dialogs.push(dialogs::Dialog::countdown());
+            Report::Counting if !self.dialogs.iter().any(|d| matches!(d.kind, dialogs::Kind::Countdown)) => {
+                self.dialogs.push(dialogs::Dialog::countdown());
+            }
+            Report::Counting => {}
         }
     }
 
@@ -684,14 +683,12 @@ impl App {
     // ── events from the backend ────────────────────────────────────────
 
     fn handle_event(&mut self, e: Event) {
-        match e.name.as_str() {
-            "dir-changed" => {
-                let pi = usize::from(e.payload.as_str() == Some("right"));
+        match e {
+            Event::DirChanged(side) => {
+                let pi = usize::from(side == "right");
                 self.reload_at[pi].get_or_insert(Instant::now() + Duration::from_millis(250));
             }
-            "list-progress" => {
-                let token = e.payload["token"].as_u64().unwrap_or(0);
-                let count = e.payload["count"].as_u64().unwrap_or(0);
+            Event::ListProgress { token, count } => {
                 for p in &mut self.panes {
                     for t in &mut p.tabs {
                         if let Some(r) = t.reading.as_mut().filter(|r| r.1 == token) {
@@ -700,32 +697,33 @@ impl App {
                     }
                 }
             }
-            "job-progress" => self.jobs.progress(&e.payload),
-            "job-ask" => self.jobs.ask(&e.payload),
-            "job-done" => {
-                let refresh = self.jobs.done(&e.payload);
+            Event::JobProgress(p) => self.jobs.progress(*p),
+            Event::JobAsk(q) => self.jobs.ask(q),
+            Event::JobDone(done) => {
+                let refresh = self.jobs.done(*done);
                 if let Some(d) = refresh {
                     self.job_finished(d);
                 }
             }
-            "when-done" => self.when_done(&e.payload),
-            "themes-changed" => self.reload_themes(),
-            "fonts-changed" => self.fonts_at = Some(Instant::now() + Duration::from_millis(300)),
-            "player-track" | "player-position" | "player-ended" | "player-error" | "player-meter" | "mpris" => music::event(self, &e.name, &e.payload),
-            "rec-meter" | "rec-ended" => recorder::event(self, &e.name, &e.payload),
-            "search-result" | "search-done" => finders::search_event(self, &e.name, &e.payload),
-            "remote-edit" => servers::remote_edit_event(self, &e.payload),
-            "checksum-progress" | "checksum-done" => tools::checksum_event(self, &e.name, &e.payload),
-            "open-path" => {
-                let dir = e.payload["dir"].as_str().unwrap_or("~").to_string();
-                let focus = e.payload["focus"].as_str().map(str::to_string);
+            Event::WhenDone(report) => self.when_done(report),
+            Event::ThemesChanged => self.reload_themes(),
+            Event::FontsChanged => self.fonts_at = Some(Instant::now() + Duration::from_millis(300)),
+            Event::Player(e) => music::event(self, e),
+            Event::Mpris(ask) => music::desktop(self, ask),
+            Event::RecMeter(m) => recorder::meter(self, *m),
+            Event::RecEnded { session, done } => recorder::ended(self, session, done),
+            Event::SearchResult(batch) => finders::search_result(self, batch),
+            Event::SearchDone(done) => finders::search_done(self, done),
+            Event::RemoteEdit(e) => servers::remote_edit_event(self, e),
+            Event::ChecksumProgress(p) => tools::checksum_progress(self, p),
+            Event::ChecksumDone(done) => tools::checksum_done(self, done),
+            Event::OpenPath(start) => {
                 commands::add_tab(self);
                 let a = self.active;
-                self.load_dir(a, dir, LoadOpts { focus, ..Default::default() });
+                self.load_dir(a, start.dir, LoadOpts { focus: start.focus, ..Default::default() });
                 self.raise();
             }
-            "window" => self.raise(),
-            _ => {}
+            Event::Window(crate::bus::WindowAsk::Raise) => self.raise(),
         }
     }
 

@@ -12,6 +12,8 @@
 
 use super::theme::Theme;
 use super::{App, fmt};
+use crate::mpris::Ask;
+use crate::recorder::Levels;
 use crate::bus::Manager;
 use crate::music::Track;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
@@ -36,19 +38,6 @@ pub fn is_playlist(name: &str) -> bool {
 pub struct QTrack {
     id: u64,
     t: Track,
-}
-
-/// The levels of what plays, from player.rs.
-#[derive(serde::Deserialize, Default, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Meter {
-    #[serde(default)]
-    peak: Vec<f32>,
-    #[serde(default)]
-    bands: Vec<f32>,
-    momentary: Option<f64>,
-    short_term: Option<f64>,
-    integrated: Option<f64>,
 }
 
 /// The level meters' peak hold.
@@ -79,7 +68,7 @@ pub struct Music {
     pub full: bool,
     /// While the seek bar is dragged: where it is (0..1).
     seeking: Option<f32>,
-    meter: Option<(Meter, Instant)>,
+    meter: Option<(Levels, Instant)>,
     bands: super::analyzer::Bands,
     hold: Hold,
     /// The cover of a track: its path and the picture (None: it has none, or not read yet).
@@ -498,12 +487,16 @@ fn save_playlist(app: &mut App) {
 
 // ── events from the player and the desktop ─────────────────────────────
 
-pub fn event(app: &mut App, name: &str, p: &Value) {
-    let session = p["session"].as_u64().unwrap_or(0);
-    let path = p["path"].as_str().unwrap_or_default();
+pub fn event(app: &mut App, e: crate::player::Event) {
+    use crate::player::What;
+    let crate::player::Event { session, path, what } = e;
+    let path = path.as_str();
     let cur_is = |app: &App| app.music.cur().is_some_and(|t| t.path == path);
-    match name {
-        "player-track" if session == app.music.session => {
+    if session != app.music.session {
+        return;
+    }
+    match what {
+        What::Track { duration_ms: d } => {
             // The engine went on to the next track by itself (or started the one asked for),
             // looked up from the current track on, so a queue reordered just then still finds it.
             if !cur_is(app) {
@@ -519,7 +512,6 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
                     m.scroll_now = true;
                 }
             }
-            let d = p["durationMs"].as_u64().unwrap_or(0);
             let m = &mut app.music;
             if let Some(q) = m.queue.get_mut(m.index).filter(|q| q.t.path == path && d > 0) {
                 q.t.duration_ms = d;
@@ -528,29 +520,28 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
             sync_next(app);
             save(app);
         }
-        "player-position" if session == app.music.session && cur_is(app) => {
-            let ms = p["ms"].as_u64().unwrap_or(0);
+        What::Position { ms, paused } if cur_is(app) => {
             app.music.ms = ms;
             // Now and then, so quitting mid-song continues from about there.
             let s = ms / 1000;
-            if !p["paused"].as_bool().unwrap_or(false) && s.is_multiple_of(15) && s != app.music.saved_second {
+            if !paused && s.is_multiple_of(15) && s != app.music.saved_second {
                 app.music.saved_second = s;
                 save(app);
             }
         }
-        "player-ended" if session == app.music.session => {
+        What::Ended => {
             let m = &mut app.music;
             (m.loaded, m.paused, m.ms) = (false, true, 0);
             save(app);
         }
-        "player-error" if session == app.music.session => {
+        What::Error(error) => {
             let m = &app.music;
             let i = [m.index, m.index + 1]
                 .into_iter()
                 .find(|&k| m.queue.get(k).is_some_and(|q| q.t.path == path))
                 .or_else(|| m.queue.iter().position(|q| q.t.path == path));
             let title = i.and_then(|i| m.queue.get(i)).map_or_else(|| fmt::base_name(path).to_string(), |q| q.t.title.clone());
-            app.error(format!("{title}: {}", p["error"].as_str().unwrap_or("can't play")));
+            app.error(format!("{title}: {error}"));
             // A few unplayable files are skipped; a whole queue of them stops.
             app.music.failures += 1;
             match i {
@@ -561,45 +552,46 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
                 }
             }
         }
-        "player-meter" if session == app.music.session && cur_is(app) => {
-            if let Ok(m) = serde_json::from_value::<Meter>(p.clone()) {
-                app.music.meter = Some((m, Instant::now()));
-            }
-        }
+        What::Meter(levels) if cur_is(app) => app.music.meter = Some((levels, Instant::now())),
+        What::Position { .. } | What::Meter(_) => {}
+    }
+}
+
+/// What the desktop's media controls ask.
+pub fn desktop(app: &mut App, ask: Ask) {
+    match ask {
         // While the quick view plays a sample, the desktop shows that and its buttons stop it.
-        "mpris" if super::audio::now_playing(app).is_some() => {
-            if matches!(p["action"].as_str(), Some("pause" | "playPause" | "stop")) {
+        ask if super::audio::now_playing(app).is_some() => {
+            if matches!(ask, Ask::Pause | Ask::PlayPause | Ask::Stop) {
                 super::audio::toggle_play(app);
             }
         }
-        "mpris" => {
+        ask => {
             let d = app.music.cur().map_or(0, |t| t.duration_ms);
-            match p["action"].as_str().unwrap_or_default() {
-                "play" if app.music.loaded => set_paused(app, false),
-                "play" | "playPause" => toggle(app),
-                "pause" => set_paused(app, true),
+            match ask {
+                Ask::Play if app.music.loaded => set_paused(app, false),
+                Ask::Play | Ask::PlayPause => toggle(app),
+                Ask::Pause => set_paused(app, true),
                 // Stop: paused at the start (the queue stays, as with the music bar).
-                "stop" => {
+                Ask::Stop => {
                     set_paused(app, true);
                     seek(app, 0);
                 }
-                "next" => next(app),
-                "previous" => prev(app),
-                "seek" => {
-                    let to = app.music.pos() as i64 + p["offsetMs"].as_i64().unwrap_or(0);
+                Ask::Next => next(app),
+                Ask::Previous => prev(app),
+                Ask::Seek { offset_ms } => {
+                    let to = app.music.pos() as i64 + offset_ms;
                     // Past the end goes to the next track, as the spec says.
                     if d > 0 && to >= d as i64 { next(app) } else { seek(app, to.max(0) as u64) }
                 }
-                "setPosition" => seek(app, p["ms"].as_u64().unwrap_or(0)),
-                "volume" => {
-                    let v = p["volume"].as_f64().unwrap_or(0.8).clamp(0.0, 1.0);
+                Ask::SetPosition { ms } => seek(app, ms),
+                Ask::Volume { volume } => {
+                    let v = volume.clamp(0.0, 1.0);
                     set_setting(app, "musicVolume", v);
                     crate::player::player_volume(player(app), v as f32);
                 }
-                _ => {}
             }
         }
-        _ => {}
     }
 }
 

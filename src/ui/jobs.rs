@@ -6,6 +6,9 @@
 
 use super::App;
 use super::fmt;
+use crate::hash::Algo;
+use crate::jobs::{Pair, Question};
+use crate::transfer::{Done, Progress};
 use crate::checksum::Sum;
 use crate::bus::Manager;
 use eframe::egui::{self, RichText, class::HasClasses, pos2, vec2};
@@ -270,14 +273,14 @@ pub struct Finished {
     pub failed: Vec<(String, String)>,
     /// For retrying: the job's op and verify, and each failed (src, dst, error).
     pub op: String,
-    pub verify: Value,
+    pub verify: Option<Algo>,
     pub pairs: Vec<(String, String, String)>,
 }
 
 /// "N items could not be copied": pick which to try again.
 pub struct Failures {
     op: String,
-    verify: Value,
+    verify: Option<Algo>,
     rows: Vec<(String, String, String, bool)>,
 }
 
@@ -320,9 +323,8 @@ pub fn draw_failures(app: &mut super::App, ui: &mut eframe::egui::Ui, f: &mut Fa
         if retryable {
             let b = egui::class::HasClasses::with_class(egui::Button::new("Retry selected"), super::style::PRIMARY);
             if ui.add(b).clicked() {
-                let pairs: Vec<Value> =
-                    f.rows.iter().filter(|r| r.3 && !r.0.is_empty()).map(|r| serde_json::json!({ "src": r.0, "dst": r.1 })).collect();
-                let (op, verify) = (f.op.clone(), f.verify.clone());
+                let pairs: Vec<Pair> = f.rows.iter().filter(|r| r.3 && !r.0.is_empty()).map(|r| Pair::new(r.0.clone(), r.1.clone())).collect();
+                let (op, verify) = (f.op.clone(), f.verify);
                 out = Outcome::Then(Box::new(move |app| retry(app, &op, verify, pairs)));
             }
         }
@@ -333,19 +335,16 @@ pub fn draw_failures(app: &mut super::App, ui: &mut eframe::egui::Ui, f: &mut Fa
     out
 }
 
-fn retry(app: &mut super::App, op: &str, verify: Value, pairs: Vec<Value>) {
+fn retry(app: &mut super::App, op: &str, verify: Option<Algo>, pairs: Vec<Pair>) {
     use crate::bus::Manager;
     if pairs.is_empty() {
         return;
     }
-    let opv: Result<crate::transfer::Op, _> = serde_json::from_value(op.into());
-    let pv: Result<Vec<crate::jobs::Pair>, _> = serde_json::from_value(Value::Array(pairs.clone()));
-    let (Ok(opv), Ok(pv)) = (opv, pv) else { return };
-    let verify: Option<crate::hash::Algo> = serde_json::from_value(verify).ok().flatten();
-    let name = name_of(&pv.iter().map(|p| p.source().to_string()).collect::<Vec<_>>(), "items");
+    let Ok(opv) = serde_json::from_value::<crate::transfer::Op>(op.into()) else { return };
+    let name = name_of(&pairs.iter().map(|p| p.source().to_string()).collect::<Vec<_>>(), "items");
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let id =
-        crate::jobs::start_transfer(app.handle.clone(), jobs, opv, Vec::new(), String::new(), crate::transfer::Conflict::Overwrite, verify, Some(pv));
+        crate::jobs::start_transfer(app.handle.clone(), jobs, opv, Vec::new(), String::new(), crate::transfer::Conflict::Overwrite, verify, Some(pairs));
     app.jobs.track(id, op, name);
 }
 
@@ -453,82 +452,71 @@ impl JobList {
             .collect()
     }
 
-    pub fn ask(&mut self, q: &Value) {
-        let id = q["id"].as_u64().unwrap_or(0);
+    pub fn ask(&mut self, q: Question) {
+        let id = q.id;
         let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
-        let rows = q["clashes"].as_array().into_iter().flatten().map(|c| {
-            let n = |k: &str| c[k].as_u64().unwrap_or(0);
-            let t = |k: &str| c[k].as_i64().unwrap_or(0);
-            AskRow { src: c["src"].as_str().unwrap_or_default().to_string(), new: (n("srcLen"), t("srcTime")), old: (n("dstLen"), t("dstTime")), choice: String::new() }
-        });
-        j.ask = Some(Ask { total: q["total"].as_u64().unwrap_or(0), rows: rows.collect(), all: "skip".into() });
+        let rows = q.clashes.into_iter().map(|c| AskRow { src: c.src, new: (c.src_len, c.src_time), old: (c.dst_len, c.dst_time), choice: String::new() });
+        j.ask = Some(Ask { total: q.total, rows: rows.collect(), all: "skip".into() });
         // In front of the user, who has to answer before it goes on.
         self.window = true;
         self.selected = Some(id);
     }
 
-    pub fn progress(&mut self, p: &Value) {
-        let id = p["id"].as_u64().unwrap_or(0);
+    pub fn progress(&mut self, p: Progress) {
+        let id = p.id;
         if !self.jobs.iter().any(|j| j.id == id) {
-            let op = p["op"].as_str().unwrap_or("copy").to_string();
-            self.track(id, &op, String::new());
+            self.track(id, p.op, String::new());
         }
         let j = self.jobs.iter_mut().find(|j| j.id == id).unwrap();
-        let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
-        let n = |k: &str| p[k].as_u64().unwrap_or(0);
-        j.file = p["file"][0].as_str().map(str::to_string);
-        j.state = s("state");
+        j.file = p.file.as_ref().map(|f| f.0.clone());
+        j.state = p.state.to_string();
         if j.state != "asking" && j.state != "scanning" {
             j.ask = None;
         }
-        j.phase = s("phase");
-        let cur = s("current");
-        if !cur.is_empty() {
-            j.current = cur;
+        j.phase = p.phase.to_string();
+        if !p.current.is_empty() {
+            j.current = p.current;
         }
-        j.done_bytes = n("doneBytes");
-        j.total_bytes = n("totalBytes");
-        j.verified_bytes = n("verifiedBytes");
-        j.done_files = n("doneFiles");
-        j.total_files = n("totalFiles");
-        j.verify = !p["verify"].is_null();
-        j.verify_name = match p["verify"].as_str().unwrap_or_default() {
-            "xxh3" => "xxHash3 (fast)",
-            "sha256" => "SHA-256",
-            "blake3" => "BLAKE3",
-            "sha1" => "SHA-1",
-            _ => "",
+        j.done_bytes = p.done_bytes;
+        j.total_bytes = p.total_bytes;
+        j.verified_bytes = p.verified_bytes;
+        j.done_files = p.done_files;
+        j.total_files = p.total_files;
+        j.verify = p.verify.is_some();
+        j.verify_name = match p.verify {
+            Some(Algo::Xxh3) => "xxHash3 (fast)",
+            Some(Algo::Sha256) => "SHA-256",
+            Some(Algo::Blake3) => "BLAKE3",
+            Some(Algo::Sha1) => "SHA-1",
+            None => "",
         }
         .to_string();
         {
             let mut log = j.log.borrow_mut();
-            for f in p["planned"].as_array().into_iter().flatten() {
-                let txt = |k: usize| f[k].as_str().unwrap_or_default().to_string();
-                log.plan(txt(0), f[1].as_u64().unwrap_or(0), txt(2));
+            for (src, size, dst) in p.planned {
+                log.plan(src, size, dst);
             }
-            for f in p["files"].as_array().into_iter().flatten() {
-                let txt = |k: &str| f[k].as_str().unwrap_or_default().to_string();
-                j.failed += (f["status"] == "failed") as u64;
+            for f in p.files {
+                j.failed += (f.status == "failed") as u64;
                 log.result(FileRow {
-                    status: txt("status"),
-                    src: txt("src"),
-                    dst: txt("dst"),
-                    size: f["size"].as_u64().unwrap_or(0),
-                    error: txt("error"),
-                    hash: txt("hash"),
+                    status: f.status.to_string(),
+                    src: f.src,
+                    dst: f.dst,
+                    size: f.size,
+                    error: f.error.unwrap_or_default(),
+                    hash: f.hash.unwrap_or_default(),
                     planned: false,
                 });
             }
-            log.current = p["file"].as_array().and_then(|f| Some((*log.index.get(f[0].as_str()?)?, f[1].as_u64()?, f[2].as_u64()?)));
+            log.current = p.file.as_ref().and_then(|f| Some((*log.index.get(&f.0)?, f.1, f.2)));
             log.trim();
         }
         // Copying and reading back to verify each have their own clock and speed. The job's
         // clocks, not ours: reports can arrive in a heap.
-        let secs = |k: &str| p[k].as_f64().unwrap_or(0.0);
-        let now = secs("ran") - secs("checkSecs");
+        let now = p.ran - p.check_secs;
         if j.state == "running" {
-            sample(&mut j.samples, now, n("copied"));
-            sample(&mut j.check_samples, secs("checkSecs"), n("checked"));
+            sample(&mut j.samples, now, p.copied);
+            sample(&mut j.check_samples, p.check_secs, p.checked);
         } else {
             j.samples.clear();
             j.check_samples.clear();
@@ -551,32 +539,23 @@ impl JobList {
         }
     }
 
-    pub fn done(&mut self, d: &Value) -> Option<Finished> {
-        let id = d["id"].as_u64().unwrap_or(0);
+    pub fn done(&mut self, d: Done) -> Option<Finished> {
+        let id = d.id;
         let job = self.jobs.iter().position(|j| j.id == id).map(|i| self.jobs.remove(i));
         if let Some(j) = &job {
             let mut log = j.log.borrow_mut();
             log.finished = true;
             log.current = None;
         }
-        let cancelled = d["cancelled"].as_bool().unwrap_or(false);
-        let op = d["op"].as_str().unwrap_or("copy");
+        let (cancelled, op) = (d.cancelled, d.op);
         let (_, past) = word(op);
-        let files = d["doneFiles"].as_u64().unwrap_or(0);
-        let skipped = d["skipped"].as_u64().unwrap_or(0);
-        let complete = d["complete"].as_u64().unwrap_or(0);
-        let verified = d["verified"].as_u64().unwrap_or(0);
-        let failed: Vec<(String, String)> = d["failed"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .map(|f| {
-                        let src = f["src"].as_str().unwrap_or_default();
-                        (if src.is_empty() { "Job".to_string() } else { fmt::tilde(src) }, f["error"].as_str().unwrap_or("failed").to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (files, skipped, complete, verified) = (d.done_files, d.skipped, d.complete, d.verified);
+        let text = |v: &Option<String>| v.clone().unwrap_or_else(|| "failed".to_string());
+        let failed: Vec<(String, String)> = d
+            .failed
+            .iter()
+            .map(|f| (if f.src.is_empty() { "Job".to_string() } else { fmt::tilde(&f.src) }, text(&f.error)))
+            .collect();
         let mut summary = format!("{past} {files} file{}", if files == 1 { "" } else { "s" });
         if let Some(j) = &job
             && j.total_bytes > 0
@@ -592,8 +571,7 @@ impl JobList {
         if verified > 0 {
             summary.push_str(&format!(", {verified} verified"));
         }
-        let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
-        let pairs = d["failed"].as_array().map(|a| a.iter().map(|f| (s(f, "src"), s(f, "dst"), s(f, "error"))).collect()).unwrap_or_default();
+        let pairs = d.failed.into_iter().map(|f| (f.src, f.dst, f.error.unwrap_or_default())).collect();
         if let Some(j) = job {
             let mut what = summary.clone();
             if !failed.is_empty() {
@@ -602,20 +580,18 @@ impl JobList {
             if cancelled {
                 what.push_str(" · cancelled");
             }
-            let sum = match d["verify"].as_str() {
+            let sum = match d.verify {
                 // The copy's "xxHash3" is the 128-bit one.
-                Some("xxh3") => Some(Sum::Xxh128),
-                Some("sha256") => Some(Sum::Sha256),
-                Some("blake3") => Some(Sum::Blake3),
-                _ => None,
+                Some(Algo::Xxh3) => Some(Sum::Xxh128),
+                Some(Algo::Sha256) => Some(Sum::Sha256),
+                Some(Algo::Blake3) => Some(Sum::Blake3),
+                Some(Algo::Sha1) | None => None,
             };
-            let f = |k: &str| d[k].as_f64().unwrap_or(0.0);
-            let n = |k: &str| d[k].as_u64().unwrap_or(0);
-            let past = Past { job: j, what, secs: f("secs"), check_secs: f("checkSecs"), copied: n("copied"), checked: n("checked"), sum, saved: None };
+            let past = Past { job: j, what, secs: d.secs, check_secs: d.check_secs, copied: d.copied, checked: d.checked, sum, saved: None };
             self.history.insert(0, past);
             self.history.truncate(HISTORY_KEPT);
         }
-        Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d["verify"].clone(), pairs })
+        Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d.verify, pairs })
     }
 }
 
@@ -1739,7 +1715,7 @@ fn ring(p: &egui::Painter, c: egui::Pos2, frac: f32, theme: &super::theme::Theme
 
 #[cfg(test)]
 mod tests {
-    use super::{FileLog, FileRow, POINTS, SpeedHistory, curve, round_up, slopes};
+    use super::{FileLog, FileRow, POINTS, Progress, SpeedHistory, curve, round_up, slopes};
 
     #[test]
     fn the_graph_keeps_its_shape_when_full_and_never_overshoots() {
@@ -1778,8 +1754,8 @@ mod tests {
         // 4 s of copying at 1000 B/s, then 1 s of reading back at 50 000 B/s.
         for i in 1..=50u64 {
             let (copying, checking) = (i.min(40), i.saturating_sub(40));
-            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "checkSecs": checking as f64 / 10.0,
-                "copied": copying * 100, "checked": checking * 5000, "totalBytes": 100_000}));
+            let p = Progress { id: 1, state: "running", ran: i as f64 / 10.0, check_secs: checking as f64 / 10.0, ..Default::default() };
+            list.progress(Progress { copied: copying * 100, checked: checking * 5000, total_bytes: 100_000, ..p });
         }
         let j = &list.jobs[0];
         assert!((super::speed(&j.samples).unwrap() - 1000.0).abs() < 1.0);
@@ -1814,7 +1790,7 @@ mod tests {
         let mut list = super::JobList::default();
         // Ten seconds of a steady copy, all read at once, as after the window was hidden.
         for i in 0..=100u64 {
-            list.progress(&serde_json::json!({"id": 1, "state": "running", "ran": i as f64 / 10.0, "copied": i * 1000, "totalBytes": 100_000}));
+            list.progress(Progress { id: 1, state: "running", ran: i as f64 / 10.0, copied: i * 1000, total_bytes: 100_000, ..Default::default() });
         }
         let points = &list.jobs[0].speeds.points;
         assert!(points.len() >= 38 && points.iter().all(|v| (v - 10_000.0).abs() < 1.0), "{points:?}");

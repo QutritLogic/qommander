@@ -9,12 +9,12 @@
 //! asks for (play, next, seek, volume…) goes back to the page as an `mpris` event and takes
 //! the same way as the music bar's buttons. Without a session bus there is simply no MPRIS.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use crate::bus::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Event, Manager, State};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
@@ -101,10 +101,8 @@ pub struct Update {
     seeked: bool,
 }
 
-/// What the desktop asks the page to do.
-#[derive(Serialize, Clone)]
-#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Ask {
+/// What the desktop asks the player to do.
+pub enum Ask {
     Play,
     Pause,
     PlayPause,
@@ -221,7 +219,7 @@ struct Player {
 
 impl Player {
     fn ask(&self, ask: Ask) {
-        let _ = self.app.emit("mpris", ask);
+        self.app.send(Event::Mpris(ask));
     }
 }
 

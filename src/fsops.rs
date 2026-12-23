@@ -100,15 +100,8 @@ fn list_remote(c: &crate::sftp::Conn, dir: &str, show_hidden: bool) -> std::io::
     Ok(Listing { path: c.site().url(dir), free: c.free_space(dir), entries, archive: None, web_only: Vec::new() })
 }
 
-/// How many entries a slow listing has read so far, for the panel's "Reading…" card.
-#[derive(Serialize, Clone)]
-struct ListProgress {
-    token: u64,
-    count: u64,
-}
-
 /// Lists a folder. With a `token`, a listing that takes a while (a network drive, a huge
-/// folder) reports its count as `list-progress` events, a few times a second.
+/// folder) reports its count (`Event::ListProgress`) a few times a second.
 pub fn list_dir(app: crate::bus::AppHandle, path: String, show_hidden: bool, token: Option<u64>) -> Result<Listing, String> {
     if let Some(dir) = crate::proton::parse(&path) {
         let (entries, web_only) = crate::proton::entries(&dir, show_hidden).map_err(err)?;
@@ -134,8 +127,8 @@ pub fn list_dir(app: crate::bus::AppHandle, path: String, show_hidden: bool, tok
         if let Some(token) = token
             && last.elapsed() >= std::time::Duration::from_millis(200)
         {
-            use crate::bus::Emitter;
-            let _ = app.emit("list-progress", ListProgress { token, count });
+            use crate::bus::Event;
+            app.send(Event::ListProgress { token, count });
             last = std::time::Instant::now();
         }
         let name = item.file_name().to_string_lossy().into_owned();

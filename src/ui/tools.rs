@@ -6,6 +6,7 @@
 
 use super::dialogs::{Dialog, Kind, Outcome};
 use super::{App, LoadOpts, fmt};
+use crate::checksum;
 use crate::bus::Manager;
 use eframe::egui::{self, Key, RichText};
 use serde_json::Value;
@@ -240,48 +241,50 @@ fn progress(app: &mut App, title: &str, id: u64, after: After) {
     push(app, title, t);
 }
 
-/// checksum-progress and checksum-done events, for the progress dialog of that job.
-pub fn checksum_event(app: &mut App, name: &str, p: &Value) {
-    let id = p["id"].as_u64().unwrap_or(0);
-    let Some(i) = app.dialogs.iter().position(|d| matches!(&d.kind, Kind::Tool(t) if matches!(**t, Tool::Progress { id: j, .. } if j == id))) else {
-        return;
-    };
-    if name == "checksum-progress" {
-        if let Kind::Tool(t) = &mut app.dialogs[i].kind
-            && let Tool::Progress { file, done, total, files_done, files, .. } = &mut **t
-        {
-            *file = p["file"].as_str().unwrap_or_default().to_string();
-            *done = p["done"].as_u64().unwrap_or(0);
-            *total = p["total"].as_u64().unwrap_or(0);
-            *files_done = p["filesDone"].as_u64().unwrap_or(0);
-            *files = p["files"].as_u64().unwrap_or(0);
-        }
-        return;
+/// The progress dialog of checksum job `id`.
+fn checksum_dialog(app: &App, id: u64) -> Option<usize> {
+    app.dialogs.iter().position(|d| matches!(&d.kind, Kind::Tool(t) if matches!(**t, Tool::Progress { id: j, .. } if j == id)))
+}
+
+pub fn checksum_progress(app: &mut App, p: checksum::Progress) {
+    let Some(i) = checksum_dialog(app, p.id) else { return };
+    if let Kind::Tool(t) = &mut app.dialogs[i].kind
+        && let Tool::Progress { file, done, total, files_done, files, .. } = &mut **t
+    {
+        *file = p.file;
+        *done = p.done;
+        *total = p.total;
+        *files_done = p.files_done as u64;
+        *files = p.files as u64;
     }
+}
+
+pub fn checksum_done(app: &mut App, p: checksum::Done) {
+    let Some(i) = checksum_dialog(app, p.id) else { return };
     let d = app.dialogs.remove(i);
     let Kind::Tool(mut t) = d.kind else { return };
     let Tool::Progress { after, .. } = &mut *t else { return };
     let Some(after) = after.take() else { return };
-    if let Some(e) = p["error"].as_str() {
-        app.error(e.to_string());
+    if let Some(e) = p.error {
+        app.error(e);
         return;
     }
-    let cancelled = p["cancelled"].as_bool().unwrap_or(false);
+    let cancelled = p.cancelled;
     match after {
         After::Create { pane, dir, focus, each } => {
             if cancelled {
                 app.toast("Stopped; no checksum file was written.");
                 return;
             }
-            let written = p["written"].as_array().map_or(0, Vec::len);
+            let written = p.written.len();
             app.toast(if each { format!("Wrote {written} checksum files") } else { format!("Wrote {}", focus.clone().unwrap_or_default()) });
             if app.panes[pane].tab().path == dir {
                 app.load_dir(pane, dir, LoadOpts { focus, silent: true, no_history: true, ..Default::default() });
             }
         }
         After::Verify { name } => {
-            let results = p["results"].as_array().cloned().unwrap_or_default();
-            let count = |st: &str| results.iter().filter(|r| r["status"] == st).count();
+            let results = p.results;
+            let count = |st: &str| results.iter().filter(|r| r.status == st).count();
             let ok = count("ok");
             let bad = results.len() - ok;
             let parts: Vec<String> = [("failed", "failed"), ("missing", "missing"), ("error", "couldn't be read")]
@@ -308,37 +311,35 @@ pub fn checksum_event(app: &mut App, name: &str, p: &Value) {
                 "missing" => "? Missing",
                 _ => "! Error",
             };
-            let mut sorted: Vec<&Value> = results.iter().filter(|r| r["status"] != "ok").collect();
-            sorted.extend(results.iter().filter(|r| r["status"] == "ok"));
-            let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+            let mut sorted: Vec<&checksum::Check> = results.iter().filter(|r| r.status != "ok").collect();
+            sorted.extend(results.iter().filter(|r| r.status == "ok"));
+            let text = |v: &Option<String>| v.clone().unwrap_or_default();
             let rows: Vec<(String, String, String)> = sorted
                 .iter()
                 .map(|r| {
-                    let st = s(r, "status");
-                    let detail = if st == "failed" {
+                    let detail = if r.status == "failed" {
                         format!(
                             "expected {}…, got {}…",
-                            &s(r, "expected").chars().take(12).collect::<String>(),
-                            &s(r, "actual").chars().take(12).collect::<String>()
+                            r.expected.chars().take(12).collect::<String>(),
+                            text(&r.actual).chars().take(12).collect::<String>()
                         )
                     } else {
-                        s(r, "error")
+                        text(&r.error)
                     };
-                    (label(&st).to_string(), s(r, "name"), detail)
+                    (label(r.status).to_string(), r.name.clone(), detail)
                 })
                 .collect();
             let report = sorted
                 .iter()
                 .map(|r| {
-                    let st = s(r, "status");
-                    let extra = if st == "failed" {
-                        format!("\texpected {}, got {}", s(r, "expected"), s(r, "actual"))
-                    } else if !s(r, "error").is_empty() {
-                        format!("\t{}", s(r, "error"))
+                    let extra = if r.status == "failed" {
+                        format!("\texpected {}, got {}", r.expected, text(&r.actual))
+                    } else if !text(&r.error).is_empty() {
+                        format!("\t{}", text(&r.error))
                     } else {
                         String::new()
                     };
-                    format!("{}\t{}{extra}", st.to_uppercase(), s(r, "name"))
+                    format!("{}\t{}{extra}", r.status.to_uppercase(), r.name)
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -348,8 +349,7 @@ pub fn checksum_event(app: &mut App, name: &str, p: &Value) {
             if cancelled {
                 return;
             }
-            let hashes: Vec<String> =
-                p["hashes"].as_array().map(|a| a.iter().map(|h| h.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default();
+            let hashes = p.hashes;
             let matched = (!expected.is_empty()).then(|| hashes.iter().position(|h| h.eq_ignore_ascii_case(&expected))).flatten();
             let verdict = (!expected.is_empty()).then(|| match matched {
                 Some(i) => (true, format!("✓ Matches: the {} hash is the same.", sum_name(&sums[i]))),

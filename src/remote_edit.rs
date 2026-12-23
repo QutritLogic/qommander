@@ -8,7 +8,6 @@
 use crate::fsops::err;
 use crate::sftp::{self, Site};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
@@ -17,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime};
-use crate::bus::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Event, Manager, State};
 
 struct Edit {
     url: String,
@@ -35,14 +34,12 @@ pub struct Edits {
     watcher: Mutex<Option<RecommendedWatcher>>,
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct EditEvent {
+pub struct EditEvent {
     /// uploaded | conflict | failed
-    status: &'static str,
-    url: String,
-    local: String,
-    error: Option<String>,
+    pub status: &'static str,
+    pub url: String,
+    pub local: String,
+    pub error: Option<String>,
 }
 
 fn cache_dir() -> PathBuf {
@@ -230,7 +227,7 @@ fn upload(app: &AppHandle, local: &Path, force: bool) {
         return;
     }
     let event = |status, error: Option<String>| {
-        let _ = app.emit("remote-edit", EditEvent { status, url: url.clone(), local: local.to_string_lossy().into_owned(), error });
+        app.send(Event::RemoteEdit(EditEvent { status, url: url.clone(), local: local.to_string_lossy().into_owned(), error }));
     };
     let result = (|| -> std::io::Result<Option<(u64, i64)>> {
         let c = sftp::conn(&site)?;

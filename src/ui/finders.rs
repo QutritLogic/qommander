@@ -6,20 +6,13 @@
 
 use super::dialogs::{Dialog, Item, ItemAction, Kind, Outcome};
 use super::{App, LoadOpts, fmt};
+use crate::search::{Hit, SearchDone, Batch};
 use crate::bus::Manager;
 use eframe::egui::{self, Key, RichText, text::LayoutJob};
-use serde_json::Value;
 
 /// Rows shown in Find files; all hits are kept for "Results to panel".
 const FIND_ROWS: usize = 10_000;
 const FUZZY_LIMIT: u32 = 200;
-
-pub struct Hit {
-    pub path: String,
-    pub is_dir: bool,
-    pub size: u64,
-    pub mtime: i64,
-}
 
 pub struct Find {
     root: String,
@@ -110,40 +103,33 @@ pub fn find_dialog(app: &mut App) {
     app.dialogs.push(Dialog { title: "Find files".into(), kind: Kind::Find(Box::new(f)) });
 }
 
-/// Search events go to the Find files dialog that started the search.
-pub fn search_event(app: &mut App, name: &str, p: &Value) {
-    let id = p["id"].as_u64();
-    for d in &mut app.dialogs {
-        let Kind::Find(f) = &mut d.kind else { continue };
-        if f.running != id {
-            continue;
-        }
-        if name == "search-result" {
-            for h in p["hits"].as_array().into_iter().flatten() {
-                f.hits.push(Hit {
-                    path: h["path"].as_str().unwrap_or_default().into(),
-                    is_dir: h["isDir"].as_bool().unwrap_or(false),
-                    size: h["size"].as_u64().unwrap_or(0),
-                    mtime: h["mtime"].as_i64().unwrap_or(0),
-                });
-            }
-            let more = if f.hits.len() > FIND_ROWS { format!(" (the first {} shown)", fmt::thousands(FIND_ROWS as u64)) } else { String::new() };
-            if let Some(cur) = p["current"].as_str().filter(|c| !c.is_empty()) {
-                f.status = format!(
-                    "Found {}{more} · scanned {} · {}",
-                    fmt::thousands(f.hits.len() as u64),
-                    fmt::thousands(p["scanned"].as_u64().unwrap_or(0)),
-                    fmt::tilde(cur)
-                );
-            }
-            f.scroll = true;
-        } else {
-            f.running = None;
-            let found = p["found"].as_u64().unwrap_or(0);
-            let stopped = p["cancelled"].as_bool().unwrap_or(false);
-            f.status = format!("{} — {} found", if stopped { "Stopped" } else { "Done" }, fmt::thousands(found));
-        }
+/// The Find files dialog that started search `id`.
+fn searching(app: &mut App, id: u64) -> Option<&mut Find> {
+    app.dialogs.iter_mut().find_map(|d| match &mut d.kind {
+        Kind::Find(f) if f.running == Some(id) => Some(&mut **f),
+        _ => None,
+    })
+}
+
+pub fn search_result(app: &mut App, batch: Batch) {
+    let Some(f) = searching(app, batch.id) else { return };
+    f.hits.extend(batch.hits);
+    if !batch.current.is_empty() {
+        let more = if f.hits.len() > FIND_ROWS { format!(" (the first {} shown)", fmt::thousands(FIND_ROWS as u64)) } else { String::new() };
+        f.status = format!(
+            "Found {}{more} · scanned {} · {}",
+            fmt::thousands(f.hits.len() as u64),
+            fmt::thousands(batch.scanned),
+            fmt::tilde(&batch.current)
+        );
     }
+    f.scroll = true;
+}
+
+pub fn search_done(app: &mut App, done: SearchDone) {
+    let Some(f) = searching(app, done.id) else { return };
+    f.running = None;
+    f.status = format!("{} — {} found", if done.cancelled { "Stopped" } else { "Done" }, fmt::thousands(done.found));
 }
 
 fn start_search(app: &mut App, f: &mut Find) {

@@ -6,6 +6,7 @@
 
 use super::dialogs::{Dialog, Item, ItemAction, Kind, Outcome};
 use super::{App, LoadOpts, fmt};
+use crate::remote_edit::EditEvent;
 use crate::bus::Manager;
 use eframe::egui::{self, Key, RichText};
 use serde_json::{Value, json};
@@ -515,14 +516,13 @@ pub fn edit_remote(app: &mut App, path: String, open: bool) {
     );
 }
 
-/// remote-edit events: an edited copy was uploaded, failed, or the server's file changed meanwhile.
-pub fn remote_edit_event(app: &mut App, p: &Value) {
-    let url = p["url"].as_str().unwrap_or_default().to_string();
-    let local = p["local"].as_str().unwrap_or_default().to_string();
+/// An edited copy was uploaded, failed, or the server's file changed meanwhile.
+pub fn remote_edit_event(app: &mut App, e: EditEvent) {
+    let EditEvent { status, url, local, error } = e;
     let host = server_of(&url).map(|s| s.1).unwrap_or_default();
     let name = fmt::base_name(&url).to_string();
     let where_ = format!("{name} on {host}");
-    match p["status"].as_str().unwrap_or_default() {
+    match status {
         "uploaded" => {
             app.toast(format!("Saved {where_}"));
             for pi in 0..2 {
@@ -531,7 +531,7 @@ pub fn remote_edit_event(app: &mut App, p: &Value) {
                 }
             }
         }
-        "failed" => app.error(format!("Couldn't upload {where_}: {}. Save it again to retry.", p["error"].as_str().unwrap_or_default())),
+        "failed" => app.error(format!("Couldn't upload {where_}: {}. Save it again to retry.", error.unwrap_or_default())),
         _ => {
             let text = format!(
                 "Someone changed {where_} after you opened it. Upload your version anyway and replace theirs? If not, nothing is uploaded; your edits stay in the editor."

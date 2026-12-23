@@ -16,7 +16,6 @@
 //! nothing followed, and `player-error`.
 
 use crate::fsops::expand;
-use serde::Serialize;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -31,7 +30,7 @@ use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Tr
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
-use crate::bus::{AppHandle, Emitter, State};
+use crate::bus::{AppHandle, Event as Bus, State};
 
 enum Cmd {
     Pause(bool),
@@ -52,32 +51,23 @@ pub struct Player {
     done: Mutex<Option<Receiver<()>>>,
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct TrackEvent {
-    /// Which `player_load` this comes from: the page ignores events of an earlier one (a
+/// What the music player hears of the sound it had loaded.
+pub struct Event {
+    /// Which `player_load` this comes from: the window ignores events of an earlier one (a
     /// thread still ending, or the same file queued twice).
-    session: u64,
-    path: String,
-    duration_ms: u64,
+    pub session: u64,
+    pub path: String,
+    pub what: What,
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct PositionEvent {
-    session: u64,
-    path: String,
-    ms: u64,
-    paused: bool,
-}
-
-/// Levels of what is playing, for the analyzer under the queue.
-#[derive(Serialize, Clone)]
-struct MeterEvent {
-    session: u64,
-    path: String,
-    #[serde(flatten)]
-    levels: crate::recorder::Levels,
+pub enum What {
+    /// The track started being heard.
+    Track { duration_ms: u64 },
+    Position { ms: u64, paused: bool },
+    /// Levels of what is playing, for the analyzer under the queue.
+    Meter(crate::recorder::Levels),
+    Ended,
+    Error(String),
 }
 
 /// The spectrum is off: the levels go out without bands, and the FFT isn't done.
@@ -88,25 +78,12 @@ const NO_LEVELS: u8 = 2;
 /// A stream's first sample is heard about this long after it opened (pw-cat's buffer).
 const PLAYS_AFTER: Duration = Duration::from_millis(120);
 
-#[derive(Serialize, Clone)]
-struct ErrorEvent {
-    session: u64,
-    path: String,
-    error: String,
-}
-
-#[derive(Serialize, Clone)]
-struct EndEvent {
-    session: u64,
-    path: String,
-}
-
 /// What the timed thread sends when its sound is heard.
 enum Timed {
     /// Dropped after a pause or seek (its generation is over).
-    Meter(MeterEvent),
+    Meter(Event),
     /// A track that follows another on the stream: always sent.
-    Track(TrackEvent),
+    Track(Event),
 }
 
 /// One track being decoded.
@@ -339,11 +316,11 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
                     }
                     match ev {
                         Timed::Meter(m) if generation.load(Ordering::Relaxed) == g => {
-                            let _ = app.emit("player-meter", m);
+                            app.send(Bus::Player(m));
                         }
                         Timed::Meter(_) => {}
                         Timed::Track(t) => {
-                            let _ = app.emit("player-track", t);
+                            app.send(Bus::Player(t));
                         }
                     }
                 }
@@ -366,7 +343,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
         let mut dec = match opened.take().unwrap_or_else(|| Decoding::open(&path, start)) {
             Ok(d) => d,
             Err(error) => {
-                let _ = app.emit("player-error", ErrorEvent { session, path: path.clone(), error });
+                app.send(Bus::Player(Event { session, path: path.clone(), what: What::Error(error) }));
                 if let Some(o) = out.take() {
                     o.finish();
                 }
@@ -374,7 +351,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
             }
         };
         // The first track is announced now; one that follows on the stream when it is heard.
-        let _ = levels_tx.send((0, heard_at(&out), Timed::Track(TrackEvent { session, path: path.clone(), duration_ms: dec.duration_ms })));
+        let _ = levels_tx.send((0, heard_at(&out), Timed::Track(Event { session, path: path.clone(), what: What::Track { duration_ms: dec.duration_ms } })));
         // Where in the track we are: the start, plus what was written since.
         let (mut base_ms, mut frames) = (start, 0u64);
         let mut last = Instant::now() - Duration::from_secs(1);
@@ -385,7 +362,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
             // happens when it is silent (below); while paused, wait for the next command.
             loop {
                 let msg = if paused {
-                    let _ = app.emit("player-position", PositionEvent { session, path: path.clone(), ms: base_ms + frames * 1000 / out.as_ref().map_or(44_100, |o| o.rate as u64), paused: true });
+                    app.send(Bus::Player(Event { session, path: path.clone(), what: What::Position { ms: base_ms + frames * 1000 / out.as_ref().map_or(44_100, |o| o.rate as u64), paused: true } }));
                     match rx.recv() {
                         Ok(m) => m,
                         Err(_) => {
@@ -453,7 +430,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
             let piece = match dec.next() {
                 Ok(p) => p,
                 Err(error) => {
-                    let _ = app.emit("player-error", ErrorEvent { session, path: path.clone(), error });
+                    app.send(Bus::Player(Event { session, path: path.clone(), what: What::Error(error) }));
                     None
                 }
             };
@@ -501,7 +478,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
                         if let Some(o) = out.take() {
                             o.finish();
                         }
-                        let _ = app.emit("player-ended", EndEvent { session, path: path.clone() });
+                        app.send(Bus::Player(Event { session, path: path.clone(), what: What::Ended }));
                         return;
                     }
                 }
@@ -514,7 +491,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
                 match Output::open(rate, channels, volume_now) {
                     Ok(o) => out = Some(o),
                     Err(error) => {
-                        let _ = app.emit("player-error", ErrorEvent { session, path: path.clone(), error });
+                        app.send(Bus::Player(Event { session, path: path.clone(), what: What::Error(error) }));
                         return;
                     }
                 }
@@ -534,7 +511,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
             let (fed_before, started) = (o.fed, o.started);
             // pw-cat reads as fast as it plays, so this paces the decoding.
             if let Err(e) = o.stdin.write_all(&bytes) {
-                let _ = app.emit("player-error", ErrorEvent { session, path: path.clone(), error: format!("the sound stream stopped: {e}") });
+                app.send(Bus::Player(Event { session, path: path.clone(), what: What::Error(format!("the sound stream stopped: {e}")) }));
                 if let Some(o) = out.take() {
                     o.stop();
                 }
@@ -559,7 +536,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
                     k += 1;
                     let due = started + Duration::from_secs_f64(frame as f64 / rate as f64) + PLAYS_AFTER;
                     let levels = m.levels(off & NO_SPECTRUM == 0);
-                    let _ = levels_tx.send((g, due, Timed::Meter(MeterEvent { session, path: path.clone(), levels })));
+                    let _ = levels_tx.send((g, due, Timed::Meter(Event { session, path: path.clone(), what: What::Meter(levels) })));
                 });
             }
             if last.elapsed() >= Duration::from_millis(250) {
@@ -567,7 +544,7 @@ fn run(app: AppHandle, session: u64, path: String, start_ms: u64, rx: Receiver<C
                 // What is heard, not what was written: the stream holds about 0.15 s more.
                 let behind = out.as_ref().map_or(0, unheard);
                 let ms = base_ms + frames.saturating_sub(behind) * 1000 / rate as u64;
-                let _ = app.emit("player-position", PositionEvent { session, path: path.clone(), ms, paused: false });
+                app.send(Bus::Player(Event { session, path: path.clone(), what: What::Position { ms, paused: false } }));
             }
             // Faded out: now stop, seek or pause.
             if fading && silent {

@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use realfft::RealFftPlanner;
 use serde::Serialize;
-use crate::bus::{AppHandle, Emitter, State};
+use crate::bus::{AppHandle, Event, State};
 
 use crate::audiolevels::{self, WavFormat};
 
@@ -115,16 +115,13 @@ fn band_centres() -> impl Iterator<Item = f64> {
     (-15..=13).map(|k| 1000.0 * 2f64.powf(k as f64 / 3.0))
 }
 
-/// What the page shows, sent as the `rec-meter` event.
-#[derive(Serialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+/// What the recorder's panel shows, several times a second.
+#[derive(Debug, Clone, Default)]
 pub struct Meter {
     /// Which opening of the recorder this comes from.
     pub session: u64,
     /// Sample peak per channel since the last update (linear).
     pub peak: Vec<f32>,
-    /// RMS per channel since the last update (linear).
-    pub rms: Vec<f32>,
     /// Per channel, `WAVE_COLS` pairs of min, max.
     pub wave: Vec<Vec<f32>>,
     /// Third-octave levels in dBFS (a full-scale sine reads 0), for the bands below Nyquist.
@@ -252,7 +249,6 @@ pub(crate) struct Meters {
     tick: usize,
     frames: usize,
     peak: Vec<f32>,
-    sumsq: Vec<f64>,
     wave: Vec<Vec<f32>>,
     col: Vec<(f32, f32)>,
     col_frames: usize,
@@ -264,31 +260,25 @@ pub(crate) struct Meters {
 }
 
 /// What the music player shows of the sound it plays (see `Meters::levels`).
-#[derive(Serialize, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Levels {
+#[derive(Debug, Clone, Default)]
+pub struct Levels {
     pub peak: Vec<f32>,
-    pub rms: Vec<f32>,
     pub bands: Vec<f32>,
     pub momentary: Option<f64>,
     pub short_term: Option<f64>,
     pub integrated: Option<f64>,
-    pub rate: u32,
 }
 
 impl Meters {
     /// The levels of the update just finished (call from `feed`'s `emit`).
     /// Without the spectrum's bands (and its FFT) when `bands` is false.
     pub(crate) fn levels(&self, bands: bool) -> Levels {
-        let n = self.tick as f64;
         Levels {
             peak: self.peak.clone(),
-            rms: self.sumsq.iter().map(|s| (s / n).sqrt() as f32).collect(),
             bands: if bands { self.bands() } else { Vec::new() },
             momentary: self.loudness.window(4),
             short_term: self.loudness.window(30),
             integrated: self.loudness.blocks.integrated(),
-            rate: self.rate,
         }
     }
 
@@ -309,7 +299,6 @@ impl Meters {
             tick: (rate / TICKS).max(WAVE_COLS as u32) as usize,
             frames: 0,
             peak: vec![0.0; channels],
-            sumsq: vec![0.0; channels],
             wave: vec![Vec::with_capacity(WAVE_COLS * 2); channels],
             col: vec![(f32::MAX, f32::MIN); channels],
             col_frames: 0,
@@ -328,7 +317,6 @@ impl Meters {
             let mut mix = 0.0;
             for (c, &v) in frame.iter().enumerate() {
                 self.peak[c] = self.peak[c].max(v.abs());
-                self.sumsq[c] += (v as f64) * (v as f64);
                 let col = &mut self.col[c];
                 *col = (col.0.min(v), col.1.max(v));
                 mix += v;
@@ -350,7 +338,6 @@ impl Meters {
                 self.frames = 0;
                 self.col_frames = 0;
                 self.peak.fill(0.0);
-                self.sumsq.fill(0.0);
                 for w in &mut self.wave {
                     w.clear();
                 }
@@ -518,8 +505,7 @@ fn unique(path: &Path) -> PathBuf {
 }
 
 /// A finished recording.
-#[derive(Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Done {
     /// The last file written (the only one unless the recording passed 4 GB).
     pub path: String,
@@ -662,11 +648,9 @@ fn read_loop(session: u64, mut stdout: ChildStdout, all: usize, keep: Vec<usize>
             }
         }
         meters.feed(&samples, recording, |m| {
-            let n = m.tick as f64;
             let event = Meter {
                 session,
                 peak: m.peak.clone(),
-                rms: m.sumsq.iter().map(|s| (s / n).sqrt() as f32).collect(),
                 wave: m.wave.clone(),
                 bands: m.bands(),
                 momentary: m.loudness.window(4),
@@ -683,7 +667,7 @@ fn read_loop(session: u64, mut stdout: ChildStdout, all: usize, keep: Vec<usize>
                 path: shared.path.lock().unwrap().clone(),
                 error: shared.error.lock().unwrap().take(),
             };
-            let _ = app.emit("rec-meter", event);
+            app.send(Event::RecMeter(Box::new(event)));
         });
     }
     // pw-record ended: the device went away, or the recorder was closed. A take still open is
@@ -695,14 +679,7 @@ fn read_loop(session: u64, mut stdout: ChildStdout, all: usize, keep: Vec<usize>
         Err(_) => None,
     };
     *shared.path.lock().unwrap() = None;
-    let _ = app.emit("rec-ended", Ended { session, done });
-}
-
-/// The `rec-ended` event: the recorder stopped listening, with the take it finished, if any.
-#[derive(Serialize, Clone)]
-struct Ended {
-    session: u64,
-    done: Option<Done>,
+    app.send(Event::RecEnded { session, done });
 }
 
 /// Opens the recorder on `source`, keeping the zero-based `keep` channels of its `channels`.

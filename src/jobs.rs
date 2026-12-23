@@ -10,7 +10,6 @@ use crate::hash::Algo;
 use crate::sftp;
 use crate::vfs::Fs;
 use crate::transfer::{Clash, Conflict, Done, Op, Progress, Transfer};
-use serde::Deserialize;
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
-use crate::bus::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Event, Manager, State};
 
 /// Cancel and pause flags for one job. The condvar wakes a paused (or retry-sleeping)
 /// worker when it is resumed or cancelled.
@@ -31,12 +30,10 @@ pub struct Answer {
 }
 
 /// What the window is told when a job asks.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Question {
-    id: u64,
-    total: u64,
-    clashes: Vec<Clash>,
+pub struct Question {
+    pub id: u64,
+    pub total: u64,
+    pub clashes: Vec<Clash>,
 }
 
 /// Between counting and taking its turn: a job set to ask waits for the answer, out of the
@@ -54,7 +51,7 @@ fn ask_first(app: &AppHandle, t: &mut Transfer, ctl: &Control, id: u64, work: &[
     let jobs = app.state::<Jobs>();
     jobs.set_asking(id, true);
     t.announce("asking");
-    let _ = app.emit("job-ask", Question { id, total, clashes });
+    app.send(Event::JobAsk(Question { id, total, clashes }));
     if let Some(a) = ctl.wait_answer() {
         t.answer(a.all, &a.each);
     }
@@ -474,13 +471,16 @@ pub(crate) fn device_of(p: &Path) -> Option<u64> {
     p.ancestors().find_map(|a| a.metadata().ok()).map(|m| m.dev())
 }
 
-#[derive(Deserialize)]
 pub struct Pair {
     src: String,
     dst: String,
 }
 
 impl Pair {
+    pub fn new(src: String, dst: String) -> Pair {
+        Pair { src, dst }
+    }
+
     pub fn source(&self) -> &str {
         &self.src
     }
@@ -536,8 +536,8 @@ pub fn start_transfer(
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
-        let on_progress = Box::new(move |p: &Progress| {
-            let _ = progress_app.emit("job-progress", p);
+        let on_progress = Box::new(move |p: Progress| {
+            progress_app.send(Event::JobProgress(Box::new(p)));
         });
         let mut t = Transfer::new(id, op, conflict, verify, ctl.clone(), on_progress);
         t.list_files(&dest);
@@ -547,7 +547,7 @@ pub fn start_transfer(
         app.state::<Jobs>().wait_turn(id);
         t.run(work, dest);
         app.state::<Jobs>().finish(id);
-        let _ = app.emit("job-done", Done::from(&t));
+        app.send(Event::JobDone(Box::new(Done::from(&t))));
     });
     id
 }
@@ -590,15 +590,15 @@ fn spawn_proton(
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
-        let on_progress = Box::new(move |p: &Progress| {
-            let _ = progress_app.emit("job-progress", p);
+        let on_progress = Box::new(move |p: Progress| {
+            progress_app.send(Event::JobProgress(Box::new(p)));
         });
         // The engine's part of a download is a move out of the scratch folder.
         let mut t = Transfer::new(id, Op::Move, conflict, verify.map(|_| Algo::Sha1), ctl.clone(), on_progress);
         let turn_app = app.clone();
         crate::proton_jobs::run(&mut t, &ctl, id, op, conflict, verify, work, dest, &mut || turn_app.state::<Jobs>().wait_turn(id));
         app.state::<Jobs>().finish(id);
-        let _ = app.emit("job-done", Done::from(&t));
+        app.send(Event::JobDone(Box::new(Done::from(&t))));
     });
     id
 }
@@ -615,7 +615,7 @@ fn proton_device() -> u64 {
 pub(crate) struct Slot {
     app: AppHandle,
     id: u64,
-    /// Whether the page shows the job as a copy job (job-done), or it has its own events.
+    /// Whether the window shows the job as a copy job (`Event::JobDone`), or it has its own events.
     copy_job: bool,
 }
 
@@ -630,7 +630,7 @@ impl Drop for Slot {
         if thread::panicking() {
             self.app.state::<Jobs>().finish(self.id);
             if self.copy_job {
-                let _ = self.app.emit("job-done", Done::crashed(self.id));
+                self.app.send(Event::JobDone(Box::new(Done::crashed(self.id))));
             } else {
                 crate::when_done::other_job_done(&self.app);
             }
@@ -685,8 +685,8 @@ fn spawn_remote(
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
-        let on_progress = Box::new(move |p: &Progress| {
-            let _ = progress_app.emit("job-progress", p);
+        let on_progress = Box::new(move |p: Progress| {
+            progress_app.send(Event::JobProgress(Box::new(p)));
         });
         let mut t = Transfer::new(id, op, conflict, verify, ctl.clone(), on_progress);
         // Connect (or reconnect) now; the panel showing the server was connected moments ago.
@@ -704,7 +704,7 @@ fn spawn_remote(
                 app.state::<Jobs>().wait_turn(id);
                 t.finish_step(Path::new(&dest), Err(std::io::Error::other(e)));
                 app.state::<Jobs>().finish(id);
-                let _ = app.emit("job-done", Done::from(&t));
+                app.send(Event::JobDone(Box::new(Done::from(&t))));
                 return;
             }
         };
@@ -730,7 +730,7 @@ fn spawn_remote(
         t.refresh_fs();
         t.run(work, dest);
         app.state::<Jobs>().finish(id);
-        let _ = app.emit("job-done", Done::from(&t));
+        app.send(Event::JobDone(Box::new(Done::from(&t))));
     });
     id
 }
@@ -779,8 +779,8 @@ fn spawn_extract(app: AppHandle, jobs: &Jobs, arch: PathBuf, inners: Vec<String>
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
-        let on_progress = Box::new(move |p: &Progress| {
-            let _ = progress_app.emit("job-progress", p);
+        let on_progress = Box::new(move |p: Progress| {
+            progress_app.send(Event::JobProgress(Box::new(p)));
         });
         let mut t = Transfer::new(id, Op::Move, conflict, None, ctl, on_progress);
         let (bytes, files) = archive::total_size(&arch, &inners).unwrap_or((0, 0));
@@ -789,7 +789,7 @@ fn spawn_extract(app: AppHandle, jobs: &Jobs, arch: PathBuf, inners: Vec<String>
         app.state::<Jobs>().wait_turn(id);
         extract_job(&mut t, id, &arch, &inners, &base, &dest, bytes);
         app.state::<Jobs>().finish(id);
-        let _ = app.emit("job-done", Done::from(&t));
+        app.send(Event::JobDone(Box::new(Done::from(&t))));
     });
     id
 }
@@ -808,8 +808,8 @@ pub fn unpack_archives(app: AppHandle, jobs: State<Jobs>, archives: Vec<String>,
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
-        let on_progress = Box::new(move |p: &Progress| {
-            let _ = progress_app.emit("job-progress", p);
+        let on_progress = Box::new(move |p: Progress| {
+            progress_app.send(Event::JobProgress(Box::new(p)));
         });
         let mut t = Transfer::new(id, Op::Move, conflict, None, ctl.clone(), on_progress);
         t.set_label("extract", 0, 0);
@@ -817,7 +817,7 @@ pub fn unpack_archives(app: AppHandle, jobs: State<Jobs>, archives: Vec<String>,
         app.state::<Jobs>().wait_turn(id);
         unpack_job(&mut t, id, &ctl, &archives, &dest);
         app.state::<Jobs>().finish(id);
-        let _ = app.emit("job-done", Done::from(&t));
+        app.send(Event::JobDone(Box::new(Done::from(&t))));
     });
     id
 }
@@ -869,8 +869,8 @@ pub fn pack_files(app: AppHandle, jobs: State<Jobs>, sources: Vec<String>, dest:
     thread::spawn(move || {
         let _slot = Slot::new(&app, id, true);
         let progress_app = app.clone();
-        let on_progress = Box::new(move |p: &Progress| {
-            let _ = progress_app.emit("job-progress", p);
+        let on_progress = Box::new(move |p: Progress| {
+            progress_app.send(Event::JobProgress(Box::new(p)));
         });
         let mut t = Transfer::new(id, Op::Copy, Conflict::Skip, None, ctl.clone(), on_progress);
         // Counted with progress first (slow on big trees on USB drives), like a copy.
@@ -881,7 +881,7 @@ pub fn pack_files(app: AppHandle, jobs: State<Jobs>, sources: Vec<String>, dest:
         if ctl.cancelled() {
             t.announce("cancelled");
             app.state::<Jobs>().finish(id);
-            let _ = app.emit("job-done", Done::from(&t));
+            app.send(Event::JobDone(Box::new(Done::from(&t))));
             return;
         }
         t.announce("queued");
@@ -891,7 +891,7 @@ pub fn pack_files(app: AppHandle, jobs: State<Jobs>, sources: Vec<String>, dest:
         let result = archive::pack(&sources, &out, format, bytes, &mut |name, done| t.step("packing", name, done));
         t.finish_step(&out, result);
         app.state::<Jobs>().finish(id);
-        let _ = app.emit("job-done", Done::from(&t));
+        app.send(Event::JobDone(Box::new(Done::from(&t))));
     });
     id
 }

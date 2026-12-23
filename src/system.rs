@@ -280,7 +280,7 @@ pub fn eject_volume(device: String) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Clone)]
 pub struct StartPath {
     pub dir: String,
     pub focus: Option<String>,
