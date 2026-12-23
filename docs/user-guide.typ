@@ -388,6 +388,8 @@ Copies run in the background, so you can keep working meanwhile.
   be moved out of it. A move stops there before copying anything. If the folder is yours, the list of failed
   files offers #ui[Allow writing and retry]: it gives you write permission while it finishes, then puts the
   folder's permissions back.
+  This is for folders on this computer: a move out of a read-only folder on a server still copies the files
+  and then reports that the originals couldn't be removed.
 - Each file is written under a hidden name (`.name.qommander-part`) and gets its real name only when it is
   complete (and verified, if chosen). A file being replaced stays until then. So a copy cut short by a crash, a
   power cut or an unplugged drive never leaves a half-written file that looks finished; a leftover part file is
