@@ -235,7 +235,8 @@ fn parse(name: &str, text: &str) -> Result<Vec<Listed>, String> {
     let is_hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
     let mut out = Vec::new();
     let mut guessed: Option<Sum> = by_name;
-    for raw in text.lines() {
+    // Windows programs begin a UTF-8 file with a byte order mark.
+    for raw in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
         let l = raw.trim_end_matches('\r');
         if l.trim().is_empty() || l.starts_with('#') || (sfv && l.starts_with(';')) {
             continue;
@@ -281,6 +282,17 @@ fn parse(name: &str, text: &str) -> Result<Vec<Listed>, String> {
         return Err("no checksums in this file".into());
     }
     Ok(out)
+}
+
+/// Where a listed file is, from the checksum file's folder. Lists made on Windows write
+/// folders with `\`, which is also a letter a name may hold: that reading goes first.
+fn listed_path(base: &Path, name: &str) -> PathBuf {
+    let as_written = base.join(name);
+    if !name.contains('\\') || as_written.symlink_metadata().is_ok() {
+        return as_written;
+    }
+    let windows = base.join(name.replace('\\', "/"));
+    if windows.exists() { windows } else { as_written }
 }
 
 /// Writes a checksum file for files a verified copy has just hashed, in the folder they are all
@@ -444,7 +456,7 @@ fn create(dir: &Path, items: &[String], sum: Sum, each: bool, out: &str, rep: &m
 
 fn verify(sum_file: &Path, listed: &[Listed], rep: &mut Reporter, stop: &dyn Fn() -> bool) -> Vec<Check> {
     let base = sum_file.parent().unwrap_or(Path::new("/"));
-    let paths: Vec<PathBuf> = listed.iter().map(|l| base.join(&l.name)).collect();
+    let paths: Vec<PathBuf> = listed.iter().map(|l| listed_path(base, &l.name)).collect();
     rep.total = paths.iter().filter_map(|p| fs::metadata(p).ok()).map(|m| m.len()).sum();
     rep.files = listed.len();
     let mut out = Vec::new();
@@ -455,7 +467,8 @@ fn verify(sum_file: &Path, listed: &[Listed], rep: &mut Reporter, stop: &dyn Fn(
         rep.send(&l.name, true);
         // A name such as ../x or /etc/x is checked, but said to be outside; only a regular file
         // is read (a listed /dev/zero would be hashed forever).
-        let outside = Path::new(&l.name).components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir));
+        let inside = path.strip_prefix(base).unwrap_or(path);
+        let outside = inside.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir));
         let note = |e: Option<String>| match (outside, e) {
             (true, Some(e)) => Some(format!("{e} (outside this folder)")),
             (true, None) => Some("outside this folder".to_string()),
@@ -597,6 +610,21 @@ mod tests {
         for s in [Sum::Md5, Sum::Sha1, Sum::Sha256, Sum::Sha512, Sum::Blake3, Sum::Xxh128, Sum::Crc32] {
             assert_eq!(of(b"x", s).len(), s.hex_len());
         }
+    }
+
+    #[test]
+    fn reads_lists_made_on_windows() {
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(parse("x.sha256", &format!("\u{feff}{abc}  a\r\n")).unwrap()[0].name, "a");
+        assert_eq!(parse("x.sfv", "\u{feff}; made by x\r\na 352441C2\r\n").unwrap()[0].name, "a");
+        let dir = std::env::temp_dir().join(format!("qommander-sum-windows-{}", std::process::id()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/f"), "x").unwrap();
+        assert_eq!(listed_path(&dir, "sub\\f"), dir.join("sub/f"));
+        assert_eq!(listed_path(&dir, "sub\\gone"), dir.join("sub\\gone"));
+        fs::write(dir.join("sub\\f"), "y").unwrap();
+        assert_eq!(listed_path(&dir, "sub\\f"), dir.join("sub\\f"), "a name with a backslash");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
