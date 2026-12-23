@@ -4,8 +4,9 @@
 //! What the destination drive can take: free space for a whole job, checked before it
 //! starts, and FAT's 4 GB limit on a single file.
 
-use crate::transfer::Conflict;
+use crate::transfer::{Conflict, older_by_more_than_precision, same_time};
 use crate::vfs::Fs;
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -97,7 +98,7 @@ pub fn check(
     work: &[(PathBuf, PathBuf)],
     known: &[Option<&Measured>],
     moving: bool,
-    conflict: Conflict,
+    rules: Rules,
     src: &Fs,
     dst: &Fs,
     tick: &mut dyn FnMut() -> bool,
@@ -109,12 +110,16 @@ pub fn check(
             .map(|(vol, need, items)| (Shortfall { needed: need as u64, free: vol.free }, items))
             .collect()
     };
-    let rough = short(tally(work, known, moving, conflict, src, dst, false, tick));
+    let rough = short(tally(work, known, moving, rules, src, dst, false, tick));
     if rough.is_empty() {
         return rough;
     }
-    short(tally(work, known, moving, conflict, src, dst, true, tick))
+    short(tally(work, known, moving, rules, src, dst, true, tick))
 }
+
+/// What to do with files already there: the choice for all, and those made for single files
+/// (by where they would go).
+pub type Rules<'a> = (Conflict, &'a HashMap<PathBuf, Conflict>);
 
 /// Per destination drive: the volume, bytes needed (net of files replaced), and work items.
 /// Not `exact`: what is already at a target is left out of it where `known` has the source's
@@ -124,7 +129,7 @@ fn tally(
     work: &[(PathBuf, PathBuf)],
     known: &[Option<&Measured>],
     moving: bool,
-    conflict: Conflict,
+    (conflict, choices): Rules,
     src_fs: &Fs,
     dst_fs: &Fs,
     exact: bool,
@@ -176,11 +181,11 @@ fn tally(
                 None => new,
                 Some(old) => {
                     let replaced = if old.is_file { vol.on_disk(old.len) } else { 0 };
-                    match conflict {
+                    match choices.get(&dst).copied().unwrap_or(conflict) {
                         Conflict::Skip => 0,
                         Conflict::Rename | Conflict::RenameOld => new,
-                        Conflict::Different if old.is_file && old.len == m.len && old.mtime == m.mtime => 0,
-                        Conflict::Older if old.mtime >= m.mtime => 0,
+                        Conflict::Different if old.is_file && old.len == m.len && same_time(old.mtime, m.mtime) => 0,
+                        Conflict::Older if !older_by_more_than_precision(old.mtime, m.mtime) => 0,
                         Conflict::Resume if old.is_file && old.len == m.len => 0,
                         _ => new - replaced,
                     }
@@ -224,28 +229,36 @@ mod tests {
         old.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
         let blk = volume(&root).unwrap().block as i128;
         let disk = |n: i128| (n + blk - 1) / blk * blk;
-        let need = |conflict, moving, target: &str| tally(&[(root.join("src"), root.join(target))], &[], moving, conflict, &Fs::Local, &Fs::Local, true, &mut || true)[0].1;
+        let need = |conflict, moving, target: &str| tally(&[(root.join("src"), root.join(target))], &[], moving, (conflict, &HashMap::new()), &Fs::Local, &Fs::Local, true, &mut || true)[0].1;
 
         assert_eq!(need(Conflict::Rename, false, "dst/src"), disk(10_000) + disk(20_000));
         assert_eq!(need(Conflict::Skip, false, "dst/src"), disk(20_000));
         assert_eq!(need(Conflict::Overwrite, false, "dst/src"), disk(10_000) - disk(4_000) + disk(20_000));
         assert_eq!(need(Conflict::Older, false, "dst/src"), disk(10_000) - disk(4_000) + disk(20_000));
+        // A date within what a drive can blur isn't older.
+        let close = fs::metadata(root.join("src/sub/a")).unwrap().modified().unwrap() - std::time::Duration::from_secs(1);
+        old.set_modified(close).unwrap();
+        assert_eq!(need(Conflict::Older, false, "dst/src"), disk(20_000));
+        old.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        // An answer for one file goes before the one for all.
+        let one = HashMap::from([(root.join("dst/src/sub/a"), Conflict::Skip)]);
+        assert_eq!(tally(&[(root.join("src"), root.join("dst/src"))], &[], false, (Conflict::Overwrite, &one), &Fs::Local, &Fs::Local, true, &mut || true)[0].1, disk(20_000));
         // A new folder: both directories have to be made too.
         assert_eq!(need(Conflict::Skip, false, "new"), disk(10_000) + disk(20_000) + 2 * blk);
         // Moving to a new name on the same drive is a rename.
         assert_eq!(need(Conflict::Skip, true, "new"), 0);
-        assert!(check(&[(root.join("src"), root.join("new"))], &[], false, Conflict::Skip, &Fs::Local, &Fs::Local, &mut || true).is_empty());
+        assert!(check(&[(root.join("src"), root.join("new"))], &[], false, (Conflict::Skip, &HashMap::new()), &Fs::Local, &Fs::Local, &mut || true).is_empty());
 
         // The job's first count gives the same answer without walking again. For an existing
         // target it gives at least what is needed; the exact count walks, looking at what is there.
         let measured = Measured { dirs: 2, files: vec![10_000, 20_000] };
-        let known = |target: &str, exact| tally(&[(root.join("src"), root.join(target))], &[Some(&measured)], false, Conflict::Skip, &Fs::Local, &Fs::Local, exact, &mut || true)[0].1;
+        let known = |target: &str, exact| tally(&[(root.join("src"), root.join(target))], &[Some(&measured)], false, (Conflict::Skip, &HashMap::new()), &Fs::Local, &Fs::Local, exact, &mut || true)[0].1;
         assert_eq!(known("new", false), need(Conflict::Skip, false, "new"));
         assert_eq!(known("new", true), need(Conflict::Skip, false, "new"));
         assert_eq!(known("dst/src", false), need(Conflict::Skip, false, "new"));
         assert_eq!(known("dst/src", true), disk(20_000));
         // Cancelled during the exact walk: no shortfall made up.
-        assert!(tally(&[(root.join("src"), root.join("dst/src"))], &[Some(&measured)], false, Conflict::Skip, &Fs::Local, &Fs::Local, true, &mut || false).is_empty());
+        assert!(tally(&[(root.join("src"), root.join("dst/src"))], &[Some(&measured)], false, (Conflict::Skip, &HashMap::new()), &Fs::Local, &Fs::Local, true, &mut || false).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }

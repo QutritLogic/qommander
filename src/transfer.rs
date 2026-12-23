@@ -471,12 +471,12 @@ fn tree_size(fs: &Fs, p: &Path) -> (u64, u64) {
 
 /// Whether `existing` is older than `src` by more than a drive can blur: SMB keeps dates to
 /// 100 ns and FAT to 2 s, so a copy can read a little older than its source and still be it.
-fn older_by_more_than_precision(existing: SystemTime, src: SystemTime) -> bool {
+pub(crate) fn older_by_more_than_precision(existing: SystemTime, src: SystemTime) -> bool {
     existing < src && !same_time(existing, src)
 }
 
 /// Equal within 2 s, the resolution of FAT timestamps.
-fn same_time(a: SystemTime, b: SystemTime) -> bool {
+pub(crate) fn same_time(a: SystemTime, b: SystemTime) -> bool {
     a.duration_since(b).or_else(|_| b.duration_since(a)).is_ok_and(|d| d <= Duration::from_secs(2))
 }
 
@@ -1060,7 +1060,8 @@ impl Transfer {
         // Fail up front, rather than when the drive fills halfway through.
         let mut blocked = vec![false; work.len()];
         let (src_fs, dst_fs) = (self.src.clone(), self.dst.clone());
-        let shortfalls = space::check(&work, &known, self.op == Op::Move, self.conflict, &src_fs, &dst_fs, &mut || {
+        let choices = self.choices.clone();
+        let shortfalls = space::check(&work, &known, self.op == Op::Move, (self.conflict, &choices), &src_fs, &dst_fs, &mut || {
             self.emit(false);
             !self.cancelled()
         });
@@ -1120,7 +1121,7 @@ impl Transfer {
                 return Err(io::Error::other("cannot copy a folder into itself (the destination is inside it, through a link or another spelling)"));
             }
         }
-        if self.op == Op::Move && same_fs && !self.dst.exists(target) && self.src.rename(src, target).is_ok() {
+        if self.op == Op::Move && same_fs && !self.dst.exists(target) && self.rename_into_place(src, target).is_ok() {
             self.renamed(src, target);
             return Ok(());
         }
@@ -1139,6 +1140,15 @@ impl Transfer {
             self.moved.clear();
         }
         result
+    }
+
+    /// Renames without ever replacing: something may have taken the name since it was looked
+    /// for. (Where a drive can't promise that, the look has to do.)
+    fn rename_into_place(&self, src: &Path, target: &Path) -> io::Result<()> {
+        match self.src.rename_new(src, target) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => self.src.rename(src, target),
+            r => r,
+        }
     }
 
     /// Counts what a move renamed into place, as if copied.

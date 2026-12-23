@@ -166,12 +166,14 @@ pub fn create_private(p: &Path) -> io::Result<File> {
 
 /// The permissions a new file gets by default here (0o666 less the umask).
 pub fn default_file_mode() -> u32 {
-    let mask = unsafe {
-        let m = libc::umask(0o022);
-        libc::umask(m);
-        m
-    };
-    0o666 & !(mask as u32)
+    // Read from the kernel's account of this process: umask() can only tell by setting one,
+    // for every thread, and files made meanwhile would get that.
+    static MASK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = status.lines().find_map(|l| l.strip_prefix("Umask:"));
+        line.and_then(|m| u32::from_str_radix(m.trim(), 8).ok()).unwrap_or(0o022)
+    });
+    0o666 & !*MASK
 }
 
 /// What the engine needs to know about a file.
@@ -601,7 +603,12 @@ impl Fs {
         use std::os::unix::ffi::OsStrExt;
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).ok();
         let (Some(f), Some(t)) = (c(from), c(to)) else { return };
-        let mut names = vec![0u8; 4096];
+        // Asked how long the list is first: it has no fixed limit worth assuming.
+        let size = unsafe { libc::llistxattr(f.as_ptr(), std::ptr::null_mut(), 0) };
+        if size <= 0 {
+            return;
+        }
+        let mut names = vec![0u8; size as usize];
         let n = unsafe { libc::llistxattr(f.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
         if n <= 0 {
             return;
