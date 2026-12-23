@@ -1025,7 +1025,10 @@ mod tests {
                 l.files.push((s(f, "status"), s(f, "src"), s(f, "dst"), s(f, "error")));
             }
         }));
-        run(&mut t, &ctl, 7, op, conflict, verify, work.to_vec(), dest.into(), &mut || {});
+        // Each job its own id, as in the app: the upload's staging folder is named after it.
+        static JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = JOB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        run(&mut t, &ctl, id, op, conflict, verify, work.to_vec(), dest.into(), &mut || {});
         drop(t);
         Arc::try_unwrap(log).ok().unwrap().into_inner().unwrap()
     }
