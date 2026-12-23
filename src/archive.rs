@@ -630,10 +630,10 @@ pub fn pack(sources: &[PathBuf], out: &Path, format: PackFormat, total: u64, pro
     }
     let result = match format {
         PackFormat::Zip => pack_zip(sources, &part, progress),
-        PackFormat::TarGz => pack_tar(sources, flate2::write::GzEncoder::new(crate::vfs::create_private(&part)?, flate2::Compression::default()), progress)
+        PackFormat::TarGz => pack_tar(sources, flate2::write::GzEncoder::new(crate::vfs::create_private(&part)?, flate2::Compression::default()), &part, progress)
             .and_then(|w| w.finish().map(|_| ())),
-        PackFormat::TarXz => pack_tar(sources, xz_encoder(crate::vfs::create_private(&part)?)?, progress).and_then(|w| w.finish().map(|_| ())),
-        PackFormat::TarZst => pack_tar(sources, zstd::Encoder::new(crate::vfs::create_private(&part)?, 3)?, progress).and_then(|w| w.finish().map(|_| ())),
+        PackFormat::TarXz => pack_tar(sources, xz_encoder(crate::vfs::create_private(&part)?)?, &part, progress).and_then(|w| w.finish().map(|_| ())),
+        PackFormat::TarZst => pack_tar(sources, zstd::Encoder::new(crate::vfs::create_private(&part)?, 3)?, &part, progress).and_then(|w| w.finish().map(|_| ())),
         PackFormat::SevenZip => pack_7z(sources, &part, total, progress),
     }
     .map_err(|e| if stopped { io::Error::new(io::ErrorKind::Interrupted, "cancelled") } else { e })
@@ -654,8 +654,13 @@ pub fn pack(sources: &[PathBuf], out: &Path, format: PackFormat, total: u64, pro
 
 /// Every file and folder under `sources`, with its name relative to their shared parent.
 /// A folder that can't be read stops the pack: an archive silently missing it would look
-/// complete.
-fn walk(sources: &[PathBuf]) -> io::Result<Vec<(PathBuf, String)>> {
+/// complete. `part` is the archive being written, which may lie inside a source: it is left
+/// out, or it would be packed into itself.
+fn walk(sources: &[PathBuf], part: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+    use std::os::unix::fs::MetadataExt;
+    // Known by device and inode: a link can lead to the same folder by another path.
+    let file_id = |p: &Path| fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let part_id = file_id(part);
     let mut out = Vec::new();
     for src in sources {
         let parent = src.parent().unwrap_or(Path::new("/"));
@@ -664,6 +669,9 @@ fn walk(sources: &[PathBuf]) -> io::Result<Vec<(PathBuf, String)>> {
                 let at = err.path().map(|p| p.display().to_string()).unwrap_or_default();
                 io::Error::other(format!("{at}: can't be read ({err}); nothing was packed"))
             })?;
+            if Some(e.file_name()) == part.file_name() && file_id(e.path()) == part_id {
+                continue;
+            }
             if let Ok(rel) = e.path().strip_prefix(parent) {
                 out.push((e.path().to_path_buf(), rel.to_string_lossy().into_owned()));
             }
@@ -672,8 +680,9 @@ fn walk(sources: &[PathBuf]) -> io::Result<Vec<(PathBuf, String)>> {
     Ok(out)
 }
 
-/// Exactly `left` bytes of a file, the size its tar header gives: a file that got shorter
-/// while being packed is an error (the archive would be broken), one that grew is cut there.
+/// Exactly `left` bytes of a file, the size it had when its packing started: a file that got
+/// shorter while being packed is an error (a tar would be broken, a zip quietly incomplete),
+/// one that grew is cut there, so that one still being written to can't keep a pack going.
 struct Exact<R> {
     inner: R,
     left: u64,
@@ -714,7 +723,7 @@ fn pack_zip(sources: &[PathBuf], out: &Path, progress: &mut dyn FnMut(&str, u64)
     use std::os::unix::fs::MetadataExt;
     let mut zip = zip::ZipWriter::new(crate::vfs::create_private(out)?);
     let mut done = 0;
-    for (path, name) in walk(sources)? {
+    for (path, name) in walk(sources, out)? {
         let meta = fs::symlink_metadata(&path)?;
         let mut opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
@@ -729,7 +738,8 @@ fn pack_zip(sources: &[PathBuf], out: &Path, progress: &mut dyn FnMut(&str, u64)
             zip.add_directory(name, opts).map_err(io::Error::other)?;
         } else if meta.is_file() {
             zip.start_file(&name, opts).map_err(io::Error::other)?;
-            copy_progress(&mut File::open(&path)?, &mut zip, &name, &mut done, progress)?;
+            let mut exact = Exact { inner: File::open(&path)?, left: meta.len(), name: name.clone() };
+            copy_progress(&mut exact, &mut zip, &name, &mut done, progress)?;
         }
     }
     zip.finish().map_err(io::Error::other)?;
@@ -743,11 +753,11 @@ fn zip_time(secs: i64) -> Option<zip::DateTime> {
     zip::DateTime::from_date_and_time((tm.tm_year + 1900).clamp(1980, 2107) as u16, tm.tm_mon as u8 + 1, tm.tm_mday as u8, tm.tm_hour as u8, tm.tm_min as u8, tm.tm_sec as u8).ok()
 }
 
-fn pack_tar<W: Write>(sources: &[PathBuf], w: W, progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<W> {
+fn pack_tar<W: Write>(sources: &[PathBuf], w: W, part: &Path, progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<W> {
     let mut tar = tar::Builder::new(w);
     tar.follow_symlinks(false);
     let mut done = 0;
-    for (path, name) in walk(sources)? {
+    for (path, name) in walk(sources, part)? {
         let meta = fs::symlink_metadata(&path)?;
         let mut header = tar::Header::new_gnu();
         header.set_metadata_in_mode(&meta, tar::HeaderMode::Complete);
@@ -859,7 +869,7 @@ mod tests {
         fs::create_dir_all(dir.join("src/private")).unwrap();
         fs::write(dir.join("src/private/secret.txt"), "x").unwrap();
         fs::set_permissions(dir.join("src/private"), fs::Permissions::from_mode(0o000)).unwrap();
-        let r = walk(&[dir.join("src")]);
+        let r = walk(&[dir.join("src")], &dir.join("t.zip"));
         fs::set_permissions(dir.join("src/private"), fs::Permissions::from_mode(0o755)).unwrap();
         let _ = fs::remove_dir_all(&dir);
         // root reads anything; then there is nothing to refuse.

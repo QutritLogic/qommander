@@ -356,3 +356,57 @@ fn a_cancelled_pack_returns_at_once() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// Packing a folder into itself must not pack the half-written archive: a zip read it as fast
+/// as it grew, until the disk was full.
+#[test]
+fn packing_a_folder_into_itself_leaves_the_part_out() {
+    for (format, ext) in formats() {
+        for through_link in [false, true] {
+            let what = format!("{ext}, through a link: {through_link}");
+            let (tree, orig) = tree(&format!("packself-{ext}-{through_link}"));
+            let base = tree.parent().unwrap().to_path_buf();
+            // The same folder by another path, so comparing paths isn't enough.
+            let into = if through_link {
+                std::os::unix::fs::symlink(&tree, base.join("link")).unwrap();
+                base.join("link")
+            } else {
+                tree.clone()
+            };
+            let out = into.join(format!("self.{ext}"));
+            let size = bytes_of(&tree);
+            // The limit stops a runaway pack long before it fills anything.
+            pack(std::slice::from_ref(&tree), &out, format, size, &mut |_, done| done < size * 4).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let parts: Vec<String> = index(&out).unwrap().iter().map(|i| i.path.clone()).filter(|p| p.ends_with(".part")).collect();
+            assert!(parts.is_empty(), "{what}: packed {parts:?}");
+            let dest = base.join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            extract(&out, &[String::new()], "", &dest, &mut |_, _| true).unwrap();
+            assert!(snapshot(&dest.join("tree")) == orig, "{what}: unpacks to something else");
+            let _ = fs::remove_dir_all(&base);
+        }
+    }
+}
+
+/// A file still being written to while it is packed (a log, another download) is cut at the
+/// size it had when the pack reached it, so the pack ends. (7z does its own reading.)
+#[test]
+fn a_file_that_keeps_growing_is_cut_at_its_first_size() {
+    for (format, ext) in formats().into_iter().filter(|(_, e)| *e != "7z") {
+        let dir = scratch(&format!("packgrow-{ext}"), false);
+        let file = dir.join("growing.log");
+        let mut rng = Rng(11);
+        let start = 1 << 20;
+        fs::write(&file, rng.bytes(start)).unwrap();
+        let out = dir.join(format!("t.{ext}"));
+        let more = rng.bytes(1 << 20);
+        pack(std::slice::from_ref(&file), &out, format, start as u64, &mut |_, done| {
+            io::Write::write_all(&mut fs::OpenOptions::new().append(true).open(&file).unwrap(), &more).unwrap();
+            done < 16 << 20
+        })
+        .unwrap_or_else(|e| panic!("{ext}: {e}"));
+        let sizes: Vec<u64> = index(&out).unwrap().iter().map(|i| i.size).collect();
+        assert_eq!(sizes, [start as u64], "{ext}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
