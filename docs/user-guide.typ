@@ -315,8 +315,10 @@ other compressed tarballs count as one extension, there and in the Ext column.
   in both; #ui[Skip existing] and #ui[Overwrite all] do what they say. #ui[Keep both] gives a numbered name to
   the new copy, or to the file that was there. #ui[Resume] skips files that are already complete and continues
   partial ones, for example after a crash or an unplugged drive; it first checks that the partial data matches
-  the source as it is now (files up to 1 MB just start over). Unpacking and Proton Drive can't ask: they skip
-  what is there.
+  the source as it is now (files up to 1 MB just start over). It leaves anything of another kind that is in
+  the way, such as a file where a folder should go, and lists it. No choice replaces a link to a folder with a
+  real folder, except that #ui[Keep both] gives the link another name. Unpacking and Proton Drive can't ask:
+  they skip what is there.
 / Verify after copying: #ui[Off], #ui[xxHash3] (fast), #ui[SHA-256] or #ui[BLAKE3]. Each copy is flushed to
   the disk, dropped from the memory cache and read back, and its checksum is compared with the source's. The
   source is hashed while it's copied, so it's read only once. That waiting and reading back takes time: to a
