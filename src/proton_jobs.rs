@@ -521,6 +521,20 @@ impl Job {
             };
             plan.push((src.clone(), parent, name));
         }
+        // Drive's program replaces all that is there or nothing: what the rule leaves alone
+        // is held out of the upload.
+        let mut held = Vec::new();
+        if matches!(self.conflict, Conflict::Older | Conflict::Different) {
+            for (src, parent, name) in std::mem::take(&mut plan) {
+                let kept = self.held_back(&src, &proton::join(&parent, &name))?;
+                if kept.is_empty() {
+                    plan.push((src, parent, name));
+                } else {
+                    take_apart(t, &src, parent, name, "", &kept, &mut plan);
+                    held.push((src, kept));
+                }
+            }
+        }
         let (strategy, folders) = match self.conflict {
             Conflict::Overwrite | Conflict::Older | Conflict::Different => ("create-new-revision", "merge"),
             Conflict::Skip | Conflict::Resume | Conflict::Ask => ("skip", "merge"),
@@ -535,7 +549,10 @@ impl Job {
                 None => groups.push((parent.clone(), vec![i])),
             }
         }
-        let mut done_bytes = 0;
+        let held_bytes = |(src, kept): &(PathBuf, HashMap<String, (String, Node)>)| kept.keys().map(|rel| local_bytes(&at_rel(src, rel))).sum::<u64>();
+        let mut done_bytes = held.iter().map(held_bytes).sum();
+        // A folder taken apart can hold more files than a command line takes.
+        let groups = groups.into_iter().flat_map(|(parent, idx)| idx.chunks(500).map(|c| (parent.clone(), c.to_vec())).collect::<Vec<_>>());
         for (parent, idx) in groups {
             if proton::stat(&parent)?.is_none() {
                 proton::make_dir(&parent)?;
@@ -594,6 +611,68 @@ impl Job {
                 let landed = renamed.unwrap_or_else(|| name.clone());
                 let node = after.iter().find(|a| a.name == landed).cloned();
                 self.check_upload(t, src, &proton::join(&parent, &landed), node, why.as_deref(), &said, already)?;
+            }
+        }
+        self.report_held(t, held)
+    }
+
+    /// The files of `src` that "Overwrite older" or "Replace if size or date differs" leaves
+    /// as they are on Drive at `at`, by their path below `src`.
+    fn held_back(&self, src: &Path, at: &str) -> io::Result<HashMap<String, (String, Node)>> {
+        let node = match proton::stat(at) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            found => found?,
+        };
+        let there: HashMap<String, Node> = match node {
+            None => return Ok(HashMap::new()),
+            Some(n) if n.is_dir => {
+                let ctl = self.ctl.clone();
+                proton::walk(at, &|| ctl.cancelled(), &mut |_, _| {})?.0.into_iter().collect()
+            }
+            Some(n) => [(String::new(), n)].into(),
+        };
+        let mut held = HashMap::new();
+        for e in walkdir::WalkDir::new(src).into_iter().flatten() {
+            if !e.file_type().is_file() {
+                continue;
+            }
+            let rel = e.path().strip_prefix(src).unwrap_or(Path::new("")).to_string_lossy().into_owned();
+            let (Some(there), Ok(mine)) = (there.get(&rel), e.metadata()) else { continue };
+            // Dates as the copy engine compares them: FAT keeps them to 2 s.
+            let newer = mine.mtime() - there.mtime;
+            let keep = match self.conflict {
+                Conflict::Older => newer <= 2,
+                Conflict::Different => newer.abs() <= 2 && (!there.size_exact || mine.len() == there.size),
+                _ => false,
+            };
+            if keep && !there.is_dir {
+                let drive = proton::join_rel(at, &rel);
+                held.insert(rel, (drive, there.clone()));
+            }
+        }
+        Ok(held)
+    }
+
+    /// Reports the files held back; a move removes the originals that Drive's checksum says
+    /// are there already.
+    fn report_held(&self, t: &mut Transfer, held: Vec<(PathBuf, HashMap<String, (String, Node)>)>) -> io::Result<()> {
+        for (src, kept) in held {
+            let mut arrived = Vec::new();
+            let mut kept: Vec<_> = kept.into_iter().collect();
+            kept.sort_by(|a, b| a.0.cmp(&b.0));
+            for (rel, (drive, node)) in kept {
+                if self.ctl.cancelled() {
+                    return Err(cancelled());
+                }
+                let local = at_rel(&src, &rel);
+                let same = self.op == Op::Move && node.sha1.is_some() && node.sha1 == Some(sha1_of(&local, &mut |_| true)?);
+                if same {
+                    arrived.push(local.clone());
+                }
+                t.note(local.to_string_lossy().into_owned(), proton::url(&drive), if same { "complete" } else { "skipped" }, local_bytes(&local), None);
+            }
+            if self.op == Op::Move {
+                remove_arrived(t, &src, &arrived);
             }
         }
         Ok(())
@@ -772,6 +851,42 @@ impl Job {
         proton::forget(&parent);
         proton::forget(&proton::parent(src));
         r.map(|_| true)
+    }
+}
+
+/// `rel` below `src`; `src` itself when it is empty.
+fn at_rel(src: &Path, rel: &str) -> PathBuf {
+    if rel.is_empty() { src.to_path_buf() } else { src.join(rel) }
+}
+
+/// Plans the upload of `src` without the files in `held`: what holds none of them goes as it
+/// is, a folder that does is taken apart.
+fn take_apart(t: &mut Transfer, src: &Path, parent: String, name: String, rel: &str, held: &HashMap<String, (String, Node)>, plan: &mut Vec<(PathBuf, String, String)>) {
+    if held.contains_key(rel) {
+        return;
+    }
+    let below = format!("{rel}/");
+    if !rel.is_empty() && !held.keys().any(|h| h.starts_with(&below)) {
+        return plan.push((src.to_path_buf(), parent, name));
+    }
+    let at = proton::join(&parent, &name);
+    let children = fs::read_dir(src).and_then(|d| d.collect::<io::Result<Vec<_>>>());
+    let mut children = match children {
+        Ok(c) => c,
+        Err(e) => {
+            return t.note(src.to_string_lossy().into_owned(), proton::url(&at), "failed", 0, Some(e.to_string()));
+        }
+    };
+    children.sort_by_key(|c| c.file_name());
+    for c in children {
+        let name = c.file_name().to_string_lossy().into_owned();
+        let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if c.file_type().is_ok_and(|k| k.is_dir() || k.is_file()) {
+            take_apart(t, &c.path(), at.clone(), name, &rel, held, plan);
+        } else {
+            let shown = proton::url(&proton::join(&at, &name));
+            t.note(c.path().to_string_lossy().into_owned(), shown, "skipped", 0, Some("not a regular file (a link, pipe or device); not uploaded".into()));
+        }
     }
 }
 
@@ -1099,6 +1214,55 @@ mod tests {
         go(Op::Copy, Conflict::Older, None, &work, "", Arc::default());
         assert_eq!(fs::read(f.mine().join("other name.txt")).unwrap(), b"mine!");
         assert!(x.exists());
+    }
+
+    #[test]
+    fn upload_replaces_only_what_the_rule_allows() {
+        for (op, rule) in [(Op::Copy, Conflict::Older), (Op::Move, Conflict::Older), (Op::Copy, Conflict::Different), (Op::Move, Conflict::Different)] {
+            let what = format!("{op:?} {rule:?}");
+            let f = Fake::new(&format!("up-rule-{op:?}-{rule:?}"), &[]);
+            let at = |root: &Path, rel: &str, data: &[u8], time: i64| {
+                let p = f.put(root, rel, data);
+                set_mtime(&p, time);
+                p
+            };
+            // On Drive: a newer file, an older one, one that is the same, and one that only looks it.
+            at(&f.mine(), "proj/newer.txt", b"newer, on Drive", 1_900_000_000);
+            at(&f.mine(), "proj/older.txt", b"older, on Drive", 1_500_000_000);
+            at(&f.mine(), "proj/sub/same.txt", b"same", 1_700_000_000);
+            at(&f.mine(), "proj/sub/alike.txt", b"drive", 1_700_000_000);
+            let newer = at(&f.here, "proj/newer.txt", b"from here", 1_700_000_000);
+            let older = at(&f.here, "proj/older.txt", b"from here", 1_700_000_000);
+            let same = at(&f.here, "proj/sub/same.txt", b"same", 1_700_000_000);
+            let alike = at(&f.here, "proj/sub/alike.txt", b"local", 1_700_000_000);
+            let fresh = at(&f.here, "proj/sub/fresh.txt", b"new", 1_700_000_000);
+            let log = go(op, rule, None, &one(f.here.join("proj").to_string_lossy()), "proton:/my-files", Arc::default());
+            let drive = |rel: &str| fs::read_to_string(f.mine().join("proj").join(rel)).unwrap();
+            let newer_replaced = rule == Conflict::Different;
+            assert_eq!(drive("newer.txt"), if newer_replaced { "from here" } else { "newer, on Drive" }, "{what}");
+            assert_eq!(drive("older.txt"), "from here", "{what}");
+            assert_eq!(drive("sub/alike.txt"), "drive", "{what}");
+            assert_eq!(drive("sub/fresh.txt"), "new", "{what}");
+            assert!(!f.mine().join("proj (1)").exists() && !f.mine().join("proj/proj").exists(), "{what}");
+            assert_eq!(log.status_of("alike.txt"), ["skipped"], "{what}: {:?}", log.files);
+            assert_eq!(log.status_of("newer.txt"), [if newer_replaced { "done" } else { "skipped" }], "{what}: {:?}", log.files);
+            assert!(log.files.iter().all(|f| f.0 != "failed"), "{what}: {:?}", log.files);
+            let moved = op == Op::Move;
+            // A move takes what is on Drive now, and nothing else.
+            assert_eq!(!older.exists() && !fresh.exists() && !same.exists(), moved, "{what}");
+            assert_eq!(!newer.exists(), moved && newer_replaced, "{what}");
+            assert!(alike.exists(), "{what}: Drive has other content");
+        }
+        // A single file, with nothing left to upload.
+        let f = Fake::new("up-rule-one", &[]);
+        let d = f.put(&f.mine(), "a.txt", b"NEWER ON DRIVE");
+        set_mtime(&d, 1_900_000_000);
+        let x = f.put(&f.here, "a.txt", b"old, from here");
+        let log = go(Op::Move, Conflict::Older, None, &one(x.to_string_lossy()), "proton:/my-files", Arc::default());
+        assert_eq!(fs::read(&d).unwrap(), b"NEWER ON DRIVE");
+        assert_eq!(log.status_of("a.txt"), ["skipped"]);
+        assert!(x.exists());
+        assert_eq!(log.states.last().map(String::as_str), Some("done"));
     }
 
     #[test]
