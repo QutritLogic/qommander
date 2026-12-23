@@ -243,6 +243,9 @@ impl App {
             app.settings.rest.remove(k);
         }
         legal::check_disclaimer(&mut app);
+        if let Some(w) = stored.warning {
+            app.error(w);
+        }
         app
     }
 
@@ -352,7 +355,7 @@ impl App {
             let saved = settings::SavedPane { cur: p.cur, tabs: p.tabs.iter().map(Tab::saved).collect() };
             panes.insert(p.id.into(), serde_json::to_value(saved).unwrap_or_default());
         }
-        let stored = Stored { settings: self.settings.clone(), active: self.panes[self.active].id.into(), panes };
+        let stored = Stored { settings: self.settings.clone(), active: self.panes[self.active].id.into(), panes, warning: None };
         if let Err(e) = settings::save(&stored) {
             self.error(format!("Qommander couldn't save its settings and tabs: {e}"));
         }

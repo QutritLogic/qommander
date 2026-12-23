@@ -1136,8 +1136,9 @@ Qommander tries to make mistakes less likely and less costly, but it can't preve
 / The panels look too small or too large: zoom with #key("Ctrl", "+") and #key("Ctrl", "−"), or
   #key("Ctrl", "0") to reset.
 
-Settings are stored in Qommander's data folder under `~/.local/share`, the acceptance of the disclaimer in
-`~/.config/qommander`, and temporary copies of files opened from archives in `~/.cache/qommander`.
+Settings and open tabs are stored in `~/.config/qommander/state.json` (one that can't be read is kept as
+`state.json.bad`, and the defaults are used), and temporary copies of files opened from archives in
+`~/.cache/qommander`.
 
 = About
 

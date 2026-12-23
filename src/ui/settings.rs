@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
@@ -141,6 +141,9 @@ pub struct Stored {
     pub settings: Settings,
     pub active: String,
     pub panes: Map<String, Value>,
+    /// Something to tell the user about reading the file.
+    #[serde(skip)]
+    pub warning: Option<String>,
 }
 
 impl Stored {
@@ -154,16 +157,36 @@ pub fn state_file() -> PathBuf {
 }
 
 pub fn load() -> Stored {
-    let text = std::fs::read_to_string(state_file()).ok().or_else(migrate);
-    text.map(|t| parse(&t)).unwrap_or_default()
+    load_from(&state_file(), migrate)
+}
+
+/// Reads `path`, or what `earlier` versions left when there is none. A file that can't be read
+/// is put aside first: the defaults used instead are saved over it.
+fn load_from(path: &Path, earlier: impl FnOnce() -> Option<String>) -> Stored {
+    let read = match std::fs::read(path) {
+        Ok(bytes) => std::str::from_utf8(&bytes).ok().and_then(parse),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return earlier().and_then(|t| parse(&t)).unwrap_or_default(),
+        Err(_) => None,
+    };
+    read.unwrap_or_else(|| {
+        let aside = (1..)
+            .map(|n| path.with_extension(if n == 1 { "json.bad".into() } else { format!("json.bad{n}") }))
+            .find(|p| p.symlink_metadata().is_err())
+            .expect("some name is free");
+        let kept = match std::fs::rename(path, &aside) {
+            Ok(()) => format!("it is kept as {}", aside.display()),
+            Err(e) => format!("and it couldn't be put aside: {e}"),
+        };
+        let warning = format!("The settings in {} couldn't be read, so the defaults are used; {kept}", path.display());
+        eprintln!("qommander: {warning}");
+        Stored { warning: Some(warning), ..Default::default() }
+    })
 }
 
 /// Reads the state. A setting whose value this version can't read is left out (and logged),
 /// rather than losing every other setting with it.
-fn parse(text: &str) -> Stored {
-    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
-        return Stored::default();
-    };
+fn parse(text: &str) -> Option<Stored> {
+    let mut v = serde_json::from_str::<Value>(text).ok()?;
     if let Some(Value::Object(settings)) = v.get_mut("settings") {
         let bad: Vec<String> = settings
             .iter()
@@ -178,7 +201,7 @@ fn parse(text: &str) -> Stored {
             settings.remove(&k);
         }
     }
-    serde_json::from_value(v).unwrap_or_default()
+    serde_json::from_value(v).ok()
 }
 
 /// Writes atomically: a crash mid-write never leaves half a file.
@@ -215,13 +238,31 @@ mod tests {
 
     #[test]
     fn reads_favourites_of_both_kinds_and_skips_bad_settings() {
-        let s = parse(r#"{"settings":{"favourites":[{"name":"Music","path":"/home/u/Music"},"/srv/data/"],"zoom":"big","showHidden":true}}"#);
+        let s = parse(r#"{"settings":{"favourites":[{"name":"Music","path":"/home/u/Music"},"/srv/data/"],"zoom":"big","showHidden":true}}"#)
+        .unwrap();
         assert_eq!(s.settings.favourites[0], Favourite { name: "Music".into(), path: "/home/u/Music".into() });
         assert_eq!(s.settings.favourites[1], Favourite { name: "data".into(), path: "/srv/data/".into() });
         assert!(s.settings.show_hidden, "a bad setting must not lose the others");
         assert_eq!(s.settings.zoom, 1.0);
         let out = serde_json::to_value(&s.settings).unwrap();
         assert_eq!(out["favourites"][0], serde_json::json!({"name": "Music", "path": "/home/u/Music"}));
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("qommander-state-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("state.json");
+        assert!(load_from(&state, || None).warning.is_none(), "no file is no fault");
+        for (i, bad) in ["{\"settings\":{\"favourites\":[", "[1]"].into_iter().enumerate() {
+            std::fs::write(&state, bad).unwrap();
+            assert!(load_from(&state, || None).warning.is_some());
+            let aside = dir.join(if i == 0 { "state.json.bad" } else { "state.json.bad2" });
+            assert_eq!(std::fs::read_to_string(aside).unwrap(), bad);
+            assert!(!state.exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
