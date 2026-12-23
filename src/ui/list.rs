@@ -940,6 +940,7 @@ fn row_menu(m: &MenuInfo, pi: usize, at: Pos2) -> super::menu::Menu {
         menu.cmd("Rename…", "F2", Cmd::Rename);
     }
     menu.cmd("Move to Trash", "F8", Cmd::Delete);
+    menu.cmd("Permissions…", "", Cmd::Permissions);
     menu.sep();
     menu.cmd("Copy", "Ctrl+C", Cmd::ClipCopy);
     menu.cmd("Cut", "Ctrl+X", Cmd::ClipCut);

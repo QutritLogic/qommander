@@ -9,7 +9,7 @@ use super::App;
 use super::fmt;
 use crate::hash::Algo;
 use crate::jobs::{Pair, Question};
-use crate::transfer::{Done, Progress};
+use crate::transfer::{Conflict, Done, Progress};
 use crate::checksum::Sum;
 use crate::bus::Manager;
 use eframe::egui::{self, RichText, class::HasClasses, pos2, vec2};
@@ -275,6 +275,7 @@ pub struct Finished {
     /// For retrying: the job's op and verify, and each failed (src, dst, error).
     pub op: String,
     pub verify: Option<Algo>,
+    pub conflict: Option<Conflict>,
     pub pairs: Vec<(String, String, String)>,
 }
 
@@ -282,6 +283,7 @@ pub struct Finished {
 pub struct Failures {
     op: String,
     verify: Option<Algo>,
+    conflict: Option<Conflict>,
     rows: Vec<(String, String, String, bool)>,
 }
 
@@ -289,7 +291,7 @@ pub fn failures_dialog(app: &mut super::App, d: Finished) {
     let (_, past) = word(&d.op);
     let title = format!("{} item(s) could not be {}", d.pairs.len(), past.to_lowercase());
     let rows = d.pairs.into_iter().map(|(s, t, e)| (s, t, e, true)).collect();
-    let f = Failures { op: d.op, verify: d.verify, rows };
+    let f = Failures { op: d.op, verify: d.verify, conflict: d.conflict, rows };
     app.dialogs.push(super::dialogs::Dialog { title, kind: super::dialogs::Kind::Failures(Box::new(f)) });
 }
 
@@ -318,15 +320,30 @@ pub fn draw_failures(app: &mut super::App, ui: &mut eframe::egui::Ui, f: &mut Fa
     let moved = if f.op == "move" { "; folders containing failed files were left in place" } else { "" };
     let again = if retryable { " Retrying replaces any partial output at the destination." } else { "" };
     ui.label(RichText::new(format!("Everything else finished{moved}.{again}")).size(11.5).color(theme.muted));
+    // Read-only folders of the user's own: asked about once, for all of them.
+    let locked = retryable && f.rows.iter().any(|r| r.2.ends_with(crate::transfer::READ_ONLY));
+    if locked {
+        ui.label(RichText::new("Qommander can allow writing in your read-only folders while it finishes, then put their permissions back.").size(11.5));
+    }
     ui.add_space(10.0);
     let mut out = Outcome::Keep;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if retryable {
-            let b = egui::class::HasClasses::with_class(egui::Button::new("Retry selected"), super::style::PRIMARY);
-            if ui.add(b).clicked() {
-                let pairs: Vec<Pair> = f.rows.iter().filter(|r| r.3 && !r.0.is_empty()).map(|r| Pair::new(r.0.clone(), r.1.clone())).collect();
-                let (op, verify) = (f.op.clone(), f.verify);
-                out = Outcome::Then(Box::new(move |app| retry(app, &op, verify, pairs)));
+            let chosen = || f.rows.iter().filter(|r| r.3 && !r.0.is_empty());
+            let pairs = || chosen().map(|r| Pair::new(r.0.clone(), r.1.clone())).collect::<Vec<_>>();
+            let primary = |text| egui::class::HasClasses::with_class(egui::Button::new(text), super::style::PRIMARY);
+            if locked && ui.add(primary("Allow writing and retry")).clicked() {
+                // Nothing was done for these, so the job's own rule still holds; where the copy
+                // is already there and only the original is left, it is written again.
+                let copied = chosen().all(|r| r.2.starts_with("copied"));
+                let conflict = f.conflict.filter(|_| !copied).unwrap_or(Conflict::Overwrite);
+                let (op, verify, pairs) = (f.op.clone(), f.verify, pairs());
+                out = Outcome::Then(Box::new(move |app| retry(app, &op, verify, conflict, true, pairs)));
+            }
+            let again = if locked { egui::Button::new("Retry selected") } else { primary("Retry selected") };
+            if ui.add(again).clicked() {
+                let (op, verify, pairs) = (f.op.clone(), f.verify, pairs());
+                out = Outcome::Then(Box::new(move |app| retry(app, &op, verify, Conflict::Overwrite, false, pairs)));
             }
         }
         if ui.button("Close").clicked() {
@@ -336,7 +353,7 @@ pub fn draw_failures(app: &mut super::App, ui: &mut eframe::egui::Ui, f: &mut Fa
     out
 }
 
-fn retry(app: &mut super::App, op: &str, verify: Option<Algo>, pairs: Vec<Pair>) {
+fn retry(app: &mut super::App, op: &str, verify: Option<Algo>, conflict: Conflict, unlock: bool, pairs: Vec<Pair>) {
     use crate::bus::Manager;
     if pairs.is_empty() {
         return;
@@ -345,7 +362,7 @@ fn retry(app: &mut super::App, op: &str, verify: Option<Algo>, pairs: Vec<Pair>)
     let name = name_of(&pairs.iter().map(|p| p.source().to_string()).collect::<Vec<_>>(), "items");
     let jobs = app.handle.state::<crate::jobs::Jobs>();
     let id =
-        crate::jobs::start_transfer(app.handle.clone(), jobs, opv, Vec::new(), String::new(), crate::transfer::Conflict::Overwrite, verify, Some(pairs));
+        crate::jobs::start_transfer(app.handle.clone(), jobs, opv, Vec::new(), String::new(), conflict, verify, Some(pairs), unlock);
     app.jobs.track(id, op, name);
 }
 
@@ -592,7 +609,7 @@ impl JobList {
             self.history.insert(0, past);
             self.history.truncate(HISTORY_KEPT);
         }
-        Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d.verify, pairs })
+        Some(Finished { title: past.to_string(), summary, cancelled, failed, op: op.to_string(), verify: d.verify, conflict: d.conflict, pairs })
     }
 }
 

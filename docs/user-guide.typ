@@ -384,6 +384,12 @@ Copies run in the background, so you can keep working meanwhile.
   to the whole destination folder. Proton Drive jobs always wait their turn.
 - Read errors and checksum mismatches are retried three times. Files that still fail are listed at the end
   with the reason, and you can retry the ones you choose.
+- A *read-only folder* (no write permission, such as `dr-xr-xr-x`) can't be written into, and its files can't
+  be moved out of it. A move stops there before copying anything. If the folder is yours, the list of failed
+  files offers #ui[Allow writing and retry]: it gives you write permission while it finishes, then puts the
+  folder's permissions back.
+  This is for folders on this computer: a move out of a read-only folder on a server still copies the files
+  and then reports that the originals couldn't be removed.
 - Each file is written under a hidden name (`.name.qommander-part`) and gets its real name only when it is
   complete (and verified, if chosen). A file being replaced stays until then. So a copy cut short by a crash, a
   power cut or an unplugged drive never leaves a half-written file that looks finished; a leftover part file is
@@ -415,10 +421,31 @@ Copy, cut and paste also work between folders and tabs: #key("Ctrl", "C"), #key(
 manager uses, so you can restore them from there. #key("Shift", "F8") or #key("Shift", "Delete") deletes
 them *permanently* after asking.
 
+If a read-only folder of yours is in the way, Qommander asks whether to allow writing before it deletes
+anything. The folders still there afterwards get their permissions back; a folder moved to the Trash stays
+writable, so that the Trash can be emptied.
+
 #warning[
   Permanent deletion can't be undone. Files deleted on some network drives and removable drives may also
   bypass the Trash. Check the selection before you confirm.
 ]
+
+== Permissions <permissions>
+
+Right-click a file, folder or selection and choose #ui[Permissions…] (also in the command palette) to say who
+may *read*, *write* (change) and *execute* (run) it: the owner, the group, and others. The same can be typed as
+a number, such as `644` or `755`. A folder needs execute to be opened, and write for files to be added to it or
+removed from it.
+
+- With several items, a box with a dash means they differ: each keeps its own unless you click the box.
+- #ui[Apply to everything inside] also goes through the selected folders. Only the boxes you clicked, or the
+  number you typed, are applied, and execute isn't added to files that have none, so documents don't turn into
+  programs. Links are left alone, and what they lead to.
+- What couldn't be changed is listed with the reason: for one thing, only an item's owner can change it.
+  Changing the owner or group isn't possible here.
+
+It works on this computer's drives and on servers reached with SFTP, not on Proton Drive or in archives.
+FAT and exFAT drives don't store permissions.
 
 == New folders and files
 

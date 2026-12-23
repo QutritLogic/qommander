@@ -87,6 +87,7 @@ pub enum Cmd {
     SortDate,
     SortSize,
     CalcAllSizes,
+    Permissions,
     Favourite,
     Places,
     TogglePin,
@@ -191,6 +192,7 @@ pub const PALETTE: &[(&str, &[PaletteRow])] = &[
             (Some(Cmd::MkDir), "New folder", &[]),
             (Some(Cmd::Delete), "Move to Trash", &[]),
             (Some(Cmd::DeletePerm), "Delete permanently", &[]),
+            (Some(Cmd::Permissions), "Permissions: read, write and execute", &[]),
             (Some(Cmd::ClipCopy), "Copy files", &[]),
             (Some(Cmd::ClipCut), "Cut files", &[]),
             (Some(Cmd::ClipPaste), "Paste files", &[]),
@@ -853,6 +855,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         Copy | Move | CopySame => transfer(app, cmd),
         Delete | DeletePerm => delete(app, cmd == DeletePerm),
+        Permissions => permissions(app),
         Terminal => {
             let dir = app.tab().real_dir();
             if fmt::is_remote(&dir) {
@@ -1172,12 +1175,26 @@ pub fn start_transfer(app: &mut App, op: &str, sources: Vec<String>, dest: Strin
     };
     let verify: Option<crate::hash::Algo> = if verify.is_empty() { None } else { serde_json::from_value(verify.into()).ok() };
     let jobs = app.handle.state::<crate::jobs::Jobs>();
-    let id = crate::jobs::start_transfer(app.handle.clone(), jobs, opv, sources.clone(), dest.clone(), conf, verify, None);
+    let id = crate::jobs::start_transfer(app.handle.clone(), jobs, opv, sources.clone(), dest.clone(), conf, verify, None, false);
     app.jobs.track(id, op, super::jobs::name_of(&sources, "items"));
     let cant = sources.iter().chain([&dest]).any(|p| fmt::is_proton(p)) || app.tab().archive.is_some();
     if conf == crate::transfer::Conflict::Ask && cant {
         app.toast("This job can't ask: files already there are skipped");
     }
+}
+
+fn permissions(app: &mut App) {
+    let rows = app.tab().targets();
+    if rows.is_empty() {
+        return;
+    }
+    let paths = targets_paths(app);
+    if app.tab().archive.is_some() || paths.iter().any(|p| fmt::is_proton(p)) {
+        app.toast("Permissions can't be changed in archives or on Proton Drive");
+        return;
+    }
+    let (dir, what) = (app.tab().path.clone(), describe(&rows));
+    super::perms::open(app, paths, dir, what);
 }
 
 fn delete(app: &mut App, permanent: bool) {
@@ -1202,19 +1219,45 @@ fn delete(app: &mut App, permanent: bool) {
     app.dialogs.push(Dialog::confirm(title, &text, ok, permanent, move |app| {
         let n = paths.len();
         app.toast(format!("Deleting {n} item{}…", if n == 1 { "" } else { "s" }));
-        app.spawn_work(
-            format!("Deleting · {what}"),
-            move || crate::fsops::delete_paths(paths, permanent),
-            move |app, res| {
-                if let Err(e) = res {
-                    app.error(e);
-                }
-                app.refresh_showing(&[dir]);
-                let o = app.other();
-                app.refresh(o);
-            },
-        );
+        run_delete(app, paths, permanent, false, what, dir);
     }));
+}
+
+/// Deletes on a thread. A read-only folder in the way is asked about first, with nothing
+/// deleted until then.
+fn run_delete(app: &mut App, paths: Vec<String>, permanent: bool, unlock: bool, what: String, dir: String) {
+    let (all, label) = (paths.clone(), format!("Deleting · {what}"));
+    app.spawn_work(
+        label,
+        move || {
+            if unlock {
+                return (None, crate::fsops::delete_unlocked(paths, permanent));
+            }
+            match crate::fsops::locked_for_delete(&paths, permanent) {
+                Some(folder) => (Some(folder), Ok(())),
+                None => (None, crate::fsops::delete_paths(paths, permanent)),
+            }
+        },
+        move |app, (locked, res)| {
+            if let Some(folder) = locked {
+                let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+                let (then, ok) = if permanent {
+                    (format!("delete {what} permanently? This can't be undone."), "Allow and delete")
+                } else {
+                    (format!("move {what} to the Trash? Folders stay writable there, so the Trash can be emptied."), "Allow and move to Trash")
+                };
+                let text = format!("The folder \u{201c}{name}\u{201d} is read-only. Allow writing and {then}");
+                app.dialogs.push(Dialog::confirm("Read-only folder", &text, ok, permanent, move |app| run_delete(app, all, permanent, true, what, dir)));
+                return;
+            }
+            if let Err(e) = res {
+                app.error(e);
+            }
+            app.refresh_showing(&[dir]);
+            let o = app.other();
+            app.refresh(o);
+        },
+    );
 }
 
 /// The command line: `cd dir` navigates, anything else runs via sh in the active folder.

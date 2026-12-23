@@ -498,14 +498,16 @@ pub fn start_transfer(
     conflict: Conflict,
     verify: Option<Algo>,
     pairs: Option<Vec<Pair>>,
+    // Allowed to write into the user's read-only folders (see `Transfer::allow_read_only`).
+    unlock: bool,
 ) -> u64 {
     let all = || sources.iter().chain([&dest]).chain(pairs.iter().flatten().flat_map(|p| [&p.src, &p.dst]));
     if all().any(|s| crate::proton::is_proton(s)) {
-        return spawn_proton(app, &jobs, op, sources, dest, conflict, verify, pairs);
+        return spawn_proton(app, &jobs, op, sources, dest, conflict, verify, pairs, unlock);
     }
     let remote = all().any(|s| sftp::is_remote(s));
     if remote {
-        return spawn_remote(app, &jobs, op, sources, dest, conflict, verify, pairs);
+        return spawn_remote(app, &jobs, op, sources, dest, conflict, verify, pairs, unlock);
     }
     // Copying out of an archive: extract, then move into place (archives are read-only).
     // An archive file itself exists on disk and is copied like any other file.
@@ -540,6 +542,9 @@ pub fn start_transfer(
             progress_app.send(Event::JobProgress(Box::new(p)));
         });
         let mut t = Transfer::new(id, op, conflict, verify, ctl.clone(), on_progress);
+        if unlock {
+            t.allow_read_only();
+        }
         t.list_files(&dest);
         t.measure(&work);
         ask_first(&app, &mut t, &ctl, id, &work, &dest);
@@ -564,6 +569,7 @@ fn spawn_proton(
     conflict: Conflict,
     verify: Option<Algo>,
     pairs: Option<Vec<Pair>>,
+    unlock: bool,
 ) -> u64 {
     let work: Vec<(String, Option<String>)> = match pairs {
         Some(p) => p.into_iter().map(|p| (p.src, Some(p.dst))).collect(),
@@ -595,6 +601,9 @@ fn spawn_proton(
         });
         // The engine's part of a download is a move out of the scratch folder.
         let mut t = Transfer::new(id, Op::Move, conflict, verify.map(|_| Algo::Sha1), ctl.clone(), on_progress);
+        if unlock {
+            t.allow_read_only();
+        }
         let turn_app = app.clone();
         crate::proton_jobs::run(&mut t, &ctl, id, op, conflict, verify, work, dest, &mut || turn_app.state::<Jobs>().wait_turn(id));
         app.state::<Jobs>().finish(id);
@@ -665,6 +674,7 @@ fn spawn_remote(
     conflict: Conflict,
     verify: Option<Algo>,
     pairs: Option<Vec<Pair>>,
+    unlock: bool,
 ) -> u64 {
     let (srcs, dsts): (Vec<String>, Vec<Option<String>>) = match pairs {
         Some(p) => p.into_iter().map(|p| (p.src, Some(p.dst))).unzip(),
@@ -689,6 +699,9 @@ fn spawn_remote(
             progress_app.send(Event::JobProgress(Box::new(p)));
         });
         let mut t = Transfer::new(id, op, conflict, verify, ctl.clone(), on_progress);
+        if unlock {
+            t.allow_read_only();
+        }
         // Connect (or reconnect) now; the panel showing the server was connected moments ago.
         let fs_for = |site: &Option<sftp::Site>| -> Result<(Fs, Option<Arc<sftp::Conn>>), String> {
             match site {

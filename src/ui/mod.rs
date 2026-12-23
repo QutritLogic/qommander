@@ -28,6 +28,7 @@ mod usermenu;
 mod cmdline;
 mod dnd;
 mod legal;
+mod perms;
 mod prefs;
 mod widgets;
 mod picklist;
