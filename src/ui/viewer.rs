@@ -576,11 +576,20 @@ pub fn quick_status(app: &App) -> String {
     }
 }
 
+/// Stops quick view adding up a folder it no longer shows (and drops what was still being
+/// read); returns the number of the next request.
+fn stop_counting(app: &mut App) -> u64 {
+    app.quick.seq += 1;
+    crate::fsops::dir_size_stop(app.quick.seq);
+    app.quick.seq
+}
+
 /// Loads what quick view shows: the file under the active panel's cursor.
 pub fn update_quick(app: &mut App) {
     app.quick.stale = false;
     let o = app.other();
     if !app.panes[o].quick_view {
+        stop_counting(app);
         super::audio::close(app);
         super::audio_multi::close(app);
         app.quick.content = None;
@@ -612,6 +621,7 @@ pub fn update_quick(app: &mut App) {
             }
             return;
         }
+        stop_counting(app);
         app.audio_focus = None;
         app.quick.path = base.clone();
         app.quick.content = Some(Content::Note(String::new()));
@@ -624,8 +634,7 @@ pub fn update_quick(app: &mut App) {
         return;
     }
     app.quick.path = path.clone();
-    app.quick.seq += 1;
-    let seq = app.quick.seq;
+    let seq = stop_counting(app);
     if !r.is_dir && !r.up && super::audio::is_audio(&r.name) && !fmt::is_proton(&path) {
         app.quick.content = Some(Content::Note(String::new()));
         super::audio::open(app, path, r.name.clone(), r.size, 0, None);
@@ -692,6 +701,29 @@ pub fn draw_quick(app: &mut App, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "builds a real App: see ui/apptests.rs"]
+    fn app_quick_view_stops_counting_a_folder_it_left() {
+        use crate::ui::LoadOpts;
+        use crate::ui::apptests::{Dir, app, pump, text};
+        let dir = Dir::new("qv-count");
+        dir.file("big/a", "x");
+        dir.file("other", "x");
+        let mut a = app(&egui::Context::default());
+        a.active = 0;
+        a.load_dir(0, text(&dir.0), LoadOpts { focus: Some("big".into()), ..Default::default() });
+        pump(&mut a);
+        a.panes[1].quick_view = true;
+        update_quick(&mut a);
+        let counting = a.quick.seq;
+        pump(&mut a);
+        a.load_dir(0, text(&dir.0), LoadOpts { focus: Some("other".into()), ..Default::default() });
+        pump(&mut a);
+        update_quick(&mut a);
+        // A count still going on under that number sees it has been left.
+        assert_eq!(crate::fsops::dir_size(text(&dir.0.join("big")), Some(counting)).files, 0);
+    }
 
     #[test]
     fn parses_coloured_html() {
