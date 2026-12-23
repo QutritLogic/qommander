@@ -647,14 +647,20 @@ fn go_history(app: &mut App, d: isize) {
     app.load_dir(a, path, LoadOpts { no_history: true, hpos: Some(to as usize), ..Default::default() });
 }
 
-fn calc_size(app: &mut App, pi: usize, name: String) {
-    let path = app.panes[pi].tab().full(&name);
-    let tab_id = app.panes[pi].tab().id;
-    app.spawn(
-        move || crate::fsops::dir_size(path, None),
-        move |app, s| {
-            if let Some(t) = app.panes[pi].tabs.iter_mut().find(|t| t.id == tab_id) {
-                t.dir_sizes.insert(name, s.bytes);
+/// Adds up what is in the folders `names` of panel `pi`, a few at a time.
+fn calc_sizes(app: &mut App, pi: usize, names: Vec<String>) {
+    let tab = app.panes[pi].tab();
+    let (tab_id, dir) = (tab.id, tab.path.clone());
+    let folders = names.into_iter().map(|n| (tab.full(&n), n)).collect();
+    app.spawn_each(
+        folders,
+        4,
+        |(path, _): &(String, String)| crate::fsops::dir_size(path.clone(), None).bytes,
+        move |app, (_, name), bytes| {
+            // Only where it was asked for: the tab may show another folder by now, with one
+            // of the same name.
+            if let Some(t) = app.panes[pi].tabs.iter_mut().find(|t| t.id == tab_id && t.path == dir) {
+                t.dir_sizes.insert(name, bytes);
                 if t.sort.key == "size" {
                     t.resort();
                 }
@@ -712,7 +718,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             let r = app.tab().row(c).clone();
             app.tab_mut().toggle_selected(c);
             if r.is_dir && !r.up && app.tab().selected.contains(&r.name) {
-                calc_size(app, a, r.name);
+                calc_sizes(app, a, vec![r.name]);
             }
         }
         SelectAll => {
@@ -1060,9 +1066,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         CalcAllSizes => {
             let names: Vec<String> = app.tab().rows().filter(|r| r.is_dir && !r.up).map(|r| r.name.clone()).collect();
-            for n in names {
-                calc_size(app, a, n);
-            }
+            calc_sizes(app, a, names);
         }
         TogglePin => {
             let t = app.tab_mut();

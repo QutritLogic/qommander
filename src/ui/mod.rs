@@ -43,6 +43,8 @@ use dialogs::Dialog;
 use eframe::egui::{self, Color32, Key, Modifiers, class::HasClasses};
 use pane::{Pane, Row, Tab};
 use settings::{Settings, Stored};
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use theme::{Catalogue, Theme};
@@ -255,6 +257,33 @@ impl App {
             let _ = tx.send(Box::new(move |app: &mut App| then(app, r)));
             ctx.request_repaint();
         });
+    }
+
+    /// Runs `work` on each of `items` on at most `threads` threads, handing each result to `then`
+    /// on the window's thread as it comes.
+    pub fn spawn_each<I: Send + 'static, R: Send + 'static>(
+        &self,
+        items: Vec<I>,
+        threads: usize,
+        work: impl Fn(&I) -> R + Send + Sync + 'static,
+        then: impl Fn(&mut App, I, R) + Send + Sync + 'static,
+    ) {
+        let n = threads.min(items.len());
+        let todo = Arc::new(std::sync::Mutex::new(VecDeque::from(items)));
+        let (work, then) = (Arc::new(work), Arc::new(then));
+        for _ in 0..n {
+            let (todo, work, then) = (todo.clone(), work.clone(), then.clone());
+            let (tx, ctx) = (self.done_tx.clone(), self.ctx.clone());
+            std::thread::spawn(move || {
+                let next = || todo.lock().unwrap().pop_front();
+                while let Some(item) = next() {
+                    let r = work(&item);
+                    let then = then.clone();
+                    let _ = tx.send(Box::new(move |app: &mut App| then(app, item, r)));
+                    ctx.request_repaint();
+                }
+            });
+        }
     }
 
     /// `spawn` for work that changes files and takes a while: quitting asks about it too.

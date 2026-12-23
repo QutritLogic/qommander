@@ -235,3 +235,27 @@ fn app_back_keeps_its_place_when_a_folder_is_gone() {
     let pinned = &a.pane().tabs[a.pane().cur - 1];
     assert_eq!((pinned.path.clone(), pinned.hpos), (path, pos));
 }
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_a_folder_size_stays_with_its_folder() {
+    let (mut a, dir) = in_a(&egui::Context::default(), "sizes");
+    dir.file("a/same/big", [0; 5000]);
+    dir.file("b/same/small", "x");
+    a.refresh(0);
+    pump(&mut a);
+    commands::run(&mut a, commands::Cmd::CalcAllSizes);
+    pump(&mut a);
+    assert_eq!(a.tab().dir_sizes.get("same"), Some(&5000));
+    // Asked for in one folder, answered after the panel has moved on.
+    commands::run(&mut a, commands::Cmd::CalcAllSizes);
+    a.load_dir(0, text(&dir.0.join("b")), LoadOpts::default());
+    while a.tab().reading.is_some() {
+        if let Ok(done) = a.done_rx.try_recv() {
+            done(&mut a);
+        }
+    }
+    a.tab_mut().dir_sizes.clear();
+    pump(&mut a);
+    assert_ne!(a.tab().dir_sizes.get("same"), Some(&5000));
+}
