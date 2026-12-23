@@ -24,6 +24,10 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+/// Files of one source held back from an upload: by path below it, where Drive has them and what
+/// is there.
+type Held = HashMap<String, (String, Node)>;
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -549,7 +553,7 @@ impl Job {
                 None => groups.push((parent.clone(), vec![i])),
             }
         }
-        let held_bytes = |(src, kept): &(PathBuf, HashMap<String, (String, Node)>)| kept.keys().map(|rel| local_bytes(&at_rel(src, rel))).sum::<u64>();
+        let held_bytes = |(src, kept): &(PathBuf, Held)| kept.keys().map(|rel| local_bytes(&at_rel(src, rel))).sum::<u64>();
         let mut done_bytes = held.iter().map(held_bytes).sum();
         // A folder taken apart can hold more files than a command line takes.
         let groups = groups.into_iter().flat_map(|(parent, idx)| idx.chunks(500).map(|c| (parent.clone(), c.to_vec())).collect::<Vec<_>>());
@@ -618,7 +622,7 @@ impl Job {
 
     /// The files of `src` that "Overwrite older" or "Replace if size or date differs" leaves
     /// as they are on Drive at `at`, by their path below `src`.
-    fn held_back(&self, src: &Path, at: &str) -> io::Result<HashMap<String, (String, Node)>> {
+    fn held_back(&self, src: &Path, at: &str) -> io::Result<Held> {
         let node = match proton::stat(at) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             found => found?,
@@ -655,7 +659,7 @@ impl Job {
 
     /// Reports the files held back; a move removes the originals that Drive's checksum says
     /// are there already.
-    fn report_held(&self, t: &mut Transfer, held: Vec<(PathBuf, HashMap<String, (String, Node)>)>) -> io::Result<()> {
+    fn report_held(&self, t: &mut Transfer, held: Vec<(PathBuf, Held)>) -> io::Result<()> {
         for (src, kept) in held {
             let mut arrived = Vec::new();
             let mut kept: Vec<_> = kept.into_iter().collect();
@@ -861,7 +865,7 @@ fn at_rel(src: &Path, rel: &str) -> PathBuf {
 
 /// Plans the upload of `src` without the files in `held`: what holds none of them goes as it
 /// is, a folder that does is taken apart.
-fn take_apart(t: &mut Transfer, src: &Path, parent: String, name: String, rel: &str, held: &HashMap<String, (String, Node)>, plan: &mut Vec<(PathBuf, String, String)>) {
+fn take_apart(t: &mut Transfer, src: &Path, parent: String, name: String, rel: &str, held: &Held, plan: &mut Vec<(PathBuf, String, String)>) {
     if held.contains_key(rel) {
         return;
     }
