@@ -298,3 +298,28 @@ fn app_enter_in_an_open_list_does_not_start_the_action() {
     frame(&mut a, Some(Key::Enter));
     assert!(!a.dialogs.is_empty(), "the dialog stays: nothing was packed yet");
 }
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_the_cursor_fades_only_while_the_window_has_focus() {
+    let ctx = egui::Context::default();
+    let (mut a, _dir) = in_a(&ctx, "phase");
+    a.animations = true;
+    // Seconds until the panels ask to be drawn again.
+    let mut again = |focused: bool| {
+        let mut out = ctx.run_ui(egui::RawInput { focused, ..Default::default() }, |ui| list::draw_panes(&mut a, ui, &mut Vec::new()));
+        out.textures_delta.clear();
+        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64()
+    };
+    again(true);
+    // The fade starts after half a second.
+    std::thread::sleep(Duration::from_millis(600));
+    for _ in 0..3 {
+        again(true);
+    }
+    assert!(again(true) < 0.05, "it fades");
+    for _ in 0..3 {
+        again(false);
+    }
+    assert!(again(false) > 1.0, "and rests");
+}
