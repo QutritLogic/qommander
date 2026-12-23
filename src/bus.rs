@@ -156,16 +156,3 @@ mod tests {
         assert!(app.try_state::<String>().is_none());
     }
 }
-
-/// Bytes with named details, for backend calls that take raw sample data.
-#[derive(Debug, Default, Clone)]
-pub struct RawRequest {
-    pub headers: HashMap<String, String>,
-    pub body: Vec<u8>,
-}
-
-impl RawRequest {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).map(String::as_str)
-    }
-}

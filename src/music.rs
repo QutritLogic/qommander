@@ -5,8 +5,7 @@
 //! cover art; and saving the queue as a playlist (.m3u8). Playback itself is the page's
 //! <audio> element, which gets each file's bytes through the audio:// scheme (viewer.rs).
 
-use crate::fsops::{err, expand};
-use base64::Engine;
+use crate::fsops::expand;
 use lofty::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -141,16 +140,6 @@ pub fn music_tracks(paths: Vec<String>) -> Result<Vec<Track>, String> {
     Ok(out)
 }
 
-/// The track's embedded cover picture as a data: URL, if it has one.
-pub fn music_cover(path: String) -> Result<Option<String>, String> {
-    let p = expand(&path);
-    if !crate::viewer::is_regular(&p) {
-        return Ok(None);
-    }
-    let tagged = lofty::read_from_path(p).map_err(err)?;
-    Ok(front_cover(&tagged).map(|(mime, data)| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data))))
-}
-
 /// The embedded cover: its MIME type and bytes (for the desktop's player, see mpris.rs).
 pub(crate) fn cover_picture(p: &Path) -> Option<(String, Vec<u8>)> {
     if !crate::viewer::is_regular(p) {
@@ -236,7 +225,7 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         assert_eq!(got.len(), 1, "the song once, not the pipe: {:?}", got.iter().map(|t| &t.path).collect::<Vec<_>>());
         assert!(crate::player::open_refuses(&fifo), "the player refuses the pipe at once");
-        assert!(music_cover(fifo.to_string_lossy().into_owned()).unwrap().is_none());
+        assert!(cover_picture(&fifo).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

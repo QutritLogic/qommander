@@ -681,29 +681,6 @@ pub fn measure(pcm: &Pcm, full: bool) -> Levels {
     }
 }
 
-/// The same for audio the page decoded itself: the body holds each channel's 32-bit float
-/// samples one channel after the other; the headers say how they're laid out.
-pub fn audio_levels_pcm(request: crate::bus::RawRequest) -> Result<Levels, String> {
-    let header = |name: &str| -> Result<u64, String> {
-        request.header(name).and_then(|v| v.parse().ok()).ok_or(format!("missing {name}"))
-    };
-    let body = &request.body;
-    let (rate, count, bits) = (header("x-rate")? as u32, header("x-channels")? as usize, header("x-bits")? as u32);
-    let ticket = Ticket::new(if header("x-multi")? == 1 { Group::Multi } else { Group::Single }, header("x-epoch")?);
-    if count == 0 || body.len() % (4 * count) != 0 {
-        return Err("bad sample data".into());
-    }
-    if body.is_empty() {
-        return Err("the file holds no sound".into());
-    }
-    let samples: Vec<f32> = body.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    let frames = samples.len() / count;
-    let channels: Vec<Vec<f32>> = samples.chunks_exact(frames.max(1)).map(<[f32]>::to_vec).collect();
-    // x-path (URI-encoded) names the file, for the spectrogram of the single-file view.
-    let path = request.header("x-path").map(crate::system::percent_decode);
-    levels(Pcm { channels, rate, bits }, header("x-full")? == 1, header("x-columns")? as usize, &ticket, path.as_deref())
-}
-
 /// Sample formats a WAV file can be written in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WavFormat {
@@ -770,40 +747,6 @@ pub fn wav_bytes(channels: &[&[f32]], rate: u32, format: WavFormat) -> Vec<u8> {
         out.push(0);
     }
     out
-}
-
-/// Writes a part of the audio the page decoded as a new WAV file. The body holds each
-/// channel's 32-bit float samples one after the other; headers: x-rate, x-channels,
-/// x-format (int16, int24, float32) and x-dest (URI-encoded path, which must not exist).
-pub fn audio_export_wav(request: crate::bus::RawRequest) -> Result<(), String> {
-    let header = |name: &str| request.header(name).map(str::to_string).ok_or(format!("missing {name}"));
-    let body = &request.body;
-    let rate: u32 = header("x-rate")?.parse().map_err(err)?;
-    let count: usize = header("x-channels")?.parse().map_err(err)?;
-    let format = match header("x-format")?.as_str() {
-        "int16" => WavFormat::Int16,
-        "int24" => WavFormat::Int24,
-        _ => WavFormat::Float32,
-    };
-    let dest = expand(&crate::system::percent_decode(&header("x-dest")?));
-    if count == 0 || body.len() % (4 * count) != 0 {
-        return Err("bad sample data".into());
-    }
-    if body.is_empty() {
-        return Err("the file holds no sound".into());
-    }
-    let samples: Vec<f32> = body.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    let frames = samples.len() / count;
-    let channels: Vec<&[f32]> = samples.chunks_exact(frames.max(1)).collect();
-    let bytes = wav_bytes(&channels, rate, format);
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{} already exists", dest.display()) } else { err(e) }
-    })?;
-    f.write_all(&bytes).and_then(|_| f.sync_all()).map_err(|e| {
-        let _ = std::fs::remove_file(&dest);
-        err(e)
-    })
 }
 
 /// Stops analyses of `group` older than `epoch` (the view moved on or closed).

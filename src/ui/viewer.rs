@@ -17,7 +17,7 @@ pub enum Content {
     /// `hint`: a document shown as text, as its app isn't installed.
     Text { lines: Vec<Vec<Run>>, syntax: String, truncated: bool, size: u64, hint: Option<String> },
     Hex { lines: Vec<String>, truncated: bool, size: u64 },
-    Image { texture: egui::TextureHandle, size: [usize; 2], bytes: u64 },
+    Image { texture: egui::TextureHandle, size: [usize; 2] },
     /// A folder in quick view: its name, size once counted, and "Modified …\nmode".
     Folder { path: String, size: Option<(u64, u64, u64)>, info: String },
     Note(String),
@@ -47,7 +47,7 @@ pub struct Quick {
 enum Loaded {
     Text(crate::viewer::Preview, Option<String>),
     Doc(String, crate::docview::Kind, u32, Result<super::docs::Fetched, String>),
-    Image(egui::ColorImage, u64),
+    Image(egui::ColorImage),
     Err(String),
 }
 
@@ -74,7 +74,7 @@ fn load(path: String, hex: bool, highlight: bool, doc_px: u32) -> Loaded {
                 Ok(img) => {
                     let img = img.to_rgba8();
                     let size = [img.width() as usize, img.height() as usize];
-                    Loaded::Image(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), p.size)
+                    Loaded::Image(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
                 }
                 Err(e) => Loaded::Err(format!("This picture can't be shown: {e}")),
             }
@@ -124,9 +124,9 @@ fn parse_html(html: &str) -> Vec<Vec<Run>> {
 fn into_content(ctx: &egui::Context, name: &str, l: Loaded) -> Content {
     match l {
         Loaded::Err(e) => Content::Note(e),
-        Loaded::Image(img, bytes) => {
+        Loaded::Image(img) => {
             let size = img.resolution();
-            Content::Image { texture: ctx.load_texture(name, img, egui::TextureOptions::LINEAR), size, bytes }
+            Content::Image { texture: ctx.load_texture(name, img, egui::TextureOptions::LINEAR), size }
         }
         Loaded::Doc(path, kind, px, res) => {
             let mut d = super::docs::Doc::new(path, kind, px);

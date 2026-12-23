@@ -230,7 +230,6 @@ pub fn draw(app: &mut App, ui: &mut Ui, pl: &mut PickList, cmds: &mut Vec<Cmd>) 
             let a = app.active;
             app.load_dir(a, p, LoadOpts::default());
         })),
-        ItemAction::Mount(dev) => Outcome::Then(Box::new(move |app| super::dialogs::mount_and_go(app, dev))),
         ItemAction::Run(f) => Outcome::Then(Box::new(move |app| f(app))),
         ItemAction::None => Outcome::Keep,
     }

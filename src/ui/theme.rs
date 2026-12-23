@@ -37,6 +37,8 @@ pub const FILE_PALETTE: [(&str, &str); 7] =
 
 #[derive(Clone, Debug)]
 pub struct Theme {
+    /// Which theme this is: the tests ask.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub id: String,
     pub name: String,
     pub dark: bool,

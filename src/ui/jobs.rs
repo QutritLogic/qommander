@@ -34,7 +34,6 @@ pub struct Job {
     /// The check's name for "Verifying (…)".
     verify_name: String,
     failed: u64,
-    started: Instant,
     /// (seconds spent at it, bytes) samples for the speeds of copying and of reading back to
     /// verify, over the last 5 s of each.
     samples: Vec<(f64, u64)>,
@@ -413,7 +412,6 @@ impl JobList {
             verify: false,
             verify_name: String::new(),
             failed: 0,
-            started: Instant::now(),
             samples: Vec::new(),
             check_samples: Vec::new(),
             speeds: SpeedHistory::default(),
@@ -1394,12 +1392,6 @@ fn progress(j: &Job) -> (u64, u64) {
 fn bar(p: &egui::Painter, r: egui::Rect, frac: f32, fill: egui::Color32, theme: &super::theme::Theme) {
     p.rect_filled(r, 3.0, theme.bg);
     p.rect_filled(egui::Rect::from_min_max(r.min, pos2(r.min.x + r.width() * frac.clamp(0.0, 1.0), r.max.y)), 3.0, fill);
-}
-
-/// A line between the parts of the window.
-fn rule(ui: &mut egui::Ui, theme: &super::theme::Theme) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), egui::Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme.border));
 }
 
 /// A running job in the window: what it is, its buttons, a bar, the counts and the speed.

@@ -135,9 +135,6 @@ pub fn read_preview(path: String, hex: bool, highlight: Option<bool>) -> Result<
     Ok(preview)
 }
 
-const AUDIO_EXT: &[&str] = &["wav", "mp3", "flac", "ogg", "oga", "opus", "aif", "aiff", "m4a", "aac"];
-
-/// Decodes %XX escapes in a URL path segment.
 /// Whether `p` is (or links to) a regular file. Named pipes, sockets and devices are never
 /// opened for a preview: opening a pipe waits forever for something to write into it.
 pub fn is_regular(p: &Path) -> bool {
@@ -149,6 +146,7 @@ pub fn not_regular(p: &Path) -> String {
     format!("{} isn't a regular file (a named pipe, socket or device): it can't be shown", p.display())
 }
 
+/// Decodes %XX escapes in a URL path segment.
 pub fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -167,31 +165,6 @@ pub fn percent_decode(s: &str) -> Vec<u8> {
         }
     }
     out
-}
-
-fn read_audio(uri_path: &str) -> Result<Vec<u8>, String> {
-    use std::os::unix::ffi::OsStringExt;
-    let path = PathBuf::from(std::ffi::OsString::from_vec(percent_decode(uri_path.trim_start_matches('/'))));
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if !AUDIO_EXT.contains(&ext.as_str()) {
-        return Err(format!("{} is not an audio file", path.display()));
-    }
-    if let Some(remote) = crate::sftp::open(&path.to_string_lossy()) {
-        return audio_bytes_remote(remote.map_err(err)?, &path);
-    }
-    let inside = crate::archive::split(&path).filter(|_| !path.exists());
-    let size = match &inside {
-        Some((arch, inner)) => crate::archive::entry_size(arch, inner).map_err(err)?,
-        None => path.metadata().map_err(err)?.len(),
-    };
-    if size > AUDIO_LIMIT {
-        return Err(format!("{} is too large to play ({} MB; the limit is {} MB)", path.display(), size >> 20, AUDIO_LIMIT >> 20));
-    }
-    match inside {
-        Some((arch, inner)) => crate::archive::read_entry(&arch, &inner, AUDIO_LIMIT).map_err(err),
-        None if !is_regular(&path) => Err(not_regular(&path)),
-        None => std::fs::read(&path).map_err(err),
-    }
 }
 
 /// A server's audio file, read whole (it plays from memory either way).
