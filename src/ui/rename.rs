@@ -99,10 +99,7 @@ fn part(s: &str, a: Option<usize>, dash: bool, b: Option<usize>) -> String {
 
 /// Local date and time parts of `mtime`: (Y, M, D, h, m, s).
 fn local(mtime: i64) -> [String; 6] {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let t = mtime as libc::time_t;
-    // SAFETY: both pointers are to live locals; localtime_r only writes `tm`.
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let tm = crate::fsops::local_time(mtime).unwrap_or(unsafe { std::mem::zeroed() });
     [
         (tm.tm_year + 1900).to_string(),
         format!("{:02}", tm.tm_mon + 1),

@@ -40,7 +40,7 @@ type Events = Arc<Mutex<Vec<Event>>>;
 fn transfer(op: Op, conflict: Conflict, ctl: Arc<Control>) -> (Transfer, Events) {
     let events: Events = Arc::default();
     let sink = events.clone();
-    let mut t = Transfer::new(1, op, conflict, None, ctl, Box::new(move |p: &Progress| {
+    let mut t = Transfer::new(1, op, conflict, None, ctl, Box::new(move |p: Progress| {
         sink.lock().unwrap().push(Event { at: Instant::now(), state: p.state, total_files: p.total_files, done_files: p.done_files });
     }));
     t.retry_delay = Duration::from_millis(1);

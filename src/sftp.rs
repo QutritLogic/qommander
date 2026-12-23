@@ -553,21 +553,25 @@ impl Conn {
     pub fn list(&self, dir: &str) -> io::Result<Vec<(String, Meta, bool)>> {
         let dir = self.path(dir);
         let entries = self.run(self.sftp.read_dir(dir.clone()))?;
-        let mut out = Vec::new();
-        for e in entries {
-            let name = e.file_name();
-            if !plain_name(&name) {
-                continue;
-            }
-            let m = meta_of(&e.metadata());
-            if m.is_symlink {
-                let target = self.run(self.sftp.metadata(join(&dir, &name))).ok().map(|a| meta_of(&a));
-                out.push((name, target.unwrap_or(m), true));
-            } else {
-                out.push((name, m, false));
-            }
+        let entries: Vec<(String, Meta)> = entries.map(|e| (e.file_name(), meta_of(&e.metadata()))).filter(|(n, _)| plain_name(n)).collect();
+        // Where the links lead is asked for many at a time: one by one, each is a trip to the server.
+        let links: Vec<String> = entries.iter().filter(|(_, m)| m.is_symlink).map(|(n, _)| join(&dir, n)).collect();
+        let mut targets = Vec::with_capacity(links.len());
+        for some in links.chunks(64) {
+            targets.extend(block(futures_util::future::join_all(some.iter().map(|p| self.sftp.metadata(p.clone())))));
         }
-        Ok(out)
+        let mut targets = targets.into_iter();
+        Ok(entries
+            .into_iter()
+            .map(|(name, m)| {
+                if !m.is_symlink {
+                    return (name, m, false);
+                }
+                // One that leads nowhere shows as itself.
+                let target = targets.next().and_then(Result::ok).map(|a| meta_of(&a));
+                (name, target.unwrap_or(m), true)
+            })
+            .collect())
     }
 
     /// Paths of a folder's entries.

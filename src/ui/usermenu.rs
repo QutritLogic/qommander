@@ -143,8 +143,9 @@ fn used_keys(script: &str) -> Vec<char> {
     macros(script).into_iter().filter_map(|m| if let Err(Macro::Key(k)) = m { Some(k) } else { None }).collect()
 }
 
+/// `s` as one word for the shell. = is quoted too: a first word with one is an assignment.
 pub fn shell_quote(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c)) {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+:,./-".contains(c)) {
         s.to_string()
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))

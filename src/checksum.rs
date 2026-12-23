@@ -4,6 +4,7 @@
 //! Checksum files: creating them (in the formats of sha256sum and friends, b3sum, xxhsum and
 //! SFV), verifying them, and the hash of a single file to compare with one from a website.
 
+use crate::hash::Algo;
 use crate::fsops::{err, expand};
 use crate::jobs::Jobs;
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
-use crate::bus::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Event, Manager, State};
 use walkdir::WalkDir;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,38 +105,32 @@ impl Sum {
 }
 
 enum Hasher {
+    /// The kinds copies are verified with too.
+    Algo(crate::hash::Hasher),
     Md5(md5::Md5),
-    Sha1(sha1::Sha1),
-    Sha256(sha2::Sha256),
     Sha512(sha2::Sha512),
-    Blake3(Box<blake3::Hasher>),
-    Xxh128(Box<xxhash_rust::xxh3::Xxh3>),
     Crc32(crc32fast::Hasher),
 }
 
 impl Hasher {
     fn new(sum: Sum) -> Self {
+        let algo = |a| Hasher::Algo(crate::hash::Hasher::new(a));
         match sum {
             Sum::Md5 => Hasher::Md5(md5::Md5::new()),
-            Sum::Sha1 => Hasher::Sha1(sha1::Sha1::new()),
-            Sum::Sha256 => Hasher::Sha256(sha2::Sha256::new()),
+            Sum::Sha1 => algo(Algo::Sha1),
+            Sum::Sha256 => algo(Algo::Sha256),
             Sum::Sha512 => Hasher::Sha512(sha2::Sha512::new()),
-            Sum::Blake3 => Hasher::Blake3(Box::default()),
-            Sum::Xxh128 => Hasher::Xxh128(Box::default()),
+            Sum::Blake3 => algo(Algo::Blake3),
+            Sum::Xxh128 => algo(Algo::Xxh3),
             Sum::Crc32 => Hasher::Crc32(crc32fast::Hasher::new()),
         }
     }
 
     fn update(&mut self, data: &[u8]) {
         match self {
+            Hasher::Algo(h) => h.update(data),
             Hasher::Md5(h) => h.update(data),
-            Hasher::Sha1(h) => h.update(data),
-            Hasher::Sha256(h) => h.update(data),
             Hasher::Sha512(h) => h.update(data),
-            Hasher::Blake3(h) => {
-                h.update(data);
-            }
-            Hasher::Xxh128(h) => h.update(data),
             Hasher::Crc32(h) => h.update(data),
         }
     }
@@ -144,12 +139,9 @@ impl Hasher {
     fn finish(self) -> String {
         let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
         match self {
+            Hasher::Algo(h) => hex(&h.finish()),
             Hasher::Md5(h) => hex(&h.finalize()),
-            Hasher::Sha1(h) => hex(&h.finalize()),
-            Hasher::Sha256(h) => hex(&h.finalize()),
             Hasher::Sha512(h) => hex(&h.finalize()),
-            Hasher::Blake3(h) => h.finalize().to_hex().to_string(),
-            Hasher::Xxh128(h) => hex(&h.digest128().to_be_bytes()),
             Hasher::Crc32(h) => format!("{:08X}", h.finalize()),
         }
     }
@@ -316,40 +308,36 @@ pub fn save_copied(sum: Sum, files: &[(&str, &str)]) -> Result<(PathBuf, usize),
 
 // ── jobs ──────────────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Progress<'a> {
-    id: u64,
-    done: u64,
-    total: u64,
-    files_done: usize,
-    files: usize,
-    file: &'a str,
+pub struct Progress {
+    pub id: u64,
+    pub done: u64,
+    pub total: u64,
+    pub files_done: usize,
+    pub files: usize,
+    pub file: String,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Check {
-    name: String,
+    pub name: String,
     /// "ok", "failed" (different hash), "missing" or "error" (couldn't be read).
-    status: &'static str,
-    expected: String,
-    actual: Option<String>,
-    error: Option<String>,
+    pub status: &'static str,
+    pub expected: String,
+    pub actual: Option<String>,
+    pub error: Option<String>,
 }
 
-#[derive(Serialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-struct Done {
-    id: u64,
-    cancelled: bool,
-    error: Option<String>,
+#[derive(Default)]
+pub struct Done {
+    pub id: u64,
+    pub cancelled: bool,
+    pub error: Option<String>,
     /// Verify: one per listed file.
-    results: Vec<Check>,
+    pub results: Vec<Check>,
     /// Create: the checksum files written.
-    written: Vec<String>,
+    pub written: Vec<String>,
     /// One file's hashes, in the order asked for.
-    hashes: Vec<String>,
+    pub hashes: Vec<String>,
 }
 
 /// Reports progress at most ten times a second.
@@ -368,7 +356,7 @@ impl Reporter<'_> {
         if force || self.last.elapsed() >= Duration::from_millis(100) {
             self.last = Instant::now();
             let (id, done, total, files_done, files) = (self.id, self.done, self.total, self.files_done, self.files);
-            let _ = self.app.emit("checksum-progress", Progress { id, done, total, files_done, files, file });
+            self.app.send(Event::ChecksumProgress(Progress { id, done, total, files_done, files, file: file.to_string() }));
         }
     }
 }
@@ -385,7 +373,7 @@ fn spawn(app: AppHandle, jobs: &Jobs, dir: &Path, work: impl FnOnce(&mut Reporte
         done.cancelled = ctl.cancelled();
         app.state::<Jobs>().finish(id);
         crate::when_done::other_job_done(&app);
-        let _ = app.emit("checksum-done", done);
+        app.send(Event::ChecksumDone(done));
     });
     id
 }

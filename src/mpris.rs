@@ -9,12 +9,11 @@
 //! asks for (play, next, seek, volume…) goes back to the page as an `mpris` event and takes
 //! the same way as the music bar's buttons. Without a session bus there is simply no MPRIS.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use crate::bus::{AppHandle, Emitter, Manager, State};
+use crate::bus::{AppHandle, Event, Manager, State};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
@@ -27,7 +26,7 @@ pub struct Mpris {
     state: Arc<Mutex<Now>>,
 }
 
-/// What plays, as the page last told it.
+/// What plays, as the player last told it.
 #[derive(Default)]
 struct Now {
     status: Status,
@@ -42,7 +41,7 @@ struct Now {
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
-enum Status {
+pub enum Status {
     Playing,
     Paused,
     #[default]
@@ -59,21 +58,19 @@ impl Status {
     }
 }
 
-#[derive(Deserialize, Clone, PartialEq, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, PartialEq, Debug)]
 pub struct TrackNow {
     /// Its place in the queue: the track id, so the same file queued twice is two tracks.
-    index: usize,
-    path: String,
-    title: String,
-    artist: String,
-    album: String,
-    track: Option<u32>,
-    duration_ms: u64,
-    cover: bool,
-    /// The cover as a file:// URL (worked out here, not sent by the page).
-    #[serde(skip)]
-    art: Option<String>,
+    pub index: usize,
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub track: Option<u32>,
+    pub duration_ms: u64,
+    pub cover: bool,
+    /// The cover as a file:// URL (worked out here, not by the player).
+    pub art: Option<String>,
 }
 
 impl TrackNow {
@@ -84,27 +81,22 @@ impl TrackNow {
     }
 }
 
-#[derive(Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Update {
-    /// "playing", "paused" or "stopped".
-    status: String,
-    track: Option<TrackNow>,
-    ms: u64,
-    volume: f64,
-    can_next: bool,
-    can_prev: bool,
-    can_seek: bool,
+    pub status: Status,
+    pub track: Option<TrackNow>,
+    pub ms: u64,
+    pub volume: f64,
+    pub can_next: bool,
+    pub can_prev: bool,
+    pub can_seek: bool,
     /// The position jumped (a seek, or back to the start): clients that move a slider by
     /// themselves are told.
-    #[serde(default)]
-    seeked: bool,
+    pub seeked: bool,
 }
 
-/// What the desktop asks the page to do.
-#[derive(Serialize, Clone)]
-#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Ask {
+/// What the desktop asks the player to do.
+pub enum Ask {
     Play,
     Pause,
     PlayPause,
@@ -221,7 +213,7 @@ struct Player {
 
 impl Player {
     fn ask(&self, ask: Ask) {
-        let _ = self.app.emit("mpris", ask);
+        self.app.send(Event::Mpris(ask));
     }
 }
 
@@ -362,13 +354,9 @@ fn connect(app: &AppHandle, state: &Arc<Mutex<Now>>) -> zbus::Result<zbus::block
     Err(last.expect("tried at least one name"))
 }
 
-/// The page's word on what plays. Only what changed is signalled to the desktop.
+/// The player's word on what plays. Only what changed is signalled to the desktop.
 pub fn mpris_update(mpris: State<Mpris>, update: Update) {
-    let status = match update.status.as_str() {
-        "playing" => Status::Playing,
-        "paused" => Status::Paused,
-        _ => Status::Stopped,
-    };
+    let status = update.status;
     let mut track = update.track;
     // The cover is found (and written out) only when the track changes, outside the lock.
     let old_track = mpris.state.lock().unwrap().track.clone();

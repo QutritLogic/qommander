@@ -39,11 +39,7 @@ pub fn date(t: i64) -> String {
     if t == 0 {
         return String::new();
     }
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let tt = t as libc::time_t;
-    if unsafe { libc::localtime_r(&tt, &mut tm) }.is_null() {
-        return String::new();
-    }
+    let Some(tm) = crate::fsops::local_time(t) else { return String::new() };
     format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
@@ -62,27 +58,6 @@ pub fn mode(is_dir: bool, is_link: bool, mode: u32) -> String {
         s.push(if mode & (1 << (8 - i)) != 0 { *c as char } else { '-' });
     }
     s
-}
-
-/// m:ss or h:mm:ss.
-pub fn duration_ms(ms: u64) -> String {
-    let s = ms / 1000;
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
-}
-
-/// An ETA in words: "12 s", "3 min", "1 h 5 min".
-pub fn eta(s: f64) -> String {
-    if !s.is_finite() || s < 0.0 {
-        return String::new();
-    }
-    let s = s.round() as u64;
-    if s < 60 {
-        format!("{s} s")
-    } else if s < 3600 {
-        format!("{} min", s.div_ceil(60))
-    } else {
-        format!("{} h {} min", s / 3600, s / 60 % 60)
-    }
 }
 
 // ── paths ─────────────────────────────────────────────────────────────────
@@ -259,10 +234,6 @@ impl Masks {
             }
         }
         Masks::new(&parts.join(";"))
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 
     pub fn matches(&self, name: &str) -> bool {

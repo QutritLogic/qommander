@@ -5,7 +5,7 @@
 
 use crate::bus::Manager;
 use super::commands::{self, Cmd, PALETTE};
-use super::{App, LoadOpts, fmt};
+use super::{App, fmt};
 use eframe::egui::{self, Key, RichText};
 
 type OnText = Box<dyn FnOnce(&mut App, String)>;
@@ -59,26 +59,10 @@ impl Item {
     }
 }
 
-/// Mounts a drive, then opens it in the active panel.
-pub fn mount_and_go(app: &mut App, dev: String) {
-    app.toast("Mounting…");
-    app.spawn(
-        move || crate::system::mount_volume(dev),
-        |app, r| match r {
-            Ok(path) => {
-                let a = app.active;
-                app.load_dir(a, path, LoadOpts::default());
-            }
-            Err(e) => app.error(e),
-        },
-    );
-}
-
 #[derive(Clone)]
 pub enum ItemAction {
     Cmd(Cmd),
     Go(String),
-    Mount(String),
     Run(std::rc::Rc<dyn Fn(&mut App)>),
     None,
 }
@@ -530,13 +514,4 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         Kind::Legal(l) => return super::legal::draw(app, ui, l),
     }
     Outcome::Keep
-}
-
-fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str)]) {
-    let shown = options.iter().find(|(v, _)| v == value).map_or(value.as_str(), |(_, l)| l).to_string();
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(260.0).show_ui(ui, |ui| {
-        for (v, l) in options {
-            ui.selectable_value(value, v.to_string(), *l);
-        }
-    });
 }

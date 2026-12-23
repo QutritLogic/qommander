@@ -9,15 +9,14 @@ use super::theme::Theme;
 use super::{App, fmt};
 use eframe::egui::{self, Color32, FontId, Key, RichText, text::LayoutJob};
 
-/// A run of text and its colour class ("" plain, "c" comment, "k" keyword …).
-type Run = (String, String);
+use crate::highlight::Run;
 
 pub enum Content {
     Loading,
     /// `hint`: a document shown as text, as its app isn't installed.
     Text { lines: Vec<Vec<Run>>, syntax: String, truncated: bool, size: u64, hint: Option<String> },
     Hex { lines: Vec<String>, truncated: bool, size: u64 },
-    Image { texture: egui::TextureHandle, size: [usize; 2], bytes: u64 },
+    Image { texture: egui::TextureHandle, size: [usize; 2] },
     /// A folder in quick view: its name, size once counted, and "Modified …\nmode".
     Folder { path: String, size: Option<(u64, u64, u64)>, info: String },
     Note(String),
@@ -47,7 +46,7 @@ pub struct Quick {
 enum Loaded {
     Text(crate::viewer::Preview, Option<String>),
     Doc(String, crate::docview::Kind, u32, Result<super::docs::Fetched, String>),
-    Image(egui::ColorImage, u64),
+    Image(egui::ColorImage),
     Err(String),
 }
 
@@ -63,18 +62,11 @@ fn load(path: String, hex: bool, highlight: bool, doc_px: u32) -> Loaded {
     match crate::viewer::read_preview(path, hex, Some(highlight)) {
         Err(e) => Loaded::Err(e),
         Ok(p) if p.kind == "image" => {
-            let Some((_, b64)) = p.data_url.split_once(',') else {
-                return Loaded::Err("bad picture".into());
-            };
-            use base64::Engine;
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
-                return Loaded::Err("bad picture".into());
-            };
-            match image::load_from_memory(&bytes) {
+            match image::load_from_memory(&p.picture) {
                 Ok(img) => {
                     let img = img.to_rgba8();
                     let size = [img.width() as usize, img.height() as usize];
-                    Loaded::Image(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), p.size)
+                    Loaded::Image(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
                 }
                 Err(e) => Loaded::Err(format!("This picture can't be shown: {e}")),
             }
@@ -83,50 +75,12 @@ fn load(path: String, hex: bool, highlight: bool, doc_px: u32) -> Loaded {
     }
 }
 
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
-}
-
-/// The backend's coloured HTML (spans with hl-* classes, never across lines) as runs per line.
-fn parse_html(html: &str) -> Vec<Vec<Run>> {
-    let mut lines = vec![Vec::new()];
-    let mut class = String::new();
-    let mut rest = html;
-    while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix("<span class=\"") {
-            let end = r.find("\">").unwrap_or(r.len());
-            class = r[..end].split_whitespace().map(|c| c.trim_start_matches("hl-")).collect::<Vec<_>>().join(" ");
-            rest = &r[(end + 2).min(r.len())..];
-            continue;
-        }
-        if let Some(r) = rest.strip_prefix("</span>") {
-            class.clear();
-            rest = r;
-            continue;
-        }
-        let stop = rest.find(['<', '\n']).unwrap_or(rest.len());
-        let stop = if stop == 0 && rest.starts_with('<') { rest[1..].find(['<', '\n']).map_or(rest.len(), |i| i + 1) } else { stop };
-        if stop > 0 {
-            lines.last_mut().unwrap().push((unescape(&rest[..stop]), class.clone()));
-            rest = &rest[stop..];
-        }
-        if let Some(r) = rest.strip_prefix('\n') {
-            lines.push(Vec::new());
-            rest = r;
-        }
-    }
-    if lines.last().is_some_and(Vec::is_empty) && lines.len() > 1 {
-        lines.pop();
-    }
-    lines
-}
-
 fn into_content(ctx: &egui::Context, name: &str, l: Loaded) -> Content {
     match l {
         Loaded::Err(e) => Content::Note(e),
-        Loaded::Image(img, bytes) => {
+        Loaded::Image(img) => {
             let size = img.resolution();
-            Content::Image { texture: ctx.load_texture(name, img, egui::TextureOptions::LINEAR), size, bytes }
+            Content::Image { texture: ctx.load_texture(name, img, egui::TextureOptions::LINEAR), size }
         }
         Loaded::Doc(path, kind, px, res) => {
             let mut d = super::docs::Doc::new(path, kind, px);
@@ -136,9 +90,9 @@ fn into_content(ctx: &egui::Context, name: &str, l: Loaded) -> Content {
         Loaded::Text(p, _) if p.kind == "hex" => {
             Content::Hex { lines: p.text.lines().map(str::to_string).collect(), truncated: p.truncated, size: p.size }
         }
-        Loaded::Text(p, hint) => {
-            let lines = if !p.html.is_empty() {
-                parse_html(&p.html)
+        Loaded::Text(mut p, hint) => {
+            let lines = if !p.lines.is_empty() {
+                std::mem::take(&mut p.lines)
             } else {
                 let text = p.text.replace("\r\n", "\n");
                 let mut v: Vec<Vec<Run>> = text.split('\n').map(|l| vec![(l.to_string(), String::new())]).collect();
@@ -354,6 +308,20 @@ pub fn draw_viewer(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// A line over the text, as 0.39.0's pre.hint.
+fn above(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new(text).font(FontId::monospace(12.5)).color(theme.muted));
+    });
+}
+
+/// Said when a file is too long to be read to its end.
+fn first_part(size: u64) -> String {
+    format!("… truncated — showing the first part of {}", fmt::size(size))
+}
+
 /// Draws `c`; a document's bar may ask for another page or its app.
 fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wrap: bool, keys: bool, id: (&str, &str)) -> Option<super::docs::Act> {
     match c {
@@ -384,15 +352,18 @@ fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wr
             ui.painter().image(texture.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
         }
-        Content::Hex { lines, .. } => text_rows(ui, theme, lines.len(), false, wrap, keys, id, |i| vec![(lines[i].clone(), String::new())]),
-        Content::Text { lines, hint, .. } => {
+        Content::Hex { lines, truncated, size } => {
+            if *truncated {
+                above(ui, theme, &first_part(*size));
+            }
+            text_rows(ui, theme, lines.len(), false, wrap, keys, id, |i| vec![(lines[i].clone(), String::new())]);
+        }
+        Content::Text { lines, hint, truncated, size, .. } => {
             if let Some(h) = hint {
-                // 0.39.0's pre.hint over the text.
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(h).font(FontId::monospace(12.5)).color(theme.muted));
-                });
+                above(ui, theme, h);
+            }
+            if *truncated {
+                above(ui, theme, &first_part(*size));
             }
             text_rows(ui, theme, lines.len(), numbers, wrap, keys, id, |i| lines[i].clone());
         }
@@ -576,11 +547,20 @@ pub fn quick_status(app: &App) -> String {
     }
 }
 
+/// Stops quick view adding up a folder it no longer shows (and drops what was still being
+/// read); returns the number of the next request.
+fn stop_counting(app: &mut App) -> u64 {
+    app.quick.seq += 1;
+    crate::fsops::dir_size_stop(app.quick.seq);
+    app.quick.seq
+}
+
 /// Loads what quick view shows: the file under the active panel's cursor.
 pub fn update_quick(app: &mut App) {
     app.quick.stale = false;
     let o = app.other();
     if !app.panes[o].quick_view {
+        stop_counting(app);
         super::audio::close(app);
         super::audio_multi::close(app);
         app.quick.content = None;
@@ -612,6 +592,7 @@ pub fn update_quick(app: &mut App) {
             }
             return;
         }
+        stop_counting(app);
         app.audio_focus = None;
         app.quick.path = base.clone();
         app.quick.content = Some(Content::Note(String::new()));
@@ -624,8 +605,7 @@ pub fn update_quick(app: &mut App) {
         return;
     }
     app.quick.path = path.clone();
-    app.quick.seq += 1;
-    let seq = app.quick.seq;
+    let seq = stop_counting(app);
     if !r.is_dir && !r.up && super::audio::is_audio(&r.name) && !fmt::is_proton(&path) {
         app.quick.content = Some(Content::Note(String::new()));
         super::audio::open(app, path, r.name.clone(), r.size, 0, None);
@@ -694,11 +674,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_coloured_html() {
-        let lines = parse_html("<span class=\"hl-k\">fn</span> main() &lt;x&gt;\n<span class=\"hl-c hl-i\">// hi</span>\n");
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0][0], ("fn".to_string(), "k".to_string()));
-        assert_eq!(lines[0][1].0, " main() <x>");
-        assert_eq!(lines[1][0], ("// hi".to_string(), "c i".to_string()));
+    #[ignore = "builds a real App: see ui/apptests.rs"]
+    fn app_quick_view_stops_counting_a_folder_it_left() {
+        use crate::ui::LoadOpts;
+        use crate::ui::apptests::{Dir, app, pump, text};
+        let dir = Dir::new("qv-count");
+        dir.file("big/a", "x");
+        dir.file("other", "x");
+        let mut a = app(&egui::Context::default());
+        a.active = 0;
+        a.load_dir(0, text(&dir.0), LoadOpts { focus: Some("big".into()), ..Default::default() });
+        pump(&mut a);
+        a.panes[1].quick_view = true;
+        update_quick(&mut a);
+        let counting = a.quick.seq;
+        pump(&mut a);
+        a.load_dir(0, text(&dir.0), LoadOpts { focus: Some("other".into()), ..Default::default() });
+        pump(&mut a);
+        update_quick(&mut a);
+        // A count still going on under that number sees it has been left.
+        assert_eq!(crate::fsops::dir_size(text(&dir.0.join("big")), Some(counting)).files, 0);
+    }
+
+    #[test]
+    fn says_when_only_the_first_part_is_shown() {
+        let shown = |truncated| {
+            let c = Content::Hex { lines: vec!["00".into()], truncated, size: 5 << 20 };
+            let theme = Theme::built_in("system", true).unwrap();
+            let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
+                show_content(ui, &theme, &c, false, false, false, ("t", "x"));
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("first part of 5.0 MB")))
+        };
+        assert!(shown(true));
+        assert!(!shown(false));
     }
 }

@@ -79,7 +79,6 @@ fn classes(style: syntect::highlighting::Style) -> String {
             if !out.is_empty() {
                 out.push(' ');
             }
-            out.push_str("hl-");
             out.push_str(name);
         }
     }
@@ -155,37 +154,36 @@ fn find<'a>(set: &'a SyntaxSet, name: &str, text: &str) -> Option<&'a SyntaxRefe
         .filter(|s| s.name != "Plain Text")
 }
 
-pub fn escape(text: &str, out: &mut String) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
+/// A piece of a line, and the names of its colour and style ("" for plain text).
+pub type Run = (String, String);
+
+/// A coloured file: the language's name and its lines in runs.
+pub struct Highlighted {
+    pub syntax: String,
+    pub lines: Vec<Vec<Run>>,
+}
+
+/// Adds `text` to the last line, to its last run when that is the same kind.
+fn add(lines: &mut [Vec<Run>], text: &str, class: &str) {
+    let Some(line) = lines.last_mut().filter(|_| !text.is_empty()) else { return };
+    match line.last_mut() {
+        Some(run) if run.1 == class => run.0.push_str(text),
+        _ => line.push((text.to_string(), class.to_string())),
     }
 }
 
-/// A coloured file: the language's name and the HTML to put inside a `<pre>`.
-pub struct Highlighted {
-    pub syntax: String,
-    pub html: String,
-}
-
 /// Colours `text` from the file named `name`, or None when its language isn't known.
-pub fn to_html(name: &str, text: &str) -> Option<Highlighted> {
-    // Windows line ends: the CR would end up in a colour span apart from its LF, and the page
-    // then breaks the line at each of them (an empty line after every line).
+pub fn colour(name: &str, text: &str) -> Option<Highlighted> {
+    // Windows line ends: the CR would end up in a run apart from its LF, and show.
     let text = &*if text.contains('\r') { std::borrow::Cow::Owned(text.replace("\r\n", "\n")) } else { std::borrow::Cow::Borrowed(text) };
     let set = syntaxes();
     let syntax = find(set, name, text)?;
     let highlighter = Highlighter::new(theme());
     let mut parse = ParseState::new(syntax);
     let mut state = HighlightState::new(&highlighter, ScopeStack::new());
-    let mut html = String::with_capacity(text.len() * 2);
-    // The open span's classes: runs of the same kind (and the spaces between them) share one.
-    // Spans never cross a line end, so the page can cut the HTML into lines (line numbers).
+    let mut lines = vec![Vec::new()];
+    // The open run's kind: runs of the same kind (and the spaces between them) share one. It
+    // ends with its line.
     let mut open = String::new();
     let start = Instant::now();
     let mut done = 0;
@@ -197,26 +195,15 @@ pub fn to_html(name: &str, text: &str) -> Option<Highlighted> {
         for (style, run) in HighlightIterator::new(&mut state, &ops, line, &highlighter) {
             let want = classes(style);
             if want != open && !run.trim().is_empty() {
-                if !open.is_empty() {
-                    html.push_str("</span>");
-                }
-                if !want.is_empty() {
-                    html.push_str("<span class=\"");
-                    html.push_str(&want);
-                    html.push_str("\">");
-                }
                 open = want;
             }
             match run.strip_suffix('\n') {
                 Some(body) => {
-                    escape(body, &mut html);
-                    if !open.is_empty() {
-                        html.push_str("</span>");
-                        open.clear();
-                    }
-                    html.push('\n');
+                    add(&mut lines, body, &open);
+                    lines.push(Vec::new());
+                    open.clear();
                 }
-                None => escape(run, &mut html),
+                None => add(&mut lines, run, &open),
             }
         }
         done += line.len();
@@ -224,16 +211,34 @@ pub fn to_html(name: &str, text: &str) -> Option<Highlighted> {
     if done == 0 && !text.is_empty() {
         return None;
     }
-    if !open.is_empty() {
-        html.push_str("</span>");
+    // What is past the limits stays plain.
+    for (i, rest) in text[done..].split('\n').enumerate() {
+        if i > 0 {
+            lines.push(Vec::new());
+        }
+        add(&mut lines, rest, "");
     }
-    escape(&text[done..], &mut html);
-    Some(Highlighted { syntax: syntax.name.clone(), html })
+    if lines.len() > 1 && lines.last().is_some_and(Vec::is_empty) {
+        lines.pop();
+    }
+    Some(Highlighted { syntax: syntax.name.clone(), lines })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines written out with their runs marked, one line each.
+    fn marked(h: &Highlighted) -> String {
+        let run = |(text, class): &Run| {
+            if class.is_empty() {
+                return text.clone();
+            }
+            let class: Vec<String> = class.split(' ').map(|c| format!("hl-{c}")).collect();
+            format!("<span class=\"{}\">{text}</span>", class.join(" "))
+        };
+        h.lines.iter().map(|l| l.iter().map(run).collect::<String>()).collect::<Vec<_>>().join("\n")
+    }
 
     #[test]
     fn finds_languages() {
@@ -256,13 +261,13 @@ mod tests {
     }
 
     #[test]
-    fn colours_and_escapes() {
-        let h = to_html("a.py", "def f(x):\n    return x < 1  # 'ok'\n").unwrap();
-        assert_eq!(h.syntax, "Python");
-        assert!(h.html.starts_with("<span class=\"hl-k\">def </span><span class=\"hl-f\">f</span>"), "{}", h.html);
-        assert!(h.html.ends_with("<span class=\"hl-c\"># 'ok'</span>\n"), "{}", h.html);
-        assert!(h.html.contains("&lt;"));
-        assert!(!h.html.contains("x < 1"));
+    fn colours() {
+        let h = colour("a.py", "def f(x):\n    return x < 1  # 'ok'\n").unwrap();
+        assert_eq!((h.syntax.as_str(), h.lines.len()), ("Python", 2));
+        let m = marked(&h);
+        assert!(m.starts_with("<span class=\"hl-k\">def </span><span class=\"hl-f\">f</span>"), "{m}");
+        assert!(m.ends_with("<span class=\"hl-c\"># 'ok'</span>"), "{m}");
+        assert!(m.contains("x <"), "the text itself, not escaped: {m}");
     }
 
     /// Writes licenses/syntaxes.md, the licences of the bundled syntax definitions.
@@ -295,9 +300,10 @@ mod tests {
                     *Nset, nset=Set-1,\n  generate, internal\n 1, 100, 1\n*Shell Section, elset=\"Skin Set\", material=Steel\n\
                     <thickness>, 5\n*Step, name=Load, nlgeom=YES\n*End Step\n";
         let t = std::time::Instant::now();
-        let h = to_html("a.inp", text).unwrap();
-        eprintln!("{:?} {}", t.elapsed(), h.html);
-        let lines: Vec<&str> = h.html.lines().collect();
+        let h = colour("a.inp", text).unwrap();
+        let m = marked(&h);
+        eprintln!("{:?} {m}", t.elapsed());
+        let lines: Vec<&str> = m.lines().collect();
         let k = |t: &str| format!("<span class=\"hl-k\">{t}</span>");
         let p = |t: &str| format!("<span class=\"hl-f\">{t}</span>");
         let v = |t: &str| format!("<span class=\"hl-n\">{t}</span>");
@@ -308,36 +314,37 @@ mod tests {
         assert_eq!(lines[3], "  2, 10.0000005, -1.25e-03, 2.5D+1");
         // A keyword line ending in a comma goes on: generate is a parameter, not data.
         assert_eq!(lines[5], format!("  {}, {}", p("generate"), p("internal")));
-        assert!(lines[7].contains("<span class=\"hl-s\">&quot;Skin Set&quot;</span>"), "{}", lines[7]);
-        assert_eq!(lines[8], "<span class=\"hl-a\">&lt;thickness&gt;</span>, 5");
+        assert!(lines[7].contains("<span class=\"hl-s\">\"Skin Set\"</span>"), "{}", lines[7]);
+        assert_eq!(lines[8], "<span class=\"hl-a\"><thickness></span>, 5");
         assert!(lines[9].ends_with(&format!("{}={}", p("nlgeom"), v("YES"))), "{}", lines[9]);
         assert_eq!(lines[10], k("*End Step"));
         // Names in data lines (sets, surfaces) have their own colour.
-        let h = to_html("a.inp", "*Surface, type=ELEMENT, name=Load-Surf\n_Surf_S2, S2\n").unwrap();
-        assert!(h.html.ends_with("<span class=\"hl-t\">_Surf_S2</span>, <span class=\"hl-t\">S2</span>\n"), "{}", h.html);
+        let h = colour("a.inp", "*Surface, type=ELEMENT, name=Load-Surf\n_Surf_S2, S2\n").unwrap();
+        assert!(marked(&h).ends_with("<span class=\"hl-t\">_Surf_S2</span>, <span class=\"hl-t\">S2</span>"), "{}", marked(&h));
     }
 
     #[test]
     fn windows_line_ends() {
-        let h = to_html("a.incl", "** c\r\n*Step, name=Load\r\n*Static\r\n").unwrap();
-        assert!(!h.html.contains('\r'), "{:?}", h.html);
-        assert_eq!(h.html.lines().count(), 3);
-        assert!(h.html.ends_with("<span class=\"hl-k\">*Static</span>\n"), "{:?}", h.html);
+        let h = colour("a.incl", "** c\r\n*Step, name=Load\r\n*Static\r\n").unwrap();
+        let m = marked(&h);
+        assert!(!m.contains('\r'), "{m:?}");
+        assert_eq!(h.lines.len(), 3);
+        assert!(m.ends_with("<span class=\"hl-k\">*Static</span>"), "{m:?}");
     }
 
     #[test]
-    fn spans_end_with_their_line() {
-        let h = to_html("a.py", "\"\"\"one\ntwo\"\"\"\nx = 1\n").unwrap();
-        for line in h.html.split('\n') {
-            assert_eq!(line.matches("<span").count(), line.matches("</span>").count(), "{line}");
-        }
+    fn runs_end_with_their_line() {
+        let h = colour("a.py", "\"\"\"one\ntwo\"\"\"\nx = 1\n").unwrap();
+        assert_eq!(h.lines.len(), 3);
+        assert!(h.lines.iter().flatten().all(|r| !r.0.contains('\n') && !r.0.is_empty()));
     }
 
     #[test]
     fn long_lines_stay_plain() {
         let text = format!("let a = 1;\nlet b = \"{}\";\n", "<".repeat(LONG_LINE + 1));
-        let h = to_html("a.rs", &text).unwrap();
-        assert!(h.html.starts_with("<span class=\"hl-k\">let</span>"), "{}", h.html);
-        assert!(h.html.ends_with(&format!("{}&quot;;\n", "&lt;".repeat(LONG_LINE + 1))));
+        let h = colour("a.rs", &text).unwrap();
+        assert!(marked(&h).starts_with("<span class=\"hl-k\">let</span>"), "{}", marked(&h));
+        assert_eq!(h.lines.len(), 2);
+        assert_eq!(h.lines[1], [(format!("let b = \"{}\";", "<".repeat(LONG_LINE + 1)), String::new())]);
     }
 }

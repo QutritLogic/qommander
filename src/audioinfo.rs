@@ -8,51 +8,47 @@
 use crate::fsops::{err, expand};
 use lofty::file::FileType;
 use lofty::prelude::*;
-use serde::Serialize;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-#[derive(Serialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Clone, Debug)]
 pub struct AudioInfo {
     /// "WAV", "MP3", "FLAC", …
-    container: String,
+    pub container: String,
     /// "PCM", "32-bit float", "MPEG-1 Layer III", "AAC", "ALAC", …
-    codec: String,
-    lossless: bool,
-    sample_rate: Option<u32>,
-    bit_depth: Option<u8>,
-    channels: Option<u8>,
-    duration_ms: u64,
+    pub codec: String,
+    pub lossless: bool,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub channels: Option<u8>,
+    pub duration_ms: u64,
     /// Exact length in samples per channel, where the header says.
-    frames: Option<u64>,
+    pub frames: Option<u64>,
     /// kbps of the audio stream.
-    bitrate: Option<u32>,
+    pub bitrate: Option<u32>,
     /// Rows for the info panel, grouped: ("Tags", "Title", "…").
-    rows: Vec<(String, String, String)>,
+    pub rows: Vec<(String, String, String)>,
     /// Sampler loops, cue points and regions, in sample frames, to draw on the waveform.
-    markers: Vec<Marker>,
+    pub markers: Vec<Marker>,
     /// The ACID chunk of a loop (not a one-shot), for bar lines and the loop length.
-    acid: Option<Acid>,
+    pub acid: Option<Acid>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, PartialEq, Clone)]
 pub struct Marker {
     /// "loop" (smpl), "cue" (a point) or "region" (a cue with a length).
-    kind: &'static str,
-    start: u64,
+    pub kind: &'static str,
+    pub start: u64,
     /// One past the last frame, for loops and regions.
-    end: Option<u64>,
-    label: String,
+    pub end: Option<u64>,
+    pub label: String,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, PartialEq, Clone)]
 pub struct Acid {
-    beats: u32,
-    tempo: f32,
-    beats_per_bar: u16,
+    pub beats: u32,
+    pub tempo: f32,
+    pub beats_per_bar: u16,
 }
 
 impl AudioInfo {

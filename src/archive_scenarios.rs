@@ -210,18 +210,18 @@ fn several_archives_unpack_as_one_job() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     let ctl = Arc::new(Control::default());
-    let on_progress = Box::new(move |p: &crate::transfer::Progress| log.lock().unwrap().push(serde_json::to_value(p).unwrap()));
+    let on_progress = Box::new(move |p: crate::transfer::Progress| log.lock().unwrap().push(p));
     let mut t = Transfer::new(1, Op::Move, Conflict::Older, None, ctl.clone(), on_progress);
     unpack_job(&mut t, 1, &ctl, &all, &dest);
     assert_eq!(t.failures().len(), 1, "{:?}", t.failures());
     // The same folder name in both: the second meets the first, as two unpackings would.
     assert_same(&snapshot(&dest.join("tree")), &orig, "both unpacked");
     let seen = seen.lock().unwrap();
-    let done: Vec<_> = seen.iter().filter(|p| p["state"] == "done").collect();
+    let done: Vec<_> = seen.iter().filter(|p| p.state == "done").collect();
     assert_eq!(done.len(), 1, "done is said once, at the end");
-    let bytes: Vec<u64> = seen.iter().map(|p| p["doneBytes"].as_u64().unwrap()).collect();
+    let bytes: Vec<u64> = seen.iter().map(|p| p.done_bytes).collect();
     assert!(bytes.is_sorted(), "the bar never goes back: {bytes:?}");
-    assert_eq!(done[0]["totalBytes"].as_u64(), Some(2 * total_size(&archives[0], &[String::new()]).unwrap().0));
+    assert_eq!(done[0].total_bytes, (2 * total_size(&archives[0], &[String::new()]).unwrap().0));
 }
 
 #[test]

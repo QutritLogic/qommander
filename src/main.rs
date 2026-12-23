@@ -1,10 +1,6 @@
 // Copyright (C) 2026 Daniel Sandberg
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// While the native window is being built, backend functions it doesn't call yet are expected.
-// Remove once every feature of the web UI is ported.
-#![allow(dead_code)]
-
 mod archive;
 mod bus;
 mod audioinfo;

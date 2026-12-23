@@ -7,7 +7,7 @@
 //! through the `7z` program. Archives are read-only here.
 
 use crate::fsops::Entry;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -371,13 +371,29 @@ pub fn read_entry(archive: &Path, inner: &str, limit: u64) -> io::Result<Vec<u8>
     Ok(out)
 }
 
+/// The entries picked: paths inside the archive, folders with everything in them.
+struct Picked(HashSet<String>);
+
+impl Picked {
+    fn new(selected: &[String]) -> Picked {
+        Picked(selected.iter().map(|s| s.trim_matches('/').to_string()).collect())
+    }
+
+    /// Whether `path`, or a folder it is in, was picked. ("" is everything.) Looked up, not
+    /// compared one by one: thousands may be picked out of hundreds of thousands.
+    fn wants(&self, path: &str) -> bool {
+        self.0.contains("") || std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(parent, _)| parent)).any(|p| self.0.contains(p))
+    }
+}
+
 /// Extracts the entries `selected` (paths inside the archive; folders with everything in them)
 /// into `dest`, named relative to the folder `base` they were selected in. `progress` gets the
 /// current name and bytes written so far, and returns false to cancel.
 pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<()> {
     let base = base.trim_matches('/');
+    let picked = Picked::new(selected);
+    let wanted = |p: &str| picked.wants(p);
     let selected: Vec<String> = selected.iter().map(|s| s.trim_matches('/').to_string()).collect();
-    let wanted = |p: &str| selected.iter().any(|s| s.is_empty() || p == s || p.starts_with(&format!("{s}/")));
     let rel = |p: &str| -> Option<PathBuf> {
         let r = if base.is_empty() { p } else { p.strip_prefix(base)?.strip_prefix('/')? };
         Some(PathBuf::from(r))
@@ -400,7 +416,9 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
         Ok(())
     };
     let items = index(archive)?;
-    let find = |p: &str| items.iter().find(|i| i.path == p);
+    // By path, the first of a name where an archive has several.
+    let by_path: HashMap<&str, &Item> = items.iter().rev().map(|i| (i.path.as_str(), i)).collect();
+    let find = |p: &str| by_path.get(p).copied();
     // The folders this will make get their own date and permissions at the end; those there
     // already keep theirs.
     let made: Vec<(PathBuf, u32, i64)> = items
@@ -585,7 +603,8 @@ fn has_link_between(dest: &Path, out: &Path) -> bool {
 fn extract_7z(archive: &Path, selected: &[String], base: &str, dest: &Path, items: &[Item], progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<()> {
     let scratch = dest.join(format!(".qommander-7z-{}", std::process::id()));
     fs::create_dir_all(&scratch)?;
-    let total: u64 = items.iter().filter(|i| selected.iter().any(|s| s.is_empty() || i.path == *s || i.path.starts_with(&format!("{s}/")))).map(|i| i.size).sum();
+    let picked = Picked::new(selected);
+    let total: u64 = items.iter().filter(|i| picked.wants(&i.path)).map(|i| i.size).sum();
     let result = (|| {
         let mut cmd = seven_zip()?;
         cmd.args(["x", "-y", "-bsp1", "-bso0", "-bse1", "-sccUTF-8"]).arg(format!("-o{}", scratch.display())).arg("--").arg(archive);
@@ -651,8 +670,8 @@ pub fn top_level(archive: &Path) -> io::Result<Vec<String>> {
 
 pub fn total_size(archive: &Path, selected: &[String]) -> io::Result<(u64, u64)> {
     let items = index(archive)?;
-    let wanted = |p: &str| selected.iter().any(|s| s.is_empty() || p == s.trim_matches('/') || p.starts_with(&format!("{}/", s.trim_matches('/'))));
-    Ok(items.iter().filter(|i| !i.is_dir && wanted(&i.path)).fold((0, 0), |(b, n), i| (b + i.size, n + 1)))
+    let picked = Picked::new(selected);
+    Ok(items.iter().filter(|i| !i.is_dir && picked.wants(&i.path)).fold((0, 0), |(b, n), i| (b + i.size, n + 1)))
 }
 
 #[derive(serde::Deserialize, Clone, Copy, PartialEq)]
@@ -819,9 +838,7 @@ fn pack_zip(sources: &[PathBuf], out: &Path, progress: &mut dyn FnMut(&str, u64)
 }
 
 fn zip_time(secs: i64) -> Option<zip::DateTime> {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let t = secs as libc::time_t;
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let tm = crate::fsops::local_time(secs)?;
     zip::DateTime::from_date_and_time((tm.tm_year + 1900).clamp(1980, 2107) as u16, tm.tm_mon as u8 + 1, tm.tm_mday as u8, tm.tm_hour as u8, tm.tm_min as u8, tm.tm_sec as u8).ok()
 }
 
@@ -918,7 +935,15 @@ fn pack_7z(sources: &[PathBuf], out: &Path, total: u64, progress: &mut dyn FnMut
 mod tests {
     use super::*;
 
-    /// D14: a file that got shorter while being packed is an error, never a broken archive.
+    #[test]
+    fn picks_a_folder_with_what_is_in_it() {
+        let p = Picked::new(&["a/b".into(), "c/".into()]);
+        for (path, wanted) in [("a/b", true), ("a/b/x/y", true), ("c/d", true), ("a", false), ("a/bc", false), ("x/a/b", false)] {
+            assert_eq!(p.wants(path), wanted, "{path}");
+        }
+        assert!(Picked::new(&["".into()]).wants("anything"));
+    }
+
     #[test]
     fn unpacked_folders_keep_their_date_and_permissions() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -948,6 +973,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// D14: a file that got shorter while being packed is an error, never a broken archive.
     #[test]
     fn a_shrunk_file_fails_the_pack() {
         let mut short = Exact { inner: &b"abc"[..], left: 5, name: "f.bin".into() };

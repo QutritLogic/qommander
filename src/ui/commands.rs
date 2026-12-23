@@ -1031,7 +1031,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         NameToCmd | PathToCmd => {
             if let Some(r) = app.tab().cursor_row().filter(|r| !r.up) {
                 let text = if cmd == PathToCmd { app.tab().full(&r.name) } else { r.name.clone() };
-                let q = shell_quote(&text);
+                let q = super::usermenu::shell_quote(&text);
                 if !app.cmdline.is_empty() && !app.cmdline.ends_with(' ') {
                     app.cmdline.push(' ');
                 }
@@ -1090,10 +1090,6 @@ pub fn run(app: &mut App, cmd: Cmd) {
         Licence => super::legal::text(app, "license"),
         Licences => super::legal::text(app, "licences"),
     }
-}
-
-fn shell_quote(s: &str) -> String {
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./+,:@%".contains(c)) { s.to_string() } else { format!("'{}'", s.replace('\'', r"'\''")) }
 }
 
 /// What follows `cd`, with quotes and backslashes undone as the shell (and Tab completion)

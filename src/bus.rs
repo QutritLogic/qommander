@@ -3,12 +3,9 @@
 
 //! What the backend needs from the app: a way to send events to the window and shared state.
 //!
-//! Up to 0.39 the backend ran under Tauri and spoke to a web page. The native window keeps that
-//! shape: `emit` queues an event (name + JSON payload) for the window and wakes it, and
-//! `state::<T>()` hands out the app's long-lived state objects, so the backend modules read
-//! almost as they did.
+//! `send` queues an [`Event`] for the window and wakes it, and `state::<T>()` hands out the
+//! app's long-lived state objects.
 
-use serde::Serialize;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -16,11 +13,36 @@ use std::ops::Deref;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// An event for the window: what happened and its details as JSON.
-#[derive(Debug, Clone)]
-pub struct Event {
-    pub name: String,
-    pub payload: serde_json::Value,
+/// An event for the window.
+pub enum Event {
+    /// Something asked of the window itself.
+    Window(WindowAsk),
+    /// A second launch: the folder to open in a new tab.
+    OpenPath(crate::system::StartPath),
+    /// A watched folder changed: its panel, "left" or "right".
+    DirChanged(String),
+    /// How many entries a slow listing has read so far, for the panel's "Reading…" card.
+    ListProgress { token: u64, count: u64 },
+    ThemesChanged,
+    FontsChanged,
+    JobProgress(Box<crate::transfer::Progress>),
+    /// A job asks what to do about files already there.
+    JobAsk(crate::jobs::Question),
+    JobDone(Box<crate::transfer::Done>),
+    /// What "When done" reports.
+    WhenDone(crate::when_done::Report),
+    ChecksumProgress(crate::checksum::Progress),
+    ChecksumDone(crate::checksum::Done),
+    SearchResult(crate::search::Batch),
+    SearchDone(crate::search::SearchDone),
+    Player(crate::player::Event),
+    /// What the desktop asks of the player.
+    Mpris(crate::mpris::Ask),
+    RecMeter(Box<crate::recorder::Meter>),
+    /// The recorder stopped listening, with the take it finished, if any.
+    RecEnded { session: u64, done: Option<crate::recorder::Done> },
+    /// A file edited from a server was uploaded, or couldn't be.
+    RemoteEdit(crate::remote_edit::EditEvent),
 }
 
 /// Something the backend asks of the window itself.
@@ -65,39 +87,27 @@ impl AppHandle {
     }
 
     pub fn window(&self, ask: WindowAsk) {
-        let _ = self.emit("window", ask_name(ask));
+        self.send(Event::Window(ask));
+    }
+
+    /// Sends an event to the window. Finished and waiting jobs are also told to the desktop
+    /// from here: the window may not be drawing.
+    pub fn send(&self, event: Event) {
+        match &event {
+            Event::JobDone(done) => {
+                crate::notice::job_done(done);
+                crate::when_done::job_done(self, done);
+            }
+            Event::JobAsk(question) => crate::notice::job_asks(question.total),
+            _ => {}
+        }
+        // Nobody is listening once the window has closed.
+        let _ = self.0.tx.lock().unwrap().send(event);
+        self.repaint();
     }
 
     pub fn version(&self) -> &'static str {
         env!("CARGO_PKG_VERSION")
-    }
-}
-
-fn ask_name(ask: WindowAsk) -> &'static str {
-    match ask {
-        WindowAsk::Raise => "raise",
-    }
-}
-
-/// Sends events to the window.
-pub trait Emitter {
-    fn emit<S: Serialize>(&self, name: &str, payload: S) -> Result<(), String>;
-}
-
-impl Emitter for AppHandle {
-    fn emit<S: Serialize>(&self, name: &str, payload: S) -> Result<(), String> {
-        let payload = serde_json::to_value(payload).map_err(|e| e.to_string())?;
-        match name {
-            "job-done" => {
-                crate::notice::job_done(&payload);
-                crate::when_done::job_done(self, &payload);
-            }
-            "job-ask" => crate::notice::job_asks(&payload),
-            _ => {}
-        }
-        self.0.tx.lock().unwrap().send(Event { name: name.to_string(), payload }).map_err(|e| e.to_string())?;
-        self.repaint();
-        Ok(())
     }
 }
 
@@ -140,32 +150,13 @@ impl<T> Deref for State<'_, T> {
 mod tests {
     use super::*;
 
-    #[derive(Default)]
-    struct Counter(std::sync::atomic::AtomicU32);
-
     #[test]
-    fn emits_and_manages() {
+    fn events_reach_the_window_and_state_is_shared() {
         let (app, rx) = AppHandle::new();
-        app.manage(Counter::default());
-        app.state::<Counter>().arc().0.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(app.state::<Counter>().arc().0.load(std::sync::atomic::Ordering::Relaxed), 2);
-        app.emit("x", serde_json::json!({ "a": 1 })).unwrap();
-        let e = rx.recv().unwrap();
-        assert_eq!(e.name, "x");
-        assert_eq!(e.payload["a"], 1);
-        assert!(app.try_state::<String>().is_none());
-    }
-}
-
-/// Bytes with named details, for backend calls that take raw sample data.
-#[derive(Debug, Default, Clone)]
-pub struct RawRequest {
-    pub headers: HashMap<String, String>,
-    pub body: Vec<u8>,
-}
-
-impl RawRequest {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).map(String::as_str)
+        app.manage(41u32);
+        app.send(Event::DirChanged("left".into()));
+        assert!(matches!(rx.recv(), Ok(Event::DirChanged(side)) if side == "left"));
+        assert_eq!(*app.state::<u32>(), 41);
+        assert!(app.try_state::<u8>().is_none());
     }
 }

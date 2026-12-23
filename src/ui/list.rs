@@ -159,7 +159,6 @@ fn status_line(ui: &egui::Ui, rect: Rect, theme: &Theme, text: &str) {
     p.galley(pos2(rect.min.x + PAD, rect.center().y - g.size().y / 2.0), g, theme.muted);
 }
 
-/// One line of text, cut with … to fit `max_w`.
 /// Like `galley`, slanted (symbolic links).
 pub(super) fn galley_italic(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
     let mut job =
@@ -168,6 +167,7 @@ pub(super) fn galley_italic(ui: &egui::Ui, text: &str, font: FontId, color: Colo
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+/// One line of text, cut with … to fit `max_w`.
 pub fn galley(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
@@ -604,7 +604,9 @@ fn file_list(app: &mut App, ui: &mut egui::Ui, pi: usize, theme: &Theme, cmds: &
     // ease-in-out, phaseSpeed seconds each way) after 0.5 s, and starts solid again on a move.
     let setting = |k: &str| app.settings.rest.get(k);
     let cursor_w = setting("cursorWidth").and_then(serde_json::Value::as_f64).unwrap_or(1.0).clamp(1.0, 4.0) as f32;
-    let phasing = setting("cursorPhase").and_then(serde_json::Value::as_bool).unwrap_or(true) && app.animations;
+    // Only while the window has the keyboard: there is no one to show the cursor to otherwise,
+    // and each step of the fade draws the window again.
+    let phasing = setting("cursorPhase").and_then(serde_json::Value::as_bool).unwrap_or(true) && app.animations && list_ui.input(|i| i.focused);
     let half = setting("phaseSpeed").and_then(serde_json::Value::as_f64).unwrap_or(0.9).clamp(0.2, 5.0);
     let key = (tab_id, app.panes[pi].tab().cursor, is_active);
     let since = app.panes[pi].phase.1;

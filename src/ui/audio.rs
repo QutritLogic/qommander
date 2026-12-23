@@ -11,6 +11,8 @@ use crate::audiolevels::{Pcm, WavFormat};
 use crate::bus::Manager;
 use crate::clip::{Clip, Span};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, class::HasClasses};
+use crate::audioinfo::AudioInfo;
+use crate::audiolevels::{ChannelStats, Levels};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,10 +46,10 @@ pub struct AudioView {
     pub path: String,
     name: String,
     size: u64,
-    info: Option<Value>,
+    info: Option<AudioInfo>,
     pcm: Option<Arc<Pcm>>,
     status: Option<String>,
-    levels: Option<Result<Value, String>>,
+    levels: Option<Result<Levels, String>>,
     /// The part of the file shown (seconds), None for all of it.
     view: Option<(f64, f64)>,
     region: Option<(f64, f64)>,
@@ -73,7 +75,7 @@ impl Drop for AudioView {
 
 impl AudioView {
     fn rate(&self) -> f64 {
-        self.pcm.as_ref().map(|p| p.rate as f64).or_else(|| self.info.as_ref().and_then(|i| i["sampleRate"].as_f64())).unwrap_or(48_000.0)
+        self.pcm.as_ref().map(|p| p.rate as f64).or_else(|| self.info.as_ref().and_then(|i| i.sample_rate).map(f64::from)).unwrap_or(48_000.0)
     }
 
     fn frames(&self) -> u64 {
@@ -84,7 +86,7 @@ impl AudioView {
         if self.pcm.is_some() {
             return self.frames() as f64 / self.rate();
         }
-        self.info.as_ref().and_then(|i| i["durationMs"].as_f64()).map_or(0.0, |ms| ms / 1000.0)
+        self.info.as_ref().map_or(0.0, |i| i.duration_ms as f64 / 1000.0)
     }
 
     fn shown(&self) -> (f64, f64) {
@@ -127,9 +129,9 @@ pub fn open(app: &mut App, path: String, name: String, size: u64, back: usize, r
         bands: Default::default(),
     });
     let p = path.clone();
-    app.spawn(move || crate::audioinfo::audio_info(p).ok().and_then(|i| serde_json::to_value(i).ok()), {
+    app.spawn(move || crate::audioinfo::audio_info(p).ok(), {
         let path = path.clone();
-        move |app, info: Option<Value>| {
+        move |app, info: Option<AudioInfo>| {
             if let Some(v) = app.audio.as_mut().filter(|v| v.path == path) {
                 v.markers = markers(info.as_ref());
                 v.info = info;
@@ -151,12 +153,11 @@ pub fn open(app: &mut App, path: String, name: String, size: u64, back: usize, r
                     app.spawn(
                         move || {
                             crate::spectrum::remember(&p2, &pcm);
-                            (!stop.load(Ordering::Relaxed))
-                                .then(|| serde_json::to_value(crate::audiolevels::measure(&pcm, true)).map_err(|e| e.to_string()))
+                            (!stop.load(Ordering::Relaxed)).then(|| crate::audiolevels::measure(&pcm, true))
                         },
                         move |app, l| {
                             if let (Some(v), Some(l)) = (app.audio.as_mut().filter(|v| v.path == path), l) {
-                                v.levels = Some(l);
+                                v.levels = Some(Ok(l));
                                 v.spec = None;
                             }
                         },
@@ -176,18 +177,16 @@ pub fn open(app: &mut App, path: String, name: String, size: u64, back: usize, r
     );
 }
 
-fn markers(info: Option<&Value>) -> Vec<Marker> {
+fn markers(info: Option<&AudioInfo>) -> Vec<Marker> {
     let Some(info) = info else { return Vec::new() };
-    let rate = info["sampleRate"].as_f64().unwrap_or(48_000.0);
-    info["markers"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let rate = info.sample_rate.map_or(48_000.0, f64::from);
+    info.markers
+        .iter()
         .map(|m| Marker {
-            label: m["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(m["kind"].as_str().unwrap_or("cue")).to_string(),
-            start: m["start"].as_f64().unwrap_or(0.0) / rate,
-            end: m["end"].as_f64().map(|e| e / rate),
-            looped: m["kind"] == "loop",
+            label: if m.label.is_empty() { m.kind.to_string() } else { m.label.clone() },
+            start: m.start as f64 / rate,
+            end: m.end.map(|e| e as f64 / rate),
+            looped: m.kind == "loop",
         })
         .collect()
 }
@@ -377,9 +376,9 @@ pub(super) fn channels_name(n: u64) -> String {
     }
 }
 
-pub(super) fn bits_name(m: &Value) -> String {
-    match m["bitDepth"].as_u64() {
-        Some(b) if m["codec"].as_str().is_some_and(|c| c.contains("float")) => format!("{b}-bit float"),
+pub(super) fn bits_name(m: &AudioInfo) -> String {
+    match m.bit_depth {
+        Some(b) if m.codec.contains("float") => format!("{b}-bit float"),
         Some(b) => format!("{b}-bit"),
         None => String::new(),
     }
@@ -387,20 +386,19 @@ pub(super) fn bits_name(m: &Value) -> String {
 
 fn summary(v: &AudioView) -> String {
     let Some(m) = &v.info else { return v.status.clone().unwrap_or_default() };
-    let s = |k: &str| m[k].as_str().unwrap_or_default().to_string();
-    let (container, codec) = (s("container"), s("codec"));
+    let (container, codec) = (m.container.clone(), m.codec.clone());
     let mut parts = vec![if !codec.is_empty() && codec != container { format!("{container} {codec}") } else { container }];
-    if let Some(r) = m["sampleRate"].as_f64() {
-        parts.push(fmt_rate(r));
+    if let Some(r) = m.sample_rate {
+        parts.push(fmt_rate(r.into()));
     }
     parts.push(bits_name(m));
-    if m["bitDepth"].is_null()
-        && let Some(b) = m["bitrate"].as_u64()
+    if m.bit_depth.is_none()
+        && let Some(b) = m.bitrate
     {
         parts.push(format!("{b} kbps"));
     }
-    if let Some(c) = m["channels"].as_u64() {
-        parts.push(channels_name(c));
+    if let Some(c) = m.channels {
+        parts.push(channels_name(c.into()));
     }
     parts.push(fmt_time(v.duration()));
     parts.push(fmt::size(v.size));
@@ -756,15 +754,14 @@ fn facts(ui: &mut egui::Ui, theme: &super::theme::Theme, v: &AudioView) {
             None => groups.push((group.into(), vec![(label.into(), value, col)])),
         }
     };
-    let null = Value::Null;
-    let m = v.info.as_ref().unwrap_or(&null);
-    let s = |k: &str| m[k].as_str().unwrap_or_default().to_string();
+    let unknown = AudioInfo::default();
+    let m = v.info.as_ref().unwrap_or(&unknown);
     let a = v.levels.as_ref().and_then(|l| l.as_ref().ok());
-    let an = a.map(|a| &a["analysis"]);
-    let (container, codec) = (s("container"), s("codec"));
+    let an = a.and_then(|a| a.analysis.as_ref());
+    let (container, codec) = (m.container.clone(), m.codec.clone());
     add("Format", "Format", if !codec.is_empty() && codec != container { format!("{container} · {codec}") } else { container }, None);
-    add("Format", "Sample rate", m["sampleRate"].as_f64().map(fmt_rate).unwrap_or_default(), None);
-    let eff = an.and_then(|a| a["effectiveBits"].as_u64());
+    add("Format", "Sample rate", m.sample_rate.map(|r| fmt_rate(r.into())).unwrap_or_default(), None);
+    let eff = an.and_then(|a| a.effective_bits);
     let bits = bits_name(m);
     add(
         "Format",
@@ -772,45 +769,37 @@ fn facts(ui: &mut egui::Ui, theme: &super::theme::Theme, v: &AudioView) {
         if bits.is_empty() { bits } else { format!("{bits}{}", eff.map(|b| format!(" (only {b}-bit content)")).unwrap_or_default()) },
         eff.map(|_| theme.selected),
     );
-    add("Format", "Channels", m["channels"].as_u64().map(channels_name).unwrap_or_default(), None);
+    add("Format", "Channels", m.channels.map(|c| channels_name(c.into())).unwrap_or_default(), None);
     add(
         "Format",
         "Length",
-        format!("{}{}", fmt_time(v.duration()), m["frames"].as_u64().map(|f| format!(" · {} samples", fmt::thousands(f))).unwrap_or_default()),
+        format!("{}{}", fmt_time(v.duration()), m.frames.map(|f| format!(" · {} samples", fmt::thousands(f))).unwrap_or_default()),
         None,
     );
-    if let Some(b) = m["bitrate"].as_u64() {
-        add(
-            "Format",
-            "Bitrate",
-            format!("{} kbps{}", fmt::thousands(b), if m["lossless"].as_bool().unwrap_or(false) { " · lossless" } else { "" }),
-            None,
-        );
+    if let Some(b) = m.bitrate {
+        add("Format", "Bitrate", format!("{} kbps{}", fmt::thousands(b.into()), if m.lossless { " · lossless" } else { "" }), None);
     }
     add("Format", "Size", format!("{} ({} bytes)", fmt::size(v.size), fmt::thousands(v.size)), None);
-    for r in m["rows"].as_array().into_iter().flatten() {
-        if let Some([g, l, val]) = r.as_array().map(|x| [x.first(), x.get(1), x.get(2)]) {
-            let t = |x: Option<&Value>| x.and_then(Value::as_str).unwrap_or_default().to_string();
-            add(&t(g), &t(l), t(val), None);
-        }
+    for (g, l, val) in &m.rows {
+        add(g, l, val.clone(), None);
     }
     let (warn, bad) = (Some(theme.selected), Some(theme.danger));
     match (&v.levels, an) {
         (None, _) => add("Levels", "Analysis", "measuring…".into(), None),
         (Some(Err(e)), _) => add("Levels", "Analysis", format!("can't measure this file: {e}"), None),
-        (Some(Ok(_)), Some(a)) if a.is_object() => {
-            let ch: Vec<&Value> = a["channels"].as_array().map(|c| c.iter().collect()).unwrap_or_default();
-            let f = |c: &Value, k: &str| c[k].as_f64().unwrap_or(0.0);
-            let per_ch = |k: &str, unit: &str| {
+        (Some(Ok(levels)), Some(a)) => {
+            let ch = &a.channels;
+            type Stat = fn(&ChannelStats) -> f64;
+            let per_ch = |stat: Stat, unit: &str| {
                 if ch.len() == 2 {
-                    format!("L {} · R {}", fmt_db(db(f(ch[0], k)), unit), fmt_db(db(f(ch[1], k)), unit))
+                    format!("L {} · R {}", fmt_db(db(stat(&ch[0])), unit), fmt_db(db(stat(&ch[1])), unit))
                 } else {
-                    fmt_db(db(ch.iter().map(|c| f(c, k)).fold(0.0, f64::max)), unit)
+                    fmt_db(db(ch.iter().map(stat).fold(0.0, f64::max)), unit)
                 }
             };
-            let peak = ch.iter().map(|c| f(c, "peak")).fold(0.0, f64::max);
-            let tp = db(a["truePeak"].as_f64().unwrap_or(0.0));
-            add("Levels", "Sample peak", per_ch("peak", "dBFS"), (db(peak) > -0.1).then_some(theme.selected));
+            let peak = ch.iter().map(|c| c.peak).fold(0.0, f64::max);
+            let tp = db(a.true_peak);
+            add("Levels", "Sample peak", per_ch(|c| c.peak, "dBFS"), (db(peak) > -0.1).then_some(theme.selected));
             add(
                 "Levels",
                 "True peak",
@@ -823,57 +812,55 @@ fn facts(ui: &mut egui::Ui, theme: &super::theme::Theme, v: &AudioView) {
                     None
                 },
             );
-            add("Levels", "RMS", per_ch("rms", "dBFS"), None);
-            let l = &v.levels.as_ref().unwrap().as_ref().unwrap()["loudness"];
-            if l.is_object() {
+            add("Levels", "RMS", per_ch(|c| c.rms, "dBFS"), None);
+            if let Some(l) = levels.loudness {
                 let lufs = |x: f64| if x < -70.0 { "below −70 LUFS".to_string() } else { fmt_db(x, "LUFS") };
                 add(
                     "Levels",
                     "Loudness",
-                    l["integrated"].as_f64().map_or("below −70 LUFS".into(), |x| format!("{} integrated", fmt_db(x, "LUFS"))),
+                    l.integrated.map_or("below −70 LUFS".into(), |x| format!("{} integrated", fmt_db(x, "LUFS"))),
                     None,
                 );
-                add("Levels", "Short-term max", l["shortTermMax"].as_f64().map(lufs).unwrap_or_default(), None);
-                add("Levels", "Momentary max", l["momentaryMax"].as_f64().map(lufs).unwrap_or_default(), None);
-                add("Levels", "Loudness range", l["range"].as_f64().map(|r| format!("{r:.1} LU")).unwrap_or_default(), None);
+                add("Levels", "Short-term max", l.short_term_max.map(lufs).unwrap_or_default(), None);
+                add("Levels", "Momentary max", l.momentary_max.map(lufs).unwrap_or_default(), None);
+                add("Levels", "Loudness range", l.range.map(|r| format!("{r:.1} LU")).unwrap_or_default(), None);
             } else {
                 add("Levels", "Loudness", "too short to measure (under 0.4 s)".into(), None);
             }
-            let rms = ch.iter().map(|c| f(c, "rms")).fold(0.0, f64::max);
+            let rms = ch.iter().map(|c| c.rms).fold(0.0, f64::max);
             if rms > 0.0 {
                 add("Levels", "Crest factor", format!("{:.1} dB", db(peak) - db(rms)), None);
             }
-            let dc = ch.iter().map(|c| f(c, "dc").abs()).fold(0.0, f64::max);
-            let pct = |c: &Value| format!("{:.2} %", f(c, "dc") * 100.0);
+            let dc = ch.iter().map(|c| c.dc.abs()).fold(0.0, f64::max);
+            let pct = |c: &ChannelStats| format!("{:.2} %", c.dc * 100.0);
             let dc_text = if dc < 0.001 {
                 "none".to_string()
             } else if ch.len() == 2 {
-                format!("L {} · R {}", pct(ch[0]), pct(ch[1]))
+                format!("L {} · R {}", pct(&ch[0]), pct(&ch[1]))
             } else {
-                pct(ch[0])
+                pct(&ch[0])
             };
             add("Levels", "DC offset", dc_text, (dc >= 0.01).then_some(theme.selected));
-            let clips: f64 = ch.iter().map(|c| f(c, "clips")).sum();
+            let clips: u64 = ch.iter().map(|c| c.clips).sum();
             add(
                 "Levels",
                 "Clipping",
-                if clips > 0.0 {
-                    format!("{} clipped run{} (3+ samples at full scale)", fmt::thousands(clips as u64), if clips > 1.0 { "s" } else { "" })
+                if clips > 0 {
+                    format!("{} clipped run{} (3+ samples at full scale)", fmt::thousands(clips), if clips > 1 { "s" } else { "" })
                 } else {
                     "none".into()
                 },
-                (clips > 0.0).then_some(theme.danger),
+                (clips > 0).then_some(theme.danger),
             );
-            let overs: f64 = ch.iter().map(|c| f(c, "overs")).sum();
-            if overs > 0.0 {
-                add("Levels", "Over 0 dBFS", format!("{} samples (float; clips when converted to fixed point)", fmt::thousands(overs as u64)), bad);
+            let overs: u64 = ch.iter().map(|c| c.overs).sum();
+            if overs > 0 {
+                add("Levels", "Over 0 dBFS", format!("{} samples (float; clips when converted to fixed point)", fmt::thousands(overs)), bad);
             }
-            let st = &a["stereo"];
-            if st.is_object() {
-                if st["identical"].as_bool().unwrap_or(false) {
+            if let Some(st) = &a.stereo {
+                if st.identical {
                     add("Levels", "Stereo", "L and R identical (mono content)".into(), warn);
-                } else if let Some(c) = st["correlation"].as_f64() {
-                    let bal = st["balance"].as_f64().unwrap_or(0.0);
+                } else if let Some(c) = st.correlation {
+                    let bal = st.balance.unwrap_or(0.0);
                     let side = if bal.abs() >= 0.1 {
                         format!(", {} {:.1} dB louder", if bal > 0.0 { "left" } else { "right" }, bal.abs())
                     } else {
@@ -888,8 +875,8 @@ fn facts(ui: &mut egui::Ui, theme: &super::theme::Theme, v: &AudioView) {
                 }
             }
             let ms = |t: f64| if t < 1.0 { format!("{} ms", (t * 1000.0).round()) } else { format!("{t:.2} s") };
-            let (lead, tail) = (a["lead"].as_f64().unwrap_or(0.0), a["tail"].as_f64().unwrap_or(0.0));
-            if a["silent"].as_bool().unwrap_or(false) {
+            let (lead, tail) = (a.lead, a.tail);
+            if a.silent {
                 add("Levels", "Silence", "the whole file is below −60 dBFS".into(), warn);
             } else if lead >= 0.001 || tail >= 0.001 {
                 let parts: Vec<String> = [(lead, "at the start"), (tail, "at the end")]
@@ -920,11 +907,11 @@ fn facts(ui: &mut egui::Ui, theme: &super::theme::Theme, v: &AudioView) {
 fn export_region(app: &mut App) {
     let Some(v) = app.audio.as_ref() else { return };
     let (Some((a, b)), Some(pcm)) = (v.region, v.pcm.clone()) else { return };
-    let null = Value::Null;
-    let m = v.info.as_ref().unwrap_or(&null);
-    let float = m["codec"].as_str().is_some_and(|c| c.contains("float"));
-    let lossless = m["lossless"].as_bool().unwrap_or(false);
-    let format = match m["bitDepth"].as_u64() {
+    let unknown = AudioInfo::default();
+    let m = v.info.as_ref().unwrap_or(&unknown);
+    let float = m.codec.contains("float");
+    let lossless = m.lossless;
+    let format = match m.bit_depth {
         Some(16) if lossless && !float => WavFormat::Int16,
         Some(24) if lossless && !float => WavFormat::Int24,
         _ => WavFormat::Float32,

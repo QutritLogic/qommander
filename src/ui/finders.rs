@@ -4,22 +4,16 @@
 //! Finding things: Find files (Alt+F7, search.rs), Go to file / folder (Ctrl+G / Alt+C, fuzzy.rs),
 //! popular folders (Alt+↓) and results panels (a tab that lists found paths).
 
+use super::widgets::start_cut;
 use super::dialogs::{Dialog, Item, ItemAction, Kind, Outcome};
 use super::{App, LoadOpts, fmt};
+use crate::search::{Hit, SearchDone, Batch};
 use crate::bus::Manager;
 use eframe::egui::{self, Key, RichText, text::LayoutJob};
-use serde_json::Value;
 
 /// Rows shown in Find files; all hits are kept for "Results to panel".
 const FIND_ROWS: usize = 10_000;
 const FUZZY_LIMIT: u32 = 200;
-
-pub struct Hit {
-    pub path: String,
-    pub is_dir: bool,
-    pub size: u64,
-    pub mtime: i64,
-}
 
 pub struct Find {
     root: String,
@@ -34,6 +28,9 @@ pub struct Find {
     first: bool,
     /// Results came in since the last frame: keep the current row in view.
     scroll: bool,
+    /// The widths the Size and Modified columns need, and how many results they were taken
+    /// from: each is measured once, not on every frame.
+    widths: (usize, f32, f32),
 }
 
 pub struct Fuzzy {
@@ -52,6 +49,10 @@ pub struct Fuzzy {
     marked: Vec<String>,
     first: bool,
     last_ask: Option<std::time::Instant>,
+    /// A query is being answered, on another thread.
+    asking: bool,
+    /// Enter, Ctrl+Enter and Alt+Enter pressed before the matches for what is typed had come.
+    held: Option<(bool, bool, bool)>,
     boosts: Vec<(String, f64)>,
 }
 
@@ -98,44 +99,38 @@ pub fn find_dialog(app: &mut App) {
         status: String::new(),
         first: true,
         scroll: false,
+        widths: Default::default(),
     };
     app.dialogs.push(Dialog { title: "Find files".into(), kind: Kind::Find(Box::new(f)) });
 }
 
-/// Search events go to the Find files dialog that started the search.
-pub fn search_event(app: &mut App, name: &str, p: &Value) {
-    let id = p["id"].as_u64();
-    for d in &mut app.dialogs {
-        let Kind::Find(f) = &mut d.kind else { continue };
-        if f.running != id {
-            continue;
-        }
-        if name == "search-result" {
-            for h in p["hits"].as_array().into_iter().flatten() {
-                f.hits.push(Hit {
-                    path: h["path"].as_str().unwrap_or_default().into(),
-                    is_dir: h["isDir"].as_bool().unwrap_or(false),
-                    size: h["size"].as_u64().unwrap_or(0),
-                    mtime: h["mtime"].as_i64().unwrap_or(0),
-                });
-            }
-            let more = if f.hits.len() > FIND_ROWS { format!(" (the first {} shown)", fmt::thousands(FIND_ROWS as u64)) } else { String::new() };
-            if let Some(cur) = p["current"].as_str().filter(|c| !c.is_empty()) {
-                f.status = format!(
-                    "Found {}{more} · scanned {} · {}",
-                    fmt::thousands(f.hits.len() as u64),
-                    fmt::thousands(p["scanned"].as_u64().unwrap_or(0)),
-                    fmt::tilde(cur)
-                );
-            }
-            f.scroll = true;
-        } else {
-            f.running = None;
-            let found = p["found"].as_u64().unwrap_or(0);
-            let stopped = p["cancelled"].as_bool().unwrap_or(false);
-            f.status = format!("{} — {} found", if stopped { "Stopped" } else { "Done" }, fmt::thousands(found));
-        }
+/// The Find files dialog that started search `id`.
+fn searching(app: &mut App, id: u64) -> Option<&mut Find> {
+    app.dialogs.iter_mut().find_map(|d| match &mut d.kind {
+        Kind::Find(f) if f.running == Some(id) => Some(&mut **f),
+        _ => None,
+    })
+}
+
+pub fn search_result(app: &mut App, batch: Batch) {
+    let Some(f) = searching(app, batch.id) else { return };
+    f.hits.extend(batch.hits);
+    if !batch.current.is_empty() {
+        let more = if f.hits.len() > FIND_ROWS { format!(" (the first {} shown)", fmt::thousands(FIND_ROWS as u64)) } else { String::new() };
+        f.status = format!(
+            "Found {}{more} · scanned {} · {}",
+            fmt::thousands(f.hits.len() as u64),
+            fmt::thousands(batch.scanned),
+            fmt::tilde(&batch.current)
+        );
     }
+    f.scroll = true;
+}
+
+pub fn search_done(app: &mut App, done: SearchDone) {
+    let Some(f) = searching(app, done.id) else { return };
+    f.running = None;
+    f.status = format!("{} — {} found", if done.cancelled { "Stopped" } else { "Done" }, fmt::thousands(done.found));
 }
 
 fn start_search(app: &mut App, f: &mut Find) {
@@ -145,6 +140,7 @@ fn start_search(app: &mut App, f: &mut Find) {
     app.settings.search = f.pattern.clone();
     app.save_soon();
     f.hits.clear();
+    f.widths = Default::default();
     f.cur = 0;
     f.status = "Searching…".into();
     let jobs = app.handle.state::<crate::jobs::Jobs>();
@@ -203,14 +199,17 @@ pub fn draw_find(app: &mut App, ui: &mut egui::Ui, f: &mut Find) -> Outcome {
     let row_h = 22.0;
     let font = egui::FontId::proportional(13.0);
     let measure = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme.text).size().x;
-    let mut size_w = measure("Size");
-    let mut date_w = measure("Modified");
-    for h in f.hits.iter().take(shown) {
+    let (measured, mut size_w, mut date_w) = f.widths;
+    if measured == 0 {
+        (size_w, date_w) = (measure("Size"), measure("Modified"));
+    }
+    for h in &f.hits[measured.min(shown)..shown] {
         if !h.is_dir {
             size_w = size_w.max(measure(&fmt::size(h.size)));
         }
         date_w = date_w.max(measure(&fmt::date(h.mtime)));
     }
+    f.widths = (shown, size_w, date_w);
     let (size_w, date_w) = (size_w + 16.0, date_w + 16.0);
     ui.add_space(-2.0);
     let table_h = (ui.available_height() - 17.0 - 8.0 - 10.0 - 28.0).max(120.0);
@@ -246,7 +245,7 @@ pub fn draw_find(app: &mut App, ui: &mut egui::Ui, f: &mut Find) -> Outcome {
             let (px, sx, dx) = cols(rect);
             let p = ui.painter_at(rect);
             let name = format!("{}{}", h.path, if h.is_dir { "/" } else { "" });
-            let g = start_ellipsis(ui, &name, font.clone(), theme.text, sx - px - 16.0);
+            let g = start_cut(ui, &name, font.clone(), theme.text, sx - px - 16.0);
             p.galley(egui::pos2(px + 8.0, rect.center().y - g.size().y / 2.0), g, theme.text);
             if !h.is_dir {
                 p.text(egui::pos2(sx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::size(h.size), font.clone(), theme.text);
@@ -436,6 +435,8 @@ pub fn fuzzy_dialog(app: &mut App, dirs: bool) {
         marked: Vec::new(),
         first: true,
         last_ask: None,
+        asking: false,
+        held: None,
         boosts,
     };
     open_fuzzy(app, &mut f);
@@ -454,27 +455,50 @@ fn open_fuzzy(app: &mut App, f: &mut Fuzzy) {
     f.hits.clear();
     f.shown_query = None;
     f.last_ask = None;
+    f.asking = false;
+    f.held = None;
     f.scanning = true;
 }
 
+/// Asks for the matches of what is typed, on another thread: ranking a few hundred thousand
+/// names takes long enough to be felt. One question at a time; the next follows the answer.
 fn ask_fuzzy(app: &App, f: &mut Fuzzy) {
     let Some(id) = f.id else { return };
     let changed = f.shown_query.as_deref() != Some(&f.query);
     let due = f.last_ask.is_none_or(|t| t.elapsed().as_millis() >= 150);
-    if !changed && !(f.scanning && due) {
+    if f.asking || (!changed && !(f.scanning && due)) {
         return;
     }
-    let keep = (!changed).then(|| f.hits.get(f.cur).map(|h| h.path.clone())).flatten();
-    if let Ok(p) = crate::fuzzy::fuzzy_query(app.handle.state::<crate::fuzzy::Fuzzy>(), id, f.query.clone(), FUZZY_LIMIT) {
-        f.hits = p.hits;
-        f.matched = p.matched;
-        f.total = p.total;
-        f.scanning = p.scanning;
-        f.capped = p.capped;
-        f.cur = keep.and_then(|k| f.hits.iter().position(|h| h.path == k)).unwrap_or(0);
-        f.shown_query = Some(f.query.clone());
-        f.last_ask = Some(std::time::Instant::now());
-    }
+    f.asking = true;
+    let (handle, query) = (app.handle.clone(), f.query.clone());
+    app.spawn(
+        move || {
+            let page = crate::fuzzy::fuzzy_query(handle.state::<crate::fuzzy::Fuzzy>(), id, query.clone(), FUZZY_LIMIT);
+            (query, page)
+        },
+        move |app, (query, page)| {
+            let f = app.dialogs.iter_mut().find_map(|d| match &mut d.kind {
+                Kind::Fuzzy(f) if f.id == Some(id) => Some(f),
+                _ => None,
+            });
+            let Some(f) = f else { return };
+            f.asking = false;
+            let Ok(p) = page else {
+                f.id = None;
+                return;
+            };
+            // The same question again, as names come in: the cursor stays on its file.
+            let keep = (f.shown_query.as_ref() == Some(&query)).then(|| f.hits.get(f.cur).map(|h| h.path.clone())).flatten();
+            f.hits = p.hits;
+            f.matched = p.matched;
+            f.total = p.total;
+            f.scanning = p.scanning;
+            f.capped = p.capped;
+            f.cur = keep.and_then(|k| f.hits.iter().position(|h| h.path == k)).unwrap_or(0);
+            f.shown_query = Some(query);
+            f.last_ask = Some(std::time::Instant::now());
+        },
+    );
 }
 
 /// `text` with the matched characters bold and the folder part dimmed.
@@ -551,6 +575,16 @@ pub fn draw_fuzzy(app: &mut App, ui: &mut egui::Ui, f: &mut Fuzzy) -> Outcome {
             i.key_pressed(Key::Enter) && i.modifiers.ctrl,
         )
     });
+    // Enter typed faster than the names are matched acts once the matches are those of what
+    // was typed, not on those shown a moment before.
+    let (enter, alt_enter, ctrl_enter) = if f.id.is_some() && f.shown_query.as_deref() != Some(&f.query) {
+        if enter || alt_enter || ctrl_enter {
+            f.held = Some((enter, alt_enter, ctrl_enter));
+        }
+        (false, false, false)
+    } else {
+        f.held.take().unwrap_or((enter, alt_enter, ctrl_enter))
+    };
     let n = f.hits.len();
     let step: isize = if down {
         1
@@ -661,30 +695,50 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "builds a real App: see ui/apptests.rs"]
+    fn app_enter_waits_for_the_matches_of_what_was_typed() {
+        use crate::ui::apptests::{Dir, app, pump, text};
+        use crate::ui::dialogs;
+        let ctx = egui::Context::default();
+        let dir = Dir::new("fuzzy");
+        dir.file("aaa.txt", "x");
+        dir.file("zebra.txt", "x");
+        let mut a = app(&ctx);
+        a.active = 0;
+        a.load_dir(0, text(&dir.0), LoadOpts::default());
+        pump(&mut a);
+        fuzzy_dialog(&mut a, false);
+        let frame = |a: &mut App, key: Option<Key>| {
+            let events = key.into_iter().map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }).collect();
+            let mut cmds = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| dialogs::draw(a, &ui.ctx().clone(), &mut cmds));
+            out.textures_delta.clear();
+        };
+        // The matches for nothing typed: aaa.txt first.
+        for _ in 0..3 {
+            frame(&mut a, None);
+            pump(&mut a);
+        }
+        // Typed and Enter at once: the matches shown are still the old ones.
+        for d in &mut a.dialogs {
+            if let Kind::Fuzzy(f) = &mut d.kind {
+                f.query = "zeb".into();
+            }
+        }
+        frame(&mut a, Some(Key::Enter));
+        assert_eq!(a.dialogs.len(), 1, "waits");
+        pump(&mut a);
+        frame(&mut a, None);
+        pump(&mut a);
+        assert!(a.dialogs.is_empty());
+        let t = a.tab();
+        assert_eq!(t.rows().nth(t.cursor).map(|r| r.name.as_str()), Some("zebra.txt"));
+    }
+
+    #[test]
     fn common_folder() {
         assert_eq!(common_dir(&["/a/b/c.txt".into(), "/a/b/d/e.txt".into()]), "/a/b");
         assert_eq!(common_dir(&["/a/x".into(), "/b/y".into()]), "/");
         assert_eq!(common_dir(&["/a/b/c.txt".into()]), "/a/b");
     }
-}
-
-/// `text` in one line; when it is too wide, its start gives way to "…" (a path keeps its name).
-fn start_ellipsis(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
-    let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
-    if g.size().x <= width {
-        return g;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi) = (0, chars.len());
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let t: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
-        if ui.painter().layout_no_wrap(t, font.clone(), color).size().x <= width {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    let t: String = std::iter::once('…').chain(chars[lo..].iter().copied()).collect();
-    ui.painter().layout_no_wrap(t, font, color)
 }

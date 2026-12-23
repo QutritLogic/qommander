@@ -11,7 +11,7 @@ use super::music::{Hold, meters};
 use super::theme::{Theme, mix};
 use super::{App, LoadOpts, fmt};
 use crate::bus::Manager;
-use crate::recorder::{self as engine, Done, Source};
+use crate::recorder::{self as engine, Done, Meter, Source};
 use eframe::egui::{self, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
 use serde_json::Value;
 use std::time::Instant;
@@ -26,32 +26,6 @@ pub enum Mode {
     Idle,
     Recording,
     Paused,
-}
-
-/// A `rec-meter` event.
-#[derive(serde::Deserialize, Default, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Meter {
-    session: u64,
-    #[serde(default)]
-    peak: Vec<f32>,
-    #[serde(default)]
-    wave: Vec<Vec<f32>>,
-    #[serde(default)]
-    bands: Vec<f32>,
-    momentary: Option<f64>,
-    short_term: Option<f64>,
-    integrated: Option<f64>,
-    #[serde(default)]
-    mode: String,
-    #[serde(default)]
-    frames: u64,
-    #[serde(default)]
-    overs: u64,
-    #[serde(default)]
-    rate: u32,
-    path: Option<String>,
-    error: Option<String>,
 }
 
 #[derive(Default)]
@@ -114,10 +88,8 @@ fn into(app: &App) -> Option<usize> {
 }
 
 fn default_name() -> String {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are to live locals; localtime_r only writes `tm`.
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let tm = crate::fsops::local_time(t).unwrap_or(unsafe { std::mem::zeroed() });
     format!("Recording {:04}-{:02}-{:02} {:02}.{:02}.{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
@@ -350,49 +322,45 @@ pub fn quit(app: &mut App) {
     stop(app);
 }
 
-pub fn event(app: &mut App, name: &str, p: &Value) {
-    match name {
-        "rec-meter" => {
-            let Ok(m) = serde_json::from_value::<Meter>(p.clone()) else { return };
-            if m.session != app.rec.session || pane(app).is_none() {
-                return;
-            }
-            // A recording that stopped by itself (a full disk): say why.
-            if let Some(e) = &m.error {
-                app.error(e.clone());
-                app.rec.mode = Mode::Idle;
-            }
-            if m.mode == "idle" && app.rec.mode != Mode::Idle {
-                app.rec.mode = Mode::Idle;
-            }
-            let r = &mut app.rec;
-            if let Some(path) = &m.path {
-                r.file.clone_from(path);
-            }
-            let cols = m.wave.first().map_or(0, |w| w.len() / 2);
-            for k in 0..cols {
-                for (c, w) in m.wave.iter().enumerate().take(r.wave.len()) {
-                    r.wave[c][r.head * 2] = w[k * 2];
-                    r.wave[c][r.head * 2 + 1] = w[k * 2 + 1];
-                }
-                r.marks[r.head] = m.mode == "recording";
-                r.head = (r.head + 1) % COLS;
-            }
-            r.meter = Some(m);
-        }
-        "rec-ended" => {
-            if p["session"].as_u64() != Some(app.rec.session) || app.rec.session == 0 {
-                return;
-            }
-            app.rec.mode = Mode::Idle;
-            app.rec.session = 0;
-            if let Ok(Some(done)) = serde_json::from_value::<Option<Done>>(p["done"].clone()) {
-                saved(app, &done, true);
-            }
-            app.rec.status = "The sound device stopped: choose a source to listen again".into();
-        }
-        _ => {}
+pub fn meter(app: &mut App, m: Meter) {
+    if m.session != app.rec.session || pane(app).is_none() {
+        return;
     }
+    // A recording that stopped by itself (a full disk): say why.
+    if let Some(e) = &m.error {
+        app.error(e.clone());
+        app.rec.mode = Mode::Idle;
+    }
+    if m.mode == "idle" && app.rec.mode != Mode::Idle {
+        app.rec.mode = Mode::Idle;
+    }
+    let r = &mut app.rec;
+    if let Some(path) = &m.path {
+        r.file.clone_from(path);
+    }
+    let cols = m.wave.first().map_or(0, |w| w.len() / 2);
+    for k in 0..cols {
+        for (c, w) in m.wave.iter().enumerate().take(r.wave.len()) {
+            r.wave[c][r.head * 2] = w[k * 2];
+            r.wave[c][r.head * 2 + 1] = w[k * 2 + 1];
+        }
+        r.marks[r.head] = m.mode == "recording";
+        r.head = (r.head + 1) % COLS;
+    }
+    r.meter = Some(m);
+}
+
+/// The sound device went away, or the recorder was closed.
+pub fn ended(app: &mut App, session: u64, done: Option<Done>) {
+    if session != app.rec.session || app.rec.session == 0 {
+        return;
+    }
+    app.rec.mode = Mode::Idle;
+    app.rec.session = 0;
+    if let Some(done) = done {
+        saved(app, &done, true);
+    }
+    app.rec.status = "The sound device stopped: choose a source to listen again".into();
 }
 
 // ── drawing ────────────────────────────────────────────────────────────

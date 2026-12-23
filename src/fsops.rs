@@ -15,6 +15,36 @@ pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Decodes %XX escapes, as in URLs and GTK's bookmarks. The bytes need not be UTF-8: a file
+/// name needn't.
+pub fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The local date and time of `secs` since the epoch.
+pub fn local_time(secs: i64) -> Option<libc::tm> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let t = secs as libc::time_t;
+    // SAFETY: both pointers are to live locals; localtime_r only writes `tm`.
+    (!unsafe { libc::localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+}
+
 /// Expands `~` and lexically normalises `.`/`..` without resolving symlinks,
 /// so navigating into a symlinked directory and back up behaves as expected.
 pub fn expand(path: &str) -> PathBuf {
@@ -100,15 +130,8 @@ fn list_remote(c: &crate::sftp::Conn, dir: &str, show_hidden: bool) -> std::io::
     Ok(Listing { path: c.site().url(dir), free: c.free_space(dir), entries, archive: None, web_only: Vec::new() })
 }
 
-/// How many entries a slow listing has read so far, for the panel's "Reading…" card.
-#[derive(Serialize, Clone)]
-struct ListProgress {
-    token: u64,
-    count: u64,
-}
-
 /// Lists a folder. With a `token`, a listing that takes a while (a network drive, a huge
-/// folder) reports its count as `list-progress` events, a few times a second.
+/// folder) reports its count (`Event::ListProgress`) a few times a second.
 pub fn list_dir(app: crate::bus::AppHandle, path: String, show_hidden: bool, token: Option<u64>) -> Result<Listing, String> {
     if let Some(dir) = crate::proton::parse(&path) {
         let (entries, web_only) = crate::proton::entries(&dir, show_hidden).map_err(err)?;
@@ -134,8 +157,8 @@ pub fn list_dir(app: crate::bus::AppHandle, path: String, show_hidden: bool, tok
         if let Some(token) = token
             && last.elapsed() >= std::time::Duration::from_millis(200)
         {
-            use crate::bus::Emitter;
-            let _ = app.emit("list-progress", ListProgress { token, count });
+            use crate::bus::Event;
+            app.send(Event::ListProgress { token, count });
             last = std::time::Instant::now();
         }
         let name = item.file_name().to_string_lossy().into_owned();

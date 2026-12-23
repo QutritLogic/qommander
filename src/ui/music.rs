@@ -12,6 +12,9 @@
 
 use super::theme::Theme;
 use super::{App, fmt};
+use crate::audioinfo::AudioInfo;
+use crate::mpris::{Ask, Status, TrackNow, Update};
+use crate::recorder::Levels;
 use crate::bus::Manager;
 use crate::music::Track;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
@@ -36,19 +39,6 @@ pub fn is_playlist(name: &str) -> bool {
 pub struct QTrack {
     id: u64,
     t: Track,
-}
-
-/// The levels of what plays, from player.rs.
-#[derive(serde::Deserialize, Default, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Meter {
-    #[serde(default)]
-    peak: Vec<f32>,
-    #[serde(default)]
-    bands: Vec<f32>,
-    momentary: Option<f64>,
-    short_term: Option<f64>,
-    integrated: Option<f64>,
 }
 
 /// The level meters' peak hold.
@@ -79,19 +69,19 @@ pub struct Music {
     pub full: bool,
     /// While the seek bar is dragged: where it is (0..1).
     seeking: Option<f32>,
-    meter: Option<(Meter, Instant)>,
+    meter: Option<(Levels, Instant)>,
     bands: super::analyzer::Bands,
     hold: Hold,
     /// The cover of a track: its path and the picture (None: it has none, or not read yet).
     cover: Option<(String, Option<egui::TextureHandle>)>,
     /// The details of the current track (audio_info), for the panel under the queue.
-    info: Option<(String, Option<Value>)>,
+    info: Option<(String, Option<AudioInfo>)>,
     /// Scroll the queue to the playing track at the next drawing.
     scroll_now: bool,
     /// A drag in the queue: the tracks moving, where it started, whether it moves yet, the drop place.
     drag: Option<(Vec<u64>, f32, bool, usize)>,
-    /// What MPRIS was last told.
-    mpris_sent: String,
+    /// The last update, without its position: the next one is sent if it differs.
+    mpris_sent: Option<Update>,
     /// Saving: what was written of the queue, and when to write next.
     saved_sig: (u64, usize),
     save_at: Option<Instant>,
@@ -498,12 +488,16 @@ fn save_playlist(app: &mut App) {
 
 // ── events from the player and the desktop ─────────────────────────────
 
-pub fn event(app: &mut App, name: &str, p: &Value) {
-    let session = p["session"].as_u64().unwrap_or(0);
-    let path = p["path"].as_str().unwrap_or_default();
+pub fn event(app: &mut App, e: crate::player::Event) {
+    use crate::player::What;
+    let crate::player::Event { session, path, what } = e;
+    let path = path.as_str();
     let cur_is = |app: &App| app.music.cur().is_some_and(|t| t.path == path);
-    match name {
-        "player-track" if session == app.music.session => {
+    if session != app.music.session {
+        return;
+    }
+    match what {
+        What::Track { duration_ms: d } => {
             // The engine went on to the next track by itself (or started the one asked for),
             // looked up from the current track on, so a queue reordered just then still finds it.
             if !cur_is(app) {
@@ -519,7 +513,6 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
                     m.scroll_now = true;
                 }
             }
-            let d = p["durationMs"].as_u64().unwrap_or(0);
             let m = &mut app.music;
             if let Some(q) = m.queue.get_mut(m.index).filter(|q| q.t.path == path && d > 0) {
                 q.t.duration_ms = d;
@@ -528,29 +521,28 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
             sync_next(app);
             save(app);
         }
-        "player-position" if session == app.music.session && cur_is(app) => {
-            let ms = p["ms"].as_u64().unwrap_or(0);
+        What::Position { ms, paused } if cur_is(app) => {
             app.music.ms = ms;
             // Now and then, so quitting mid-song continues from about there.
             let s = ms / 1000;
-            if !p["paused"].as_bool().unwrap_or(false) && s.is_multiple_of(15) && s != app.music.saved_second {
+            if !paused && s.is_multiple_of(15) && s != app.music.saved_second {
                 app.music.saved_second = s;
                 save(app);
             }
         }
-        "player-ended" if session == app.music.session => {
+        What::Ended => {
             let m = &mut app.music;
             (m.loaded, m.paused, m.ms) = (false, true, 0);
             save(app);
         }
-        "player-error" if session == app.music.session => {
+        What::Error(error) => {
             let m = &app.music;
             let i = [m.index, m.index + 1]
                 .into_iter()
                 .find(|&k| m.queue.get(k).is_some_and(|q| q.t.path == path))
                 .or_else(|| m.queue.iter().position(|q| q.t.path == path));
             let title = i.and_then(|i| m.queue.get(i)).map_or_else(|| fmt::base_name(path).to_string(), |q| q.t.title.clone());
-            app.error(format!("{title}: {}", p["error"].as_str().unwrap_or("can't play")));
+            app.error(format!("{title}: {error}"));
             // A few unplayable files are skipped; a whole queue of them stops.
             app.music.failures += 1;
             match i {
@@ -561,45 +553,46 @@ pub fn event(app: &mut App, name: &str, p: &Value) {
                 }
             }
         }
-        "player-meter" if session == app.music.session && cur_is(app) => {
-            if let Ok(m) = serde_json::from_value::<Meter>(p.clone()) {
-                app.music.meter = Some((m, Instant::now()));
-            }
-        }
+        What::Meter(levels) if cur_is(app) => app.music.meter = Some((levels, Instant::now())),
+        What::Position { .. } | What::Meter(_) => {}
+    }
+}
+
+/// What the desktop's media controls ask.
+pub fn desktop(app: &mut App, ask: Ask) {
+    match ask {
         // While the quick view plays a sample, the desktop shows that and its buttons stop it.
-        "mpris" if super::audio::now_playing(app).is_some() => {
-            if matches!(p["action"].as_str(), Some("pause" | "playPause" | "stop")) {
+        ask if super::audio::now_playing(app).is_some() => {
+            if matches!(ask, Ask::Pause | Ask::PlayPause | Ask::Stop) {
                 super::audio::toggle_play(app);
             }
         }
-        "mpris" => {
+        ask => {
             let d = app.music.cur().map_or(0, |t| t.duration_ms);
-            match p["action"].as_str().unwrap_or_default() {
-                "play" if app.music.loaded => set_paused(app, false),
-                "play" | "playPause" => toggle(app),
-                "pause" => set_paused(app, true),
+            match ask {
+                Ask::Play if app.music.loaded => set_paused(app, false),
+                Ask::Play | Ask::PlayPause => toggle(app),
+                Ask::Pause => set_paused(app, true),
                 // Stop: paused at the start (the queue stays, as with the music bar).
-                "stop" => {
+                Ask::Stop => {
                     set_paused(app, true);
                     seek(app, 0);
                 }
-                "next" => next(app),
-                "previous" => prev(app),
-                "seek" => {
-                    let to = app.music.pos() as i64 + p["offsetMs"].as_i64().unwrap_or(0);
+                Ask::Next => next(app),
+                Ask::Previous => prev(app),
+                Ask::Seek { offset_ms } => {
+                    let to = app.music.pos() as i64 + offset_ms;
                     // Past the end goes to the next track, as the spec says.
                     if d > 0 && to >= d as i64 { next(app) } else { seek(app, to.max(0) as u64) }
                 }
-                "setPosition" => seek(app, p["ms"].as_u64().unwrap_or(0)),
-                "volume" => {
-                    let v = p["volume"].as_f64().unwrap_or(0.8).clamp(0.0, 1.0);
+                Ask::SetPosition { ms } => seek(app, ms),
+                Ask::Volume { volume } => {
+                    let v = volume.clamp(0.0, 1.0);
                     set_setting(app, "musicVolume", v);
                     crate::player::player_volume(player(app), v as f32);
                 }
-                _ => {}
             }
         }
-        _ => {}
     }
 }
 
@@ -609,50 +602,64 @@ pub fn sync_mpris(app: &mut App, seeked: bool) {
     // and no next or previous; the paused music comes back when it stops.
     if let Some((path, at, len)) = super::audio::now_playing(app) {
         let title = path.rsplit('/').next().unwrap_or(&path).to_string();
-        let update = json!({
-            "status": "playing", "volume": volume(app), "canNext": false, "canPrev": false, "canSeek": false,
-            "track": {"index": usize::MAX, "path": path, "title": title, "artist": "Quick view", "album": "", "track": null,
-                      "durationMs": (len * 1000.0) as u64, "cover": false},
-        });
-        let sig = update.to_string();
-        if sig != app.music.mpris_sent {
-            let mut full = update;
-            full["ms"] = json!((at * 1000.0) as u64);
-            full["seeked"] = json!(true);
-            app.music.mpris_sent = sig;
-            if let Ok(u) = serde_json::from_value::<crate::mpris::Update>(full) {
-                crate::mpris::mpris_update(app.handle.state::<crate::mpris::Mpris>(), u);
-            }
+        let track = TrackNow {
+            index: usize::MAX,
+            path,
+            title,
+            artist: "Quick view".into(),
+            album: String::new(),
+            track: None,
+            duration_ms: (len * 1000.0) as u64,
+            cover: false,
+            art: None,
+        };
+        let status = Status::Playing;
+        let update = Update { status, track: Some(track), volume: volume(app).into(), can_next: false, can_prev: false, can_seek: false, ms: 0, seeked: false };
+        if app.music.mpris_sent.as_ref() != Some(&update) {
+            tell_desktop(app, update, (at * 1000.0) as u64, true);
         }
         return;
     }
     let m = &app.music;
     let t = m.cur();
     let status = if m.queue.is_empty() {
-        "stopped"
+        Status::Stopped
     } else if m.playing() {
-        "playing"
+        Status::Playing
     } else {
-        "paused"
+        Status::Paused
     };
-    let track = t.map(|t| {
-        json!({"index": m.index, "path": t.path, "title": t.title, "artist": t.artist, "album": t.album, "track": t.track, "durationMs": t.duration_ms, "cover": t.cover})
+    let track = t.map(|t| TrackNow {
+        index: m.index,
+        path: t.path.clone(),
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        album: t.album.clone(),
+        track: t.track,
+        duration_ms: t.duration_ms,
+        cover: t.cover,
+        art: None,
     });
-    let update = json!({
-        "status": status, "track": track, "volume": volume(app),
-        "canNext": m.index + 1 < m.queue.len(), "canPrev": !m.queue.is_empty(), "canSeek": t.is_some_and(|t| t.duration_ms > 0),
-    });
-    let sig = update.to_string();
-    if sig == m.mpris_sent && !seeked {
+    let update = Update {
+        status,
+        track,
+        volume: volume(app).into(),
+        can_next: m.index + 1 < m.queue.len(),
+        can_prev: !m.queue.is_empty(),
+        can_seek: t.is_some_and(|t| t.duration_ms > 0),
+        ms: 0,
+        seeked: false,
+    };
+    if m.mpris_sent.as_ref() == Some(&update) && !seeked {
         return;
     }
-    let mut full = update;
-    full["ms"] = json!(m.pos());
-    full["seeked"] = json!(seeked);
-    app.music.mpris_sent = sig;
-    if let Ok(u) = serde_json::from_value::<crate::mpris::Update>(full) {
-        crate::mpris::mpris_update(app.handle.state::<crate::mpris::Mpris>(), u);
-    }
+    let ms = m.pos();
+    tell_desktop(app, update, ms, seeked);
+}
+
+fn tell_desktop(app: &mut App, update: Update, ms: u64, seeked: bool) {
+    app.music.mpris_sent = Some(update.clone());
+    crate::mpris::mpris_update(app.handle.state::<crate::mpris::Mpris>(), Update { ms, seeked, ..update });
 }
 
 // ── saving the queue ───────────────────────────────────────────────────
@@ -1471,7 +1478,7 @@ fn details(app: &mut App, ui: &mut egui::Ui, r: Rect, theme: &Theme) {
         app.music.info = Some((t.path.clone(), None));
         let path = t.path.clone();
         app.spawn(
-            move || crate::audioinfo::audio_info(path).ok().and_then(|i| serde_json::to_value(i).ok()),
+            move || crate::audioinfo::audio_info(path).ok(),
             move |app, info| {
                 if let Some(i) = app.music.info.as_mut().filter(|i| i.0 == t.path) {
                     i.1 = info;
@@ -1507,14 +1514,12 @@ fn details(app: &mut App, ui: &mut egui::Ui, r: Rect, theme: &Theme) {
     p.galley(pos2(ix, y - g.size().y.max(17.0)), g, theme.muted);
     let info = app.music.info.as_ref().and_then(|i| i.1.clone());
     if let Some(info) = info {
-        let s = |k: &str| info[k].as_str().unwrap_or_default().to_string();
-        let n = |k: &str| info[k].as_u64().unwrap_or(0);
-        let (container, codec) = (s("container"), s("codec"));
+        let (container, codec) = (info.container.clone(), info.codec.clone());
         let khz = |r: u64| {
             let k = r as f64 / 1000.0;
             if (k - k.round()).abs() < 0.05 { format!("{} kHz", k.round()) } else { format!("{k:.1} kHz") }
         };
-        let ch = match n("channels") {
+        let ch = match info.channels.unwrap_or(0) {
             0 => String::new(),
             1 => "mono".into(),
             2 => "stereo".into(),
@@ -1522,12 +1527,12 @@ fn details(app: &mut App, ui: &mut egui::Ui, r: Rect, theme: &Theme) {
         };
         let tech: Vec<String> = [
             if !codec.is_empty() && codec != container { format!("{container} · {codec}") } else { container },
-            if info["lossless"].as_bool().unwrap_or(false) { "lossless".into() } else { String::new() },
-            if n("bitDepth") > 0 { format!("{}-bit", n("bitDepth")) } else { String::new() },
-            if n("sampleRate") > 0 { khz(n("sampleRate")) } else { String::new() },
+            if info.lossless { "lossless".into() } else { String::new() },
+            info.bit_depth.map(|b| format!("{b}-bit")).unwrap_or_default(),
+            info.sample_rate.map(|r| khz(r.into())).unwrap_or_default(),
             ch,
-            if n("bitrate") > 0 { format!("{} kbps", fmt::thousands(n("bitrate"))) } else { String::new() },
-            if n("durationMs") > 0 { dur(n("durationMs")) } else { String::new() },
+            info.bitrate.map(|b| format!("{} kbps", fmt::thousands(b.into()))).unwrap_or_default(),
+            if info.duration_ms > 0 { dur(info.duration_ms) } else { String::new() },
         ]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -1537,18 +1542,17 @@ fn details(app: &mut App, ui: &mut egui::Ui, r: Rect, theme: &Theme) {
         p.galley(pos2(ix, y), g, theme.accent);
         y += 17.0 + 6.0;
         // The tags: label and value in two columns, grouped.
-        let rows = info["rows"].as_array().cloned().unwrap_or_default();
+        let rows = info.rows;
         let f12 = FontId::proportional(12.0);
         let lw =
-            rows.iter().map(|r| p.layout_no_wrap(r[1].as_str().unwrap_or_default().into(), f12.clone(), theme.muted).size().x).fold(0.0, f32::max);
+            rows.iter().map(|r| p.layout_no_wrap(r.1.clone(), f12.clone(), theme.muted).size().x).fold(0.0, f32::max);
         let mut group = String::new();
-        for row in rows {
+        for (g0, label, v) in &rows {
             if y + 17.0 > top.max.y {
                 break;
             }
-            let g0 = row[0].as_str().unwrap_or_default();
-            if g0 != group {
-                group = g0.to_string();
+            if *g0 != group {
+                group.clone_from(g0);
                 y += 6.0;
                 let mut job = egui::text::LayoutJob::default();
                 job.append(
@@ -1568,8 +1572,7 @@ fn details(app: &mut App, ui: &mut egui::Ui, r: Rect, theme: &Theme) {
                     break;
                 }
             }
-            p.text(pos2(ix, y), Align2::LEFT_TOP, row[1].as_str().unwrap_or_default(), f12.clone(), theme.muted);
-            let v = row[2].as_str().unwrap_or_default();
+            p.text(pos2(ix, y), Align2::LEFT_TOP, label, f12.clone(), theme.muted);
             let g = super::list::galley(ui, v, f12.clone(), theme.text, (iw - lw - 12.0).max(10.0));
             p.galley(pos2(ix + lw + 12.0, y), g, theme.text);
             y += 17.0;

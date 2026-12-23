@@ -3660,6 +3660,7 @@ dependencies = [
  "eframe",
  "egui",
  "flate2",
+ "futures-util",
  "globset",
  "ignore",
  "image",

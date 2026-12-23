@@ -142,10 +142,6 @@ impl Clip {
         true
     }
 
-    pub fn playing(&self) -> bool {
-        self.position().is_some()
-    }
-
     /// What plays now, to restart it changed (loop on or off).
     pub fn span(&self) -> Option<Span> {
         self.now.lock().unwrap().as_ref().map(|p| p.span)

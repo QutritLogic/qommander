@@ -7,7 +7,7 @@
 //! (Opus) are decoded by the page and their samples sent here instead.
 
 use crate::fsops::{err, expand};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::fs::File;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +26,7 @@ pub struct Pcm {
     pub bits: u32,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loudness {
     pub integrated: Option<f64>,
     pub range: Option<f64>,
@@ -35,7 +34,7 @@ pub struct Loudness {
     pub short_term_max: Option<f64>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct ChannelStats {
     pub peak: f64,
     pub rms: f64,
@@ -46,7 +45,7 @@ pub struct ChannelStats {
     pub overs: u64,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Stereo {
     /// +1 mono-like, 0 wide, −1 out of phase.
     pub correlation: Option<f64>,
@@ -55,8 +54,7 @@ pub struct Stereo {
     pub identical: bool,
 }
 
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct Analysis {
     pub channels: Vec<ChannelStats>,
     pub true_peak: f64,
@@ -70,18 +68,15 @@ pub struct Analysis {
 }
 
 /// Minimum, maximum and RMS per column of a waveform picture.
-#[derive(Serialize, Debug)]
+#[derive(Debug)]
 pub struct Lane {
     pub min: Vec<f32>,
     pub max: Vec<f32>,
     pub rms: Vec<f32>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Levels {
     pub sample_rate: u32,
-    pub channel_count: usize,
     pub frames: u64,
     /// The whole file in `columns` columns, for the first two channels; empty if none asked.
     pub overview: Vec<Lane>,
@@ -299,16 +294,16 @@ fn stream_levels(source: Box<dyn MediaSource>, ext: &str, columns: usize, stop: 
             })
             .collect()
     };
-    Ok(Levels { sample_rate: rate, channel_count: chans.len(), frames, overview, loudness, analysis: None })
+    Ok(Levels { sample_rate: rate, frames, overview, loudness, analysis: None })
 }
 
 // ── analysis ──────────────────────────────────────────────────────────────────
 
-/// BS.1770 K-weighting (high shelf, then high-pass) for any sample rate, as in libebur128:
-/// two biquads as ([b0, b1, b2], [a1, a2]).
 /// A biquad as ([b0, b1, b2], [a1, a2]).
 pub(crate) type Biquad = ([f64; 3], [f64; 2]);
 
+/// BS.1770 K-weighting (high shelf, then high-pass) for any sample rate, as in libebur128:
+/// two biquads.
 pub(crate) fn k_weighting(fs: f64) -> [Biquad; 2] {
     use std::f64::consts::PI;
     let k = (PI * 1681.974450955533 / fs).tan();
@@ -610,7 +605,6 @@ fn levels(pcm: Pcm, full: bool, columns: usize, ticket: &Ticket, path: Option<&s
     ticket.check()?;
     Ok(Levels {
         sample_rate: pcm.rate,
-        channel_count: pcm.channels.len(),
         frames: pcm.channels[0].len() as u64,
         overview: overview(&pcm.channels, columns),
         loudness,
@@ -673,35 +667,11 @@ pub fn measure(pcm: &Pcm, full: bool) -> Levels {
     let fs = pcm.rate;
     Levels {
         sample_rate: fs,
-        channel_count: pcm.channels.len(),
         frames: pcm.channels.first().map_or(0, Vec::len) as u64,
         overview: Vec::new(),
         loudness: loudness(&pcm.channels, fs),
         analysis: full.then(|| analyse(pcm)),
     }
-}
-
-/// The same for audio the page decoded itself: the body holds each channel's 32-bit float
-/// samples one channel after the other; the headers say how they're laid out.
-pub fn audio_levels_pcm(request: crate::bus::RawRequest) -> Result<Levels, String> {
-    let header = |name: &str| -> Result<u64, String> {
-        request.header(name).and_then(|v| v.parse().ok()).ok_or(format!("missing {name}"))
-    };
-    let body = &request.body;
-    let (rate, count, bits) = (header("x-rate")? as u32, header("x-channels")? as usize, header("x-bits")? as u32);
-    let ticket = Ticket::new(if header("x-multi")? == 1 { Group::Multi } else { Group::Single }, header("x-epoch")?);
-    if count == 0 || body.len() % (4 * count) != 0 {
-        return Err("bad sample data".into());
-    }
-    if body.is_empty() {
-        return Err("the file holds no sound".into());
-    }
-    let samples: Vec<f32> = body.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    let frames = samples.len() / count;
-    let channels: Vec<Vec<f32>> = samples.chunks_exact(frames.max(1)).map(<[f32]>::to_vec).collect();
-    // x-path (URI-encoded) names the file, for the spectrogram of the single-file view.
-    let path = request.header("x-path").map(crate::system::percent_decode);
-    levels(Pcm { channels, rate, bits }, header("x-full")? == 1, header("x-columns")? as usize, &ticket, path.as_deref())
 }
 
 /// Sample formats a WAV file can be written in.
@@ -772,40 +742,6 @@ pub fn wav_bytes(channels: &[&[f32]], rate: u32, format: WavFormat) -> Vec<u8> {
     out
 }
 
-/// Writes a part of the audio the page decoded as a new WAV file. The body holds each
-/// channel's 32-bit float samples one after the other; headers: x-rate, x-channels,
-/// x-format (int16, int24, float32) and x-dest (URI-encoded path, which must not exist).
-pub fn audio_export_wav(request: crate::bus::RawRequest) -> Result<(), String> {
-    let header = |name: &str| request.header(name).map(str::to_string).ok_or(format!("missing {name}"));
-    let body = &request.body;
-    let rate: u32 = header("x-rate")?.parse().map_err(err)?;
-    let count: usize = header("x-channels")?.parse().map_err(err)?;
-    let format = match header("x-format")?.as_str() {
-        "int16" => WavFormat::Int16,
-        "int24" => WavFormat::Int24,
-        _ => WavFormat::Float32,
-    };
-    let dest = expand(&crate::system::percent_decode(&header("x-dest")?));
-    if count == 0 || body.len() % (4 * count) != 0 {
-        return Err("bad sample data".into());
-    }
-    if body.is_empty() {
-        return Err("the file holds no sound".into());
-    }
-    let samples: Vec<f32> = body.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    let frames = samples.len() / count;
-    let channels: Vec<&[f32]> = samples.chunks_exact(frames.max(1)).collect();
-    let bytes = wav_bytes(&channels, rate, format);
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{} already exists", dest.display()) } else { err(e) }
-    })?;
-    f.write_all(&bytes).and_then(|_| f.sync_all()).map_err(|e| {
-        let _ = std::fs::remove_file(&dest);
-        err(e)
-    })
-}
-
 /// Stops analyses of `group` older than `epoch` (the view moved on or closed).
 pub fn audio_cancel(group: Group, epoch: u64) {
     if matches!(group, Group::Single) {
@@ -819,7 +755,6 @@ pub fn audio_cancel(group: Group, epoch: u64) {
 mod tests {
     use super::*;
 
-    /// P4: a big file measured as it is decoded gives what the whole file does.
     #[test]
     fn every_channel_counts_but_the_lfe() {
         assert_eq!(channel_weights(2), [1.0, 1.0]);
@@ -829,6 +764,7 @@ mod tests {
         assert_eq!(channel_weights(8), [1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.0, 1.0]);
     }
 
+    /// P4: a big file measured as it is decoded gives what the whole file does.
     #[test]
     fn streamed_levels_match_the_whole_file() {
         let rate = 48_000;
@@ -841,7 +777,7 @@ mod tests {
         let want_view = overview(&whole.channels, 300);
         let got = stream_levels(Box::new(Cursor::new(wav)), "wav", 300, &|| false).unwrap();
         let have = got.loudness.unwrap();
-        assert_eq!((got.frames, got.channel_count, got.sample_rate), (n as u64, 2, rate));
+        assert_eq!((got.frames, got.overview.len(), got.sample_rate), (n as u64, 2, rate));
         for (a, b) in [(want.integrated, have.integrated), (want.range, have.range), (want.momentary_max, have.momentary_max), (want.short_term_max, have.short_term_max)] {
             assert!((a.unwrap() - b.unwrap()).abs() < 1e-9, "{a:?} {b:?}");
         }

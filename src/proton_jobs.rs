@@ -941,7 +941,6 @@ fn remove_arrived(t: &mut Transfer, src: &Path, arrived: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use std::sync::Mutex;
 
     /// A fake Drive (src/testdata/fake-proton-drive) in a folder of its own, and a folder here.
@@ -1016,16 +1015,17 @@ mod tests {
         let log = Arc::new(Mutex::new(Log::default()));
         let sink = log.clone();
         let mut t = Transfer::new(1, Op::Move, conflict, verify.map(|_| Algo::Sha1), ctl.clone(), Box::new(move |p| {
-            let v = serde_json::to_value(p).unwrap();
             let mut l = sink.lock().unwrap();
-            let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
-            l.states.push(s(&v, "state"));
-            l.progress.push((s(&v, "phase"), v["doneBytes"].as_u64().unwrap(), v["totalBytes"].as_u64().unwrap()));
-            for f in v["files"].as_array().unwrap() {
-                l.files.push((s(f, "status"), s(f, "src"), s(f, "dst"), s(f, "error")));
+            l.states.push(p.state.to_string());
+            l.progress.push((p.phase.to_string(), p.done_bytes, p.total_bytes));
+            for f in p.files {
+                l.files.push((f.status.to_string(), f.src, f.dst, f.error.unwrap_or_default()));
             }
         }));
-        run(&mut t, &ctl, 7, op, conflict, verify, work.to_vec(), dest.into(), &mut || {});
+        // Each job its own id, as in the app: the upload's staging folder is named after it.
+        static JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = JOB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        run(&mut t, &ctl, id, op, conflict, verify, work.to_vec(), dest.into(), &mut || {});
         drop(t);
         Arc::try_unwrap(log).ok().unwrap().into_inner().unwrap()
     }
