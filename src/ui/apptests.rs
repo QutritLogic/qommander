@@ -111,3 +111,71 @@ fn app_quitting_asks_while_a_delete_runs() {
     assert!(!a.busy());
     assert!(!dir.0.join("a.txt").exists());
 }
+
+/// What the panels do with a key press, and the text it types.
+fn press(a: &mut App, ctx: &egui::Context, key: Key, typed: Option<&str>) {
+    let mut events = vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+    events.extend(typed.map(|t| egui::Event::Text(t.into())));
+    let mut cmds = Vec::new();
+    let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| cmds.extend(a.panel_keys(&ui.ctx().clone())));
+    out.textures_delta.clear();
+    for c in cmds {
+        commands::run(a, c);
+    }
+}
+
+/// An App with its left panel in `dir`/a, and `dir`/b beside it.
+fn in_a(ctx: &egui::Context, name: &str) -> (App, Dir) {
+    let dir = Dir::new(name);
+    dir.file("a/my file.txt", "x");
+    dir.file("a/my.aaa", "x");
+    dir.file("b/there.txt", "x");
+    let mut a = app(ctx);
+    a.active = 0;
+    a.load_dir(0, text(&dir.0.join("a")), LoadOpts::default());
+    pump(&mut a);
+    (a, dir)
+}
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_a_refresh_leaves_a_folder_that_is_opening_alone() {
+    let (mut a, dir) = in_a(&egui::Context::default(), "refresh");
+    let b = text(&dir.0.join("b"));
+    a.load_dir(0, b.clone(), LoadOpts::default());
+    a.refresh(0); // what a changed folder or a finished job does meanwhile
+    pump(&mut a);
+    assert_eq!(a.tab().path, b);
+    // The folder being opened turns out to be gone: the one still shown gets its refresh.
+    a.load_dir(0, text(&dir.0.join("gone")), LoadOpts::default());
+    dir.file("b/new.txt", "x");
+    a.refresh(0);
+    pump(&mut a);
+    assert_eq!(a.tab().path, b);
+    assert!(a.tab().rows().any(|r| r.name == "new.txt"));
+}
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_esc_stops_waiting_for_a_folder() {
+    let ctx = egui::Context::default();
+    let (mut a, dir) = in_a(&ctx, "esc");
+    a.load_dir(0, text(&dir.0.join("b")), LoadOpts::default());
+    press(&mut a, &ctx, Key::Escape, None);
+    assert!(a.tab().reading.is_none());
+    pump(&mut a);
+    assert_eq!(a.tab().path, text(&dir.0.join("a")));
+}
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_quick_search_takes_a_space() {
+    let ctx = egui::Context::default();
+    let (mut a, _dir) = in_a(&ctx, "space");
+    for (key, typed) in [(Key::M, "m"), (Key::Y, "y"), (Key::Space, " "), (Key::F, "f")] {
+        press(&mut a, &ctx, key, Some(typed));
+    }
+    assert_eq!(a.pane().qs.as_deref(), Some("my f"));
+    assert_eq!(a.tab().cursor_row().map(|r| r.name.as_str()), Some("my file.txt"));
+    assert!(a.tab().selected.is_empty(), "Space didn't select anything");
+}

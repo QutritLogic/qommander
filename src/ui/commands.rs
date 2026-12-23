@@ -732,6 +732,9 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         InvertSel => app.tab_mut().invert_selection(),
         Escape => {
+            if app.stop_waiting() {
+                return;
+            }
             let p = app.pane_mut();
             if p.quick_view {
                 p.quick_view = false;

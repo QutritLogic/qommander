@@ -82,6 +82,8 @@ pub struct Tab {
     pub load_seq: u64,
     /// Since when a load has been running, with its progress token and count so far.
     pub reading: Option<(std::time::Instant, u64, u64, String)>,
+    /// A refresh that came while another folder was opening: owed if that one never does.
+    pub refresh_owed: bool,
     /// Scroll the cursor into view on the next frame.
     pub reveal: bool,
     /// Scroll to the top on the next frame.
@@ -110,6 +112,7 @@ impl Tab {
             list: None,
             load_seq: 0,
             reading: None,
+            refresh_owed: false,
             reveal: true,
             to_top: false,
         }

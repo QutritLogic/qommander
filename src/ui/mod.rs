@@ -449,11 +449,16 @@ impl App {
             return None;
         }
         pane.tabs[ti].reading = None;
+        let owed = std::mem::take(&mut pane.tabs[ti].refresh_owed);
+        let current = ti == pane.cur;
         let (listing, list) = match res {
             Ok(l) => l,
             Err(e) => {
                 if !opts.silent {
                     self.error(e);
+                }
+                if owed && current {
+                    self.refresh(pi);
                 }
                 let _ = path;
                 return Some(false);
@@ -487,8 +492,31 @@ impl App {
     }
 
     pub fn refresh(&mut self, pi: usize) {
-        let path = self.panes[pi].tab().path.clone();
+        let tab = self.panes[pi].tab_mut();
+        // Reading the folder shown would overtake the one being opened, and drop it.
+        if tab.reading.as_ref().is_some_and(|r| r.3 != tab.path) {
+            tab.refresh_owed = true;
+            return;
+        }
+        let path = tab.path.clone();
         self.load_dir(pi, path, LoadOpts { silent: true, no_history: true, ..Default::default() });
+    }
+
+    /// Gives up on the folder being read (Esc) and stays in the one shown; false when there is
+    /// nothing to give up on. A quick refresh doesn't count: it shows nothing to stop.
+    pub fn stop_waiting(&mut self) -> bool {
+        let pi = self.active;
+        let tab = self.tab_mut();
+        let Some(r) = &tab.reading else { return false };
+        if r.3 == tab.path && r.0.elapsed() < Duration::from_millis(700) {
+            return false;
+        }
+        tab.load_seq += 1;
+        tab.reading = None;
+        if std::mem::take(&mut tab.refresh_owed) {
+            self.refresh(pi);
+        }
+        true
     }
 
     pub fn refresh_all(&mut self) {
@@ -714,6 +742,11 @@ impl App {
                             // else (commands, Ctrl/Alt) end the search.
                             _ => {
                                 let plain = !(modifiers.ctrl || modifiers.alt || modifiers.command);
+                                // A space is part of a name: it comes as text too.
+                                if plain && *key == Key::Space {
+                                    consumed.push((*key, *modifiers));
+                                    continue;
+                                }
                                 if !plain || commands::for_key(*key, *modifiers).is_some() {
                                     self.pane_mut().qs = None;
                                 }
