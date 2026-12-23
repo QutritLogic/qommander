@@ -266,6 +266,10 @@ impl Job {
             return t.finish_step(&dest, Err(e));
         }
         let into_dir = dest.is_dir();
+        // A scratch folder no earlier run can have left: the program keeps a file that is
+        // there already, so what a crash left would pass for the download.
+        let nonce = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let scratch_name = format!(".qommander-proton-{}-{}-{nonce:x}", std::process::id(), self.id);
         let mut downs = Vec::new();
         let (mut bytes, mut files) = (0, 0);
         for (i, (path, target)) in items.into_iter().enumerate() {
@@ -300,7 +304,7 @@ impl Job {
             t.set_totals(bytes, files);
             let target = target.unwrap_or_else(|| if into_dir { dest.join(&node.name) } else { dest.clone() });
             let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| "/".into());
-            let scratch = parent.join(format!(".qommander-proton-{}", self.id)).join(i.to_string()).join(&node.name);
+            let scratch = parent.join(&scratch_name).join(i.to_string()).join(&node.name);
             downs.push(Down { drive: path, node, files: f, dirs: d, target, scratch, err: None, failures: Vec::new() });
         }
         if self.ctl.cancelled() {
@@ -988,6 +992,19 @@ mod tests {
         assert!(f.mine().join("big.bin").exists(), "a stopped move keeps the original");
         assert_eq!(log.states.last().map(String::as_str), Some("cancelled"));
         assert!(log.progress.iter().any(|p| p.0 == "downloading" && p.1 > 0 && p.1 < p.2), "progress while downloading");
+    }
+
+    #[test]
+    fn download_ignores_what_a_crash_left_behind() {
+        for op in [Op::Copy, Op::Move] {
+            let f = Fake::new(&format!("leftover-{op:?}"), &[]);
+            f.put(&f.mine(), "a.txt", b"current content");
+            // The job numbers start over with each start of the program.
+            let old = f.put(&f.here, ".qommander-proton-7/0/a.txt", b"left by a crash");
+            go(op, Conflict::Older, None, &one("proton:/my-files/a.txt"), &here(&f), Arc::default());
+            assert_eq!(fs::read(f.here.join("a.txt")).unwrap(), b"current content", "{op:?}");
+            assert!(old.exists(), "not this job's, so not removed");
+        }
     }
 
     #[test]
