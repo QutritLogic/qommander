@@ -69,7 +69,6 @@ fn migrate_from_xcommander() {
 
 fn main() -> eframe::Result {
     migrate_from_xcommander();
-    remote_edit::clear_cache();
     let (app, events) = bus::AppHandle::new();
     app.manage(jobs::Jobs::default());
     app.manage(when_done::WhenDone::default());
@@ -88,6 +87,11 @@ fn main() -> eframe::Result {
         instance::Claim::Mine(conn) => Some(conn),
         instance::Claim::NoBus => None,
     };
+    // Only once this is known to be the only one: another's files open for editing are there.
+    // (Without a session bus that can't be known, and they are left.)
+    if instance.is_some() {
+        remote_edit::clear_cache();
+    }
     // The music player on the desktop (sound applet, media keys).
     mpris::start(app.clone());
     highlight::warm_up();
