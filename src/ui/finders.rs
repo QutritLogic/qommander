@@ -34,6 +34,9 @@ pub struct Find {
     first: bool,
     /// Results came in since the last frame: keep the current row in view.
     scroll: bool,
+    /// The widths the Size and Modified columns need, and how many results they were taken
+    /// from: each is measured once, not on every frame.
+    widths: (usize, f32, f32),
 }
 
 pub struct Fuzzy {
@@ -98,6 +101,7 @@ pub fn find_dialog(app: &mut App) {
         status: String::new(),
         first: true,
         scroll: false,
+        widths: Default::default(),
     };
     app.dialogs.push(Dialog { title: "Find files".into(), kind: Kind::Find(Box::new(f)) });
 }
@@ -145,6 +149,7 @@ fn start_search(app: &mut App, f: &mut Find) {
     app.settings.search = f.pattern.clone();
     app.save_soon();
     f.hits.clear();
+    f.widths = Default::default();
     f.cur = 0;
     f.status = "Searching…".into();
     let jobs = app.handle.state::<crate::jobs::Jobs>();
@@ -203,14 +208,17 @@ pub fn draw_find(app: &mut App, ui: &mut egui::Ui, f: &mut Find) -> Outcome {
     let row_h = 22.0;
     let font = egui::FontId::proportional(13.0);
     let measure = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme.text).size().x;
-    let mut size_w = measure("Size");
-    let mut date_w = measure("Modified");
-    for h in f.hits.iter().take(shown) {
+    let (measured, mut size_w, mut date_w) = f.widths;
+    if measured == 0 {
+        (size_w, date_w) = (measure("Size"), measure("Modified"));
+    }
+    for h in &f.hits[measured.min(shown)..shown] {
         if !h.is_dir {
             size_w = size_w.max(measure(&fmt::size(h.size)));
         }
         date_w = date_w.max(measure(&fmt::date(h.mtime)));
     }
+    f.widths = (shown, size_w, date_w);
     let (size_w, date_w) = (size_w + 16.0, date_w + 16.0);
     ui.add_space(-2.0);
     let table_h = (ui.available_height() - 17.0 - 8.0 - 10.0 - 28.0).max(120.0);
