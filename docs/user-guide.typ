@@ -465,7 +465,8 @@ to open it in a new tab.
 #key("F3") shows the file under the cursor: text, a hex dump of binary files, or a picture. #key("T") and
 #key("H") switch between text and hex, #key("W") wraps long lines, #key("L") shows or hides line numbers, #key("N") and #key("P") step to the next and
 previous file, the arrow keys, #key("PgUp"), #key("PgDn"), #key("Home") and #key("End") scroll, and
-#key("Esc") closes it.
+#key("Esc") closes it. Of a text file over 2 MB only the first 2 MB are shown, and of a hex dump the first
+256 KB; a line above says so, here and in quick view.
 
 == Quick view (Ctrl+Q)
 
