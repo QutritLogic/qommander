@@ -51,6 +51,7 @@ Architecture: amd64
 Installed-Size: $size
 Depends: libc6, libgcc-s1, libgl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libsqlite3-0
 Recommends: libwayland-client0, pipewire-bin
+Suggests: poppler-utils
 Conflicts: xcommander
 Replaces: xcommander
 Maintainer: Daniel Sandberg

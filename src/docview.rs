@@ -3,7 +3,8 @@
 
 //! Documents in quick view (Ctrl+Q) and the F3 lister, drawn by the ArtCraft apps when they
 //! are installed: PDF pages by PdfCraft, Word pages by WordCraft, slides by DeckCraft, and
-//! spreadsheets by GridCraft (as a table of what the cells show, one sheet at a time).
+//! spreadsheets by GridCraft (as a table of what the cells show, one sheet at a time). A PDF
+//! page PdfCraft won't draw is drawn by poppler's pdftoppm, when that is installed.
 //! Qommander bundles none of them: it runs their command-line programs from PATH, and
 //! without one its files show as before (text or hex).
 
@@ -178,9 +179,35 @@ pub fn doc_page(path: String, kind: Kind, page: u32, px: u32) -> Result<DocPage,
         Kind::Word => vec!["render".as_ref(), f, out, "--page".as_ref(), n.as_ref(), "--scale".as_ref(), size.as_ref()],
         _ => vec!["render".as_ref(), f, "--slide".as_ref(), slide.as_ref(), "--scale".as_ref(), size.as_ref(), out],
     };
-    let rendered = run(kind, &cli, &args).and_then(|_| std::fs::read(&png).map_err(err));
+    let rendered = run(kind, &cli, &args)
+        .or_else(|why| if kind == Kind::Pdf { render_with_poppler(f, page, &size, &png, why) } else { Err(why) })
+        .and_then(|_| std::fs::read(&png).map_err(err));
     let _ = std::fs::remove_file(&png);
     Ok(DocPage { page, pages, png: Some(rendered?), sheet: None })
+}
+
+/// Draws a PDF page that PdfCraft wouldn't, for the reason `why`. PdfCraft counts drawing
+/// a page as copying it, so it refuses documents that forbid copying (many manuals), which
+/// PDF viewers show all the same.
+fn render_with_poppler(f: &std::ffi::OsStr, page: u32, dpi: &str, png: &Path, why: String) -> Result<Vec<u8>, String> {
+    let Some(pdftoppm) = find_program("pdftoppm") else {
+        return Err(if why.contains("don't allow copying") {
+            "PdfCraft won't draw a PDF that forbids copying. With poppler (pdftoppm) installed it shows here.".into()
+        } else {
+            why
+        });
+    };
+    let n = page.to_string();
+    // It adds the ".png" itself.
+    let drawn = Command::new(pdftoppm)
+        .args(["-png", "-singlefile", "-cropbox", "-r", dpi, "-f", &n, "-l", &n])
+        .arg(f)
+        .arg(png.with_extension(""))
+        .output();
+    match drawn {
+        Ok(o) if o.status.success() => Ok(Vec::new()),
+        _ => Err(why),
+    }
 }
 
 /// A sheet (the visible ones count as pages): what its cells show, over its used range.
@@ -334,6 +361,28 @@ mod tests {
         assert!(p.pages > 2);
         assert!(p.png.unwrap().starts_with(b"\x89PNG"));
         assert_eq!(doc_page(guide, Kind::Pdf, 9999, 400).unwrap().page, p.pages, "page is clamped");
+    }
+
+    /// A PDF that forbids copying its pages is still shown, by pdftoppm. (Skipped without
+    /// PdfCraft, pdftoppm and qpdf, which makes the test's document.)
+    #[test]
+    fn renders_a_pdf_that_forbids_copying() {
+        if Kind::Pdf.cli().is_none() || find_program("pdftoppm").is_none() || find_program("qpdf").is_none() {
+            return;
+        }
+        let dir = crate::testtree::scratch("pdf-nocopy", false);
+        let out = dir.join("manual.pdf");
+        let made = Command::new("qpdf")
+            .args(["--encrypt", "", "owner", "256", "--extract=n", "--"])
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/user-guide.pdf"))
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let p = doc_page(out.display().to_string(), Kind::Pdf, 2, 400).unwrap();
+        assert!(p.page == 2 && p.pages > 2);
+        assert!(p.png.unwrap().starts_with(b"\x89PNG"));
+        crate::testtree::remove_tree(&dir);
     }
 
     /// A PDF inside a zip is extracted to the cache and rendered.

@@ -524,7 +524,8 @@ numbers out. Turn them off with _Line numbers_ under #ui[Preferences → File li
 Quick view and #key("F3") show documents with the apps that make them, when they are installed (their
 command-line programs on the PATH):
 
-- *PDF* pages with PdfCraft (`pdfcraft-cli`).
+- *PDF* pages with PdfCraft (`pdfcraft-cli`). PdfCraft won't draw a document that forbids copying, as many
+  manuals do; with poppler installed (`pdftoppm`), Qommander draws those pages with it instead.
 - *Word documents* (`.docx`, `.doc`, `.odt`, `.rtf` and templates) with WordCraft (`wordcraft-cli`).
 - *Presentations* (`.pptx`, `.ppsx`, `.potx`, `.deckcraft`) with DeckCraft (`deckcraft-cli`), a slide at a time.
 - *Spreadsheets* (`.xlsx`, `.xlsm`, `.xls`, `.ods`) with GridCraft (`gridcraft-cli`): a sheet's cells as a table,

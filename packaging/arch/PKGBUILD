@@ -16,7 +16,8 @@ depends=('glibc' 'gcc-libs' 'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxrandr'
 optdepends=('wayland: native Wayland windows'
             'pipewire: audio playback and recording in quick view'
             '7zip: 7z, RAR and ISO archives'
-            'udisks2: mounting drives')
+            'udisks2: mounting drives'
+            'poppler: previewing PDFs that forbid copying')
 makedepends=('cargo')
 options=('!lto' '!debug')
 
