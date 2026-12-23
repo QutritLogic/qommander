@@ -7,7 +7,7 @@
 //! through the `7z` program. Archives are read-only here.
 
 use crate::fsops::Entry;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -383,6 +383,8 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
     let mut done = 0u64;
     // Links are made after everything else, so no file is ever written through one.
     let mut links: Vec<(PathBuf, String, bool)> = Vec::new();
+    // The files this extraction wrote: what a hard link may be copied from.
+    let mut written: HashSet<PathBuf> = HashSet::new();
     let mut write = |path: &str, item: Option<&Item>, src: &mut dyn Read, done: &mut u64| -> io::Result<()> {
         let Some(r) = rel(path) else { return Ok(()) };
         let out = dest.join(&r);
@@ -390,33 +392,8 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
             links.push((out, i.link.clone().unwrap_or_default(), i.hard));
             return Ok(());
         }
-        if let Some(dir) = out.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        if has_link_between(dest, &out) {
-            return Err(other(format!("{path}: refusing to write through a symbolic link")));
-        }
-        let mut f = File::create(&out)?;
-        let mut buf = vec![0u8; 256 << 10];
-        loop {
-            let n = src.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            f.write_all(&buf[..n])?;
-            *done += n as u64;
-            if !progress(path, *done) {
-                drop(f);
-                let _ = fs::remove_file(&out);
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
-        }
-        if let Some(i) = item {
-            use std::os::unix::fs::PermissionsExt;
-            // No setuid, setgid or sticky bits from an archive.
-            let _ = f.set_permissions(fs::Permissions::from_mode(i.mode & 0o777));
-            let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.mtime.max(0) as u64));
-        }
+        write_file(dest, &out, path, item, src, done, progress)?;
+        written.insert(out);
         Ok(())
     };
     let items = index(archive)?;
@@ -472,6 +449,8 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
         }
         Kind::SevenZip => extract_7z(archive, &selected, base, dest, &items, progress)?,
     }
+    // Hard links whose other name wasn't unpacked: (where that is in the archive, where to).
+    let mut missing: Vec<(String, PathBuf)> = Vec::new();
     for (out, target, hard) in links {
         // A path that is already a folder (other entries live under it) stays one.
         if out.symlink_metadata().is_ok_and(|m| m.is_dir()) || has_link_between(dest, &out) {
@@ -482,16 +461,80 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
         }
         let _ = fs::remove_file(&out);
         if hard {
-            // The other entry, extracted alongside (if it was selected): copy its contents. Only
-            // a regular file this extraction wrote: a hard link to a symbolic link (one pointing
-            // at ~/.ssh/id_ed25519) would otherwise copy a file from outside into the folder.
-            let from = clean(&target).and_then(|t| rel(&t)).map(|r| dest.join(r));
-            if let Some(from) = from.filter(|f| f.symlink_metadata().is_ok_and(|m| m.is_file()) && !has_link_between(dest, f)) {
-                fs::copy(from, &out)?;
+            // A hard link to a hard link: follow to the entry that holds the contents.
+            let mut to = clean(&target);
+            for _ in 0..40 {
+                match to.as_deref().and_then(find).filter(|i| i.hard) {
+                    Some(i) => to = i.link.as_deref().and_then(clean),
+                    None => break,
+                }
+            }
+            let Some(to) = to else { continue };
+            // The other entry, extracted alongside: copy its contents. Only a regular file this
+            // extraction wrote: a hard link to a symbolic link (one pointing at
+            // ~/.ssh/id_ed25519) would otherwise copy a file from outside into the folder, and
+            // one already at the destination needn't hold the same.
+            match rel(&to).map(|r| dest.join(r)).filter(|f| written.contains(f)) {
+                Some(from) if !has_link_between(dest, &from) => {
+                    fs::copy(from, &out)?;
+                }
+                _ => missing.push((to, out)),
             }
         } else {
             std::os::unix::fs::symlink(target, &out)?;
         }
+    }
+    // Those come out of the archive once more. (Only a tar has hard links.)
+    if let Some(Kind::Tar(c)) = kind_of(&name)
+        && !missing.is_empty()
+    {
+        let mut tar = tar::Archive::new(decoder(File::open(archive)?, c)?);
+        for e in tar.entries()? {
+            let mut e = e?;
+            let kind = e.header().entry_type();
+            if !(kind.is_file() || kind == tar::EntryType::Continuous) {
+                continue;
+            }
+            let Some(path) = clean(&e.path()?.to_string_lossy()) else { continue };
+            let mut outs = missing.iter().filter(|(to, _)| *to == path).map(|(_, out)| out);
+            let Some(first) = outs.next() else { continue };
+            write_file(dest, first, &path, find(&path), &mut e, &mut done, progress)?;
+            for out in outs {
+                fs::copy(first, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes one file of an archive, `path` inside it, to `out`.
+fn write_file(dest: &Path, out: &Path, path: &str, item: Option<&Item>, src: &mut dyn Read, done: &mut u64, progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<()> {
+    if let Some(dir) = out.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    if has_link_between(dest, out) {
+        return Err(other(format!("{path}: refusing to write through a symbolic link")));
+    }
+    let mut f = File::create(out)?;
+    let mut buf = vec![0u8; 256 << 10];
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n])?;
+        *done += n as u64;
+        if !progress(path, *done) {
+            drop(f);
+            let _ = fs::remove_file(out);
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+    }
+    if let Some(i) = item {
+        use std::os::unix::fs::PermissionsExt;
+        // No setuid, setgid or sticky bits from an archive.
+        let _ = f.set_permissions(fs::Permissions::from_mode(i.mode & 0o777));
+        let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.mtime.max(0) as u64));
     }
     Ok(())
 }
@@ -993,6 +1036,34 @@ mod tests {
         assert_eq!(fs::read(dir.join("dest/proj/a.txt")).unwrap(), b"hi");
         assert!(!dir.join("dest/pax_global_header").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hard_link_unpacks_without_its_other_name() {
+        let dir = std::env::temp_dir().join(format!("qommander-hardlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dest")).unwrap();
+        let tar = dir.join("t.tar");
+        let mut b = tar::Builder::new(File::create(&tar).unwrap());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(4);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "d/a.txt", &b"AAAA"[..]).unwrap();
+        for (name, to) in [("d/b.txt", "d/a.txt"), ("d/c.txt", "d/b.txt")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Link);
+            h.set_size(0);
+            b.append_link(&mut h, name, to).unwrap();
+        }
+        b.finish().unwrap();
+        drop(b);
+        // An unrelated file under the other name, already at the destination.
+        fs::write(dir.join("dest/a.txt"), "somebody else's").unwrap();
+        extract(&tar, &["d/b.txt".into(), "d/c.txt".into()], "d", &dir.join("dest"), &mut |_, _| true).unwrap();
+        assert_eq!(fs::read(dir.join("dest/b.txt")).unwrap(), b"AAAA");
+        assert_eq!(fs::read(dir.join("dest/c.txt")).unwrap(), b"AAAA");
+        assert_eq!(fs::read(dir.join("dest/a.txt")).unwrap(), b"somebody else's");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
