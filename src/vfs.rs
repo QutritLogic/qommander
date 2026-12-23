@@ -166,6 +166,11 @@ pub fn create_private(p: &Path) -> io::Result<File> {
 
 /// The permissions a new file gets by default here (0o666 less the umask).
 pub fn default_file_mode() -> u32 {
+    0o666 & !umask()
+}
+
+/// The permission bits new files and folders don't get.
+pub fn umask() -> u32 {
     // Read from the kernel's account of this process: umask() can only tell by setting one,
     // for every thread, and files made meanwhile would get that.
     static MASK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
@@ -173,7 +178,7 @@ pub fn default_file_mode() -> u32 {
         let line = status.lines().find_map(|l| l.strip_prefix("Umask:"));
         line.and_then(|m| u32::from_str_radix(m.trim(), 8).ok()).unwrap_or(0o022)
     });
-    0o666 & !*MASK
+    *MASK
 }
 
 /// What the engine needs to know about a file.

@@ -89,6 +89,8 @@ struct Item {
     size: u64,
     mtime: i64,
     mode: u32,
+    /// A folder with no entry of its own: its date and mode here are made up.
+    implied: bool,
 }
 
 /// The last few archives' contents, keyed by path, and by modification and change time (to
@@ -117,6 +119,7 @@ fn index(archive: &Path) -> io::Result<Arc<Vec<Item>>> {
             size: single_size(archive, c)?,
             mtime: meta.mtime(),
             mode: 0o100644,
+            implied: false,
         }],
         Kind::SevenZip => index_7z(archive)?,
     };
@@ -135,7 +138,7 @@ fn index(archive: &Path) -> io::Result<Arc<Vec<Item>>> {
     let mut seen = BTreeSet::new();
     for (path, mtime) in implied {
         if seen.insert(path.clone()) {
-            items.push(Item { path, is_dir: true, link: None, hard: false, size: 0, mtime, mode: 0o40755 });
+            items.push(Item { path, is_dir: true, link: None, hard: false, size: 0, mtime, mode: 0o40755, implied: true });
         }
     }
     let items = Arc::new(items);
@@ -227,7 +230,7 @@ fn index_zip(archive: &Path) -> io::Result<Vec<Item>> {
         let is_dir = f.is_dir();
         let mode = f.unix_mode().unwrap_or(if is_dir { 0o40755 } else { 0o100644 });
         let link = f.is_symlink().then(String::new);
-        items.push(Item { path, is_dir, link, hard: false, size: f.size(), mtime, mode });
+        items.push(Item { path, is_dir, link, hard: false, size: f.size(), mtime, mode, implied: false });
     }
     Ok(items)
 }
@@ -246,7 +249,7 @@ fn index_tar(archive: &Path, comp: Comp) -> io::Result<Vec<Item>> {
             continue;
         }
         let mode = h.mode().unwrap_or(0o644) | if kind.is_dir() { 0o40000 } else if link.is_some() { 0o120000 } else { 0o100000 };
-        items.push(Item { path, is_dir: kind.is_dir(), link, hard: kind.is_hard_link(), size: h.size().unwrap_or(0), mtime: h.mtime().unwrap_or(0) as i64, mode });
+        items.push(Item { path, is_dir: kind.is_dir(), link, hard: kind.is_hard_link(), size: h.size().unwrap_or(0), mtime: h.mtime().unwrap_or(0) as i64, mode, implied: false });
     }
     Ok(items)
 }
@@ -286,7 +289,7 @@ fn index_7z(archive: &Path) -> io::Result<Vec<Item>> {
             }
         });
         let link = perms.filter(|p| p.starts_with('l')).map(|_| get("Symbolic Link").to_string());
-        items.push(Item { path, is_dir, link, hard: false, size: get("Size").parse().unwrap_or(0), mtime, mode });
+        items.push(Item { path, is_dir, link, hard: false, size: get("Size").parse().unwrap_or(0), mtime, mode, implied: false });
     }
     Ok(items)
 }
@@ -398,6 +401,14 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
     };
     let items = index(archive)?;
     let find = |p: &str| items.iter().find(|i| i.path == p);
+    // The folders this will make get their own date and permissions at the end; those there
+    // already keep theirs.
+    let made: Vec<(PathBuf, u32, i64)> = items
+        .iter()
+        .filter(|i| i.is_dir && !i.implied && wanted(&i.path))
+        .filter_map(|i| Some((dest.join(rel(&i.path)?), i.mode, i.mtime)))
+        .filter(|(out, ..)| out.symlink_metadata().is_err())
+        .collect();
     // Folders first, so empty ones exist too.
     for i in items.iter().filter(|i| i.is_dir && wanted(&i.path)) {
         if let Some(r) = rel(&i.path) {
@@ -504,7 +515,25 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
             }
         }
     }
+    set_folder_metadata(dest, made);
     Ok(())
+}
+
+/// Dates and permissions of unpacked folders, once everything is in them (each file put in one
+/// changes its date), the innermost first. Permissions as tar gives them: less the umask, and
+/// the owner can always work in the folder.
+fn set_folder_metadata(dest: &Path, mut folders: Vec<(PathBuf, u32, i64)>) {
+    use std::os::unix::fs::PermissionsExt;
+    folders.sort_by_key(|f| std::cmp::Reverse(f.0.components().count()));
+    for (out, mode, mtime) in folders {
+        if !out.symlink_metadata().is_ok_and(|m| m.is_dir()) || has_link_between(dest, &out) {
+            continue;
+        }
+        if let Ok(f) = File::open(&out) {
+            let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime.max(0) as u64));
+            let _ = f.set_permissions(fs::Permissions::from_mode(mode & 0o777 & !crate::vfs::umask() | 0o700));
+        }
+    }
 }
 
 /// Writes one file of an archive, `path` inside it, to `out`.
@@ -890,6 +919,35 @@ mod tests {
     use super::*;
 
     /// D14: a file that got shorter while being packed is an error, never a broken archive.
+    #[test]
+    fn unpacked_folders_keep_their_date_and_permissions() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("qommander-unpack-dirs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dest/kept")).unwrap();
+        let was = fs::metadata(dir.join("dest/kept")).unwrap().permissions().mode();
+        let mut tar = tar::Builder::new(File::create(dir.join("a.tar")).unwrap());
+        for (path, is_dir) in [("private/", true), ("private/sub/", true), ("private/sub/f", false), ("kept/", true), ("implied/f", false)] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(if is_dir { tar::EntryType::Directory } else { tar::EntryType::Regular });
+            h.set_mode(if is_dir { 0o700 } else { 0o644 });
+            h.set_mtime(1_000_000);
+            h.set_size(0);
+            tar.append_data(&mut h, path, io::empty()).unwrap();
+        }
+        tar.finish().unwrap();
+        extract(&dir.join("a.tar"), &["".into()], "", &dir.join("dest"), &mut |_, _| true).unwrap();
+        let meta = |p: &str| fs::metadata(dir.join("dest").join(p)).unwrap();
+        for p in ["private", "private/sub"] {
+            assert_eq!((meta(p).mode() & 0o777, meta(p).mtime()), (0o700, 1_000_000), "{p}");
+        }
+        // One that was there keeps its own, and one without an entry is just a new folder.
+        assert_eq!(meta("kept").permissions().mode(), was);
+        assert_ne!(meta("kept").mtime(), 1_000_000);
+        assert_ne!(meta("implied").mtime(), 1_000_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_shrunk_file_fails_the_pack() {
         let mut short = Exact { inner: &b"abc"[..], left: 5, name: "f.bin".into() };
