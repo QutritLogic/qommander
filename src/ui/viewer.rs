@@ -354,6 +354,20 @@ pub fn draw_viewer(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// A line over the text, as 0.39.0's pre.hint.
+fn above(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new(text).font(FontId::monospace(12.5)).color(theme.muted));
+    });
+}
+
+/// Said when a file is too long to be read to its end.
+fn first_part(size: u64) -> String {
+    format!("… truncated — showing the first part of {}", fmt::size(size))
+}
+
 /// Draws `c`; a document's bar may ask for another page or its app.
 fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wrap: bool, keys: bool, id: (&str, &str)) -> Option<super::docs::Act> {
     match c {
@@ -384,15 +398,18 @@ fn show_content(ui: &mut egui::Ui, theme: &Theme, c: &Content, numbers: bool, wr
             ui.painter().image(texture.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
         }
-        Content::Hex { lines, .. } => text_rows(ui, theme, lines.len(), false, wrap, keys, id, |i| vec![(lines[i].clone(), String::new())]),
-        Content::Text { lines, hint, .. } => {
+        Content::Hex { lines, truncated, size } => {
+            if *truncated {
+                above(ui, theme, &first_part(*size));
+            }
+            text_rows(ui, theme, lines.len(), false, wrap, keys, id, |i| vec![(lines[i].clone(), String::new())]);
+        }
+        Content::Text { lines, hint, truncated, size, .. } => {
             if let Some(h) = hint {
-                // 0.39.0's pre.hint over the text.
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(h).font(FontId::monospace(12.5)).color(theme.muted));
-                });
+                above(ui, theme, h);
+            }
+            if *truncated {
+                above(ui, theme, &first_part(*size));
             }
             text_rows(ui, theme, lines.len(), numbers, wrap, keys, id, |i| lines[i].clone());
         }
@@ -723,6 +740,21 @@ mod tests {
         update_quick(&mut a);
         // A count still going on under that number sees it has been left.
         assert_eq!(crate::fsops::dir_size(text(&dir.0.join("big")), Some(counting)).files, 0);
+    }
+
+    #[test]
+    fn says_when_only_the_first_part_is_shown() {
+        let shown = |truncated| {
+            let c = Content::Hex { lines: vec!["00".into()], truncated, size: 5 << 20 };
+            let theme = Theme::built_in("system", true).unwrap();
+            let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
+                show_content(ui, &theme, &c, false, false, false, ("t", "x"));
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("first part of 5.0 MB")))
+        };
+        assert!(shown(true));
+        assert!(!shown(false));
     }
 
     #[test]
