@@ -8,6 +8,8 @@ use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt;
+use crate::transfer::is_locked;
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -258,6 +260,62 @@ pub fn delete_paths(paths: Vec<String>, permanent: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The user's read-only folders that stop `paths` from being trashed or deleted: what holds
+/// each path, the folder itself (to trash it) and, to delete for good, each one inside that
+/// still has something in it.
+fn locked_folders(paths: &[String], permanent: bool) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut add = |p: &Path| {
+        if is_locked(p) && !found.iter().any(|f| f == p) {
+            found.push(p.to_path_buf());
+        }
+    };
+    for p in paths.iter().filter(|p| !crate::proton::is_proton(p) && !crate::sftp::is_remote(p)) {
+        let p = expand(p);
+        if let Some(parent) = p.parent() {
+            add(parent);
+        }
+        if !permanent {
+            add(&p);
+            continue;
+        }
+        // Not through links: what they lead to isn't deleted.
+        for e in WalkDir::new(&p).into_iter().flatten() {
+            if e.file_type().is_dir() && fs::read_dir(e.path()).is_ok_and(|mut d| d.next().is_some()) {
+                add(e.path());
+            }
+        }
+    }
+    found
+}
+
+/// The first of them, to ask about before anything is deleted.
+pub fn locked_for_delete(paths: &[String], permanent: bool) -> Option<PathBuf> {
+    locked_folders(paths, permanent).into_iter().next()
+}
+
+/// `delete_paths`, with the user's read-only folders writable meanwhile. Those still there
+/// afterwards get their permissions back; a folder in the Trash stays writable, so that the
+/// Trash can be emptied.
+pub fn delete_unlocked(paths: Vec<String>, permanent: bool) -> Result<(), String> {
+    let mut unlocked = Vec::new();
+    for folder in locked_folders(&paths, permanent) {
+        if let Ok(m) = fs::symlink_metadata(&folder) {
+            let mode = m.mode() & 0o7777;
+            if fs::set_permissions(&folder, fs::Permissions::from_mode(mode | 0o200)).is_ok() {
+                unlocked.push((folder, mode));
+            }
+        }
+    }
+    let res = delete_paths(paths, permanent);
+    for (folder, mode) in unlocked.into_iter().rev() {
+        if folder.is_dir() {
+            let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+        }
+    }
+    res
+}
+
 #[derive(Serialize)]
 pub struct DirSize {
     pub bytes: u64,
@@ -311,9 +369,40 @@ pub fn dir_size(path: String, quick: Option<u64>) -> DirSize {
 
 #[cfg(test)]
 mod tests {
-    use super::{expand, rename_path};
+    use super::{delete_unlocked, expand, locked_for_delete, rename_path};
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+
+    /// Read-only folders around, at and below what is deleted: all found, and those that stay
+    /// keep their permissions.
+    #[test]
+    fn deleting_in_read_only_folders_once_allowed() {
+        let dir = std::env::temp_dir().join(format!("qommander-locked-delete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (holder, proj, sub) = (dir.join("holder"), dir.join("holder/proj"), dir.join("holder/proj/sub"));
+        fs::create_dir_all(sub.join("empty")).unwrap();
+        fs::write(sub.join("a"), "a").unwrap();
+        fs::write(holder.join("stays"), "s").unwrap();
+        let set = |p: &PathBuf, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        let paths = vec![proj.to_string_lossy().into_owned()];
+        assert_eq!(locked_for_delete(&paths, true), None);
+
+        set(&sub, 0o555);
+        assert_eq!(locked_for_delete(&paths, true), Some(sub.clone()));
+        // The Trash takes the folder as it is: what is inside doesn't matter.
+        assert_eq!(locked_for_delete(&paths, false), None);
+        set(&proj, 0o555);
+        assert_eq!(locked_for_delete(&paths, false), Some(proj.clone()));
+        set(&holder, 0o555);
+        assert_eq!(locked_for_delete(&paths, false), Some(holder.clone()));
+
+        delete_unlocked(paths, true).unwrap();
+        assert!(!proj.exists() && holder.join("stays").exists());
+        assert_eq!(fs::metadata(&holder).unwrap().permissions().mode() & 0o777, 0o555);
+        set(&holder, 0o755);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn rename_never_replaces_another_file() {

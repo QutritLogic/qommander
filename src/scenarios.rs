@@ -367,7 +367,11 @@ fn permission_problems_are_reported_and_the_rest_is_done() {
         let (_, failed) = case.run_faulty(op, &[], &case.dst, 0, 0, 0);
         chmod(&case.dst.join("a/b"), 0o755);
         let what = format!("{op:?} into a read-only folder");
-        assert!(failed.iter().any(|f| f.contains("big.bin")), "{what}: {failed:?}");
+        // A copy tries each file; a move leaves the folder alone, to be moved whole later.
+        match op {
+            Op::Copy => assert!(failed.iter().any(|f| f.contains("big.bin")), "{what}: {failed:?}"),
+            Op::Move => assert!(failed.iter().any(|f| f.ends_with("a/b: the destination folder is read-only")), "{what}: {failed:?}"),
+        }
         match op {
             Op::Copy => check_copy_stopped(&case, &orig, &what),
             Op::Move => check_move_stopped(&case, &orig, &what),
@@ -377,14 +381,14 @@ fn permission_problems_are_reported_and_the_rest_is_done() {
         case.cleanup();
     }
 
-    // Moving out of a read-only folder: everything is copied, but the originals can't be
-    // removed. That must be reported (it once ended as "Moved"), and the originals stay.
+    // Moving out of a read-only folder: what was copied couldn't be removed, so it isn't
+    // copied. That must be reported (it once ended as "Moved"), and the originals stay.
     let case = Case::new("perm-ro-src", Shape::Contents, true, 7);
     let orig = snapshot(&case.src);
     chmod(&case.src.join("a/b"), 0o555);
     let (_, failed) = case.run_faulty(Op::Move, &[], &case.src, 0, 0, 0);
     chmod(&case.src.join("a/b"), 0o755);
-    assert!(failed.iter().any(|f| f.contains("couldn't be removed")), "moving out of a read-only folder: {failed:?}");
+    assert!(failed.iter().any(|f| f.ends_with("the folder \u{201c}b\u{201d} is read-only")), "moving out of a read-only folder: {failed:?}");
     check_move_stopped(&case, &orig, "moving out of a read-only folder");
     assert!(snapshot(&case.src).contains_key(Path::new("a/b/big.bin")));
     case.cleanup();

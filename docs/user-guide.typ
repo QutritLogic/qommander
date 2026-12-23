@@ -384,6 +384,10 @@ Copies run in the background, so you can keep working meanwhile.
   to the whole destination folder. Proton Drive jobs always wait their turn.
 - Read errors and checksum mismatches are retried three times. Files that still fail are listed at the end
   with the reason, and you can retry the ones you choose.
+- A *read-only folder* (no write permission, such as `dr-xr-xr-x`) can't be written into, and its files can't
+  be moved out of it. A move stops there before copying anything. If the folder is yours, the list of failed
+  files offers #ui[Allow writing and retry]: it gives you write permission while it finishes, then puts the
+  folder's permissions back.
 - Each file is written under a hidden name (`.name.qommander-part`) and gets its real name only when it is
   complete (and verified, if chosen). A file being replaced stays until then. So a copy cut short by a crash, a
   power cut or an unplugged drive never leaves a half-written file that looks finished; a leftover part file is
@@ -414,6 +418,10 @@ Copy, cut and paste also work between folders and tabs: #key("Ctrl", "C"), #key(
 #key("F8") or #key("Delete") moves the selected files to the *Trash*, the same Trash as the desktop's file
 manager uses, so you can restore them from there. #key("Shift", "F8") or #key("Shift", "Delete") deletes
 them *permanently* after asking.
+
+If a read-only folder of yours is in the way, Qommander asks whether to allow writing before it deletes
+anything. The folders still there afterwards get their permissions back; a folder moved to the Trash stays
+writable, so that the Trash can be emptied.
 
 #warning[
   Permanent deletion can't be undone. Files deleted on some network drives and removable drives may also

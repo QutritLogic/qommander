@@ -12,6 +12,7 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -124,6 +125,8 @@ pub struct Done {
     pub id: u64,
     pub op: &'static str,
     pub verify: Option<Algo>,
+    /// The job's rule for files already there, for trying its failures again.
+    pub conflict: Option<Conflict>,
     pub cancelled: bool,
     /// Files that arrived: not those skipped, failed or already there.
     pub done_files: u64,
@@ -151,6 +154,7 @@ impl Done {
             id,
             op: "copy",
             verify: None,
+            conflict: None,
             cancelled: false,
             done_files: 0,
             skipped: 0,
@@ -172,6 +176,7 @@ impl From<&Transfer> for Done {
             id: t.id,
             op: t.op_name(),
             verify: t.verify,
+            conflict: Some(t.conflict),
             cancelled: t.ctl.cancelled(),
             done_files: t.done_files.saturating_sub(t.left_out),
             skipped: t.skipped,
@@ -265,6 +270,10 @@ pub struct Transfer {
     arrived: HashMap<PathBuf, PathBuf>,
     /// The same for a move's folders, so a failed removal can say where one went.
     arrived_dirs: HashMap<PathBuf, PathBuf>,
+    /// Whether the user has allowed writing into their read-only folders, and the permissions
+    /// of those it was done to, which go back when the job ends.
+    unlock: bool,
+    unlocked: Vec<(PathBuf, u32)>,
     /// The folders holding something in `arrived`, so removing skips the rest unlisted.
     arrived_in: std::collections::HashSet<PathBuf>,
     /// Size and date of each source when it was copied: a source changed since then (new work
@@ -288,15 +297,28 @@ pub struct Transfer {
     pre_verified: std::collections::HashSet<PathBuf>,
 }
 
-/// A folder nothing can be added to or removed from: no one has write permission on it.
-/// Only looked up on this computer's drives.
-fn is_read_only_folder(fs: &Fs, folder: Option<&Path>) -> bool {
-    fs.is_local() && folder.is_some_and(|f| fs.stat(f).is_ok_and(|m| m.is_dir && m.mode & 0o222 == 0))
+/// How the messages about a read-only folder end: the window offers to allow writing for those.
+pub const READ_ONLY: &str = " is read-only";
+
+/// A folder of the user's own that nothing can be added to or removed from until its owner's
+/// write permission is back (which the owner can do). Not one on a drive mounted read-only,
+/// where permissions can't be changed, and nothing is in the way of the superuser.
+pub fn is_locked(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::symlink_metadata(folder) else { return false };
+    // Safety: geteuid can't fail; access gets a NUL-terminated copy of the path.
+    if !m.is_dir() || m.mode() & 0o200 != 0 || m.uid() != unsafe { libc::geteuid() } {
+        return false;
+    }
+    let Ok(c) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return false };
+    let refused = unsafe { libc::access(c.as_ptr(), libc::W_OK) } != 0;
+    refused && io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied
 }
 
-/// Whether `e` is what a read-only folder gives for something done to `path` in it.
-fn in_read_only_folder(fs: &Fs, path: &Path, e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::PermissionDenied && is_read_only_folder(fs, path.parent())
+fn locked_error(folder: &Path) -> io::Error {
+    let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+    io::Error::other(format!("the folder \u{201c}{name}\u{201d}{READ_ONLY}"))
 }
 
 fn interrupted() -> io::Error {
@@ -547,6 +569,8 @@ impl Transfer {
             written: HashMap::new(),
             arrived: Default::default(),
             arrived_dirs: Default::default(),
+            unlock: false,
+            unlocked: Vec::new(),
             arrived_in: Default::default(),
             arrived_as: Default::default(),
             moved: Default::default(),
@@ -822,8 +846,8 @@ impl Transfer {
             self.landed_in.insert(folder.to_path_buf());
         }
         let error = match error {
-            Some(e) if e.ends_with("(os error 13)") && is_read_only_folder(&self.dst, dst.parent()) && !e.starts_with("copied") => {
-                Some("the destination folder is read-only".into())
+            Some(e) if e.ends_with("(os error 13)") && !e.starts_with("copied") && self.locked(&self.dst, dst.parent()) => {
+                Some(format!("the destination folder{READ_ONLY}"))
             }
             e => e,
         };
@@ -1095,6 +1119,7 @@ impl Transfer {
                     self.record(src, target, "failed", 0, Some(e.to_string()));
                 }
         }
+        self.relock();
         self.current.clear();
         // Done means on the drive: the last few MB (see WriteBehind), not gigabytes.
         if self.cancelled() {
@@ -1133,9 +1158,25 @@ impl Transfer {
                 return Err(io::Error::other("cannot copy a folder into itself (the destination is inside it, through a link or another spelling)"));
             }
         }
-        if self.op == Op::Move && same_fs && !self.dst.exists(target) && self.rename_into_place(src, target).is_ok() {
-            self.renamed(src, target);
-            return Ok(());
+        let (src_local, dst_local) = (self.src.is_local(), self.dst.is_local());
+        if self.op == Op::Move && same_fs && !self.dst.exists(target) {
+            // Moving a folder to another one changes its "..", so it has to be writable too.
+            self.unlock(src_local, src.parent());
+            self.unlock(src_local, Some(src));
+            self.unlock(dst_local, target.parent());
+            if self.rename_into_place(src, target).is_ok() {
+                self.follow(src, target);
+                self.renamed(src, target);
+                return Ok(());
+            }
+        }
+        self.unlock(dst_local, target.parent());
+        // A move that couldn't remove what it copied would only leave two of everything.
+        if self.op == Op::Move {
+            self.unlock(src_local, src.parent());
+            if self.locked(&self.src, src.parent()) {
+                return Err(locked_error(src.parent().unwrap_or(src)));
+            }
         }
         // Different filesystem or merge into an existing directory: copy, then remove.
         let result = self.copy_tree(src, target);
@@ -1153,6 +1194,45 @@ impl Transfer {
             self.moved.clear();
         }
         result
+    }
+
+    /// Lets this job write into the user's read-only folders, where it has to (see `unlock`).
+    pub fn allow_read_only(&mut self) {
+        self.unlock = true;
+    }
+
+    fn locked(&self, fs: &Fs, folder: Option<&Path>) -> bool {
+        fs.is_local() && folder.is_some_and(is_locked)
+    }
+
+    /// Gives the owner write permission on a read-only folder until the job ends, if allowed.
+    fn unlock(&mut self, local: bool, folder: Option<&Path>) {
+        if let Some(f) = folder.filter(|f| self.unlock && local && is_locked(f))
+            && let Ok(m) = std::fs::symlink_metadata(f)
+        {
+            let mode = m.permissions().mode() & 0o7777;
+            if std::fs::set_permissions(f, std::fs::Permissions::from_mode(mode | 0o200)).is_ok() {
+                self.unlocked.push((f.to_path_buf(), mode));
+            }
+        }
+    }
+
+    /// An unlocked folder, or a folder above it, was renamed: the permissions go back there.
+    fn follow(&mut self, from: &Path, to: &Path) {
+        for (path, _) in &mut self.unlocked {
+            if let Ok(rest) = path.strip_prefix(from) {
+                *path = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+            }
+        }
+    }
+
+    fn relock(&mut self) {
+        // The innermost first: a folder that isn't searchable would hide those inside it.
+        for (path, mode) in std::mem::take(&mut self.unlocked).into_iter().rev() {
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+            }
+        }
     }
 
     /// Renames without ever replacing: something may have taken the name since it was looked
@@ -1265,7 +1345,8 @@ impl Transfer {
     /// Recorded with where the copy went, not the source: Retry copies to what is recorded.
     fn record_kept(&mut self, src: &Path, e: &io::Error) {
         let dst = self.arrived.get(src).or_else(|| self.arrived_dirs.get(src)).cloned().unwrap_or_else(|| src.to_path_buf());
-        let why = if in_read_only_folder(&self.src, src, e) { "its folder is read-only".into() } else { e.to_string() };
+        let locked = e.kind() == io::ErrorKind::PermissionDenied && self.locked(&self.src, src.parent());
+        let why = if locked { format!("its folder{READ_ONLY}") } else { e.to_string() };
         self.record(src, &dst, "failed", 0, Some(format!("copied, but the original couldn't be removed: {why}")));
     }
 
@@ -1442,6 +1523,13 @@ impl Transfer {
         if !meta.is_dir {
             return self.copy_file_entry(src, dst, &meta);
         }
+        if self.op == Op::Move {
+            self.unlock(self.src.is_local(), Some(src));
+            if self.locked(&self.src, Some(src)) {
+                self.record(src, dst, "failed", 0, Some(locked_error(src).to_string()));
+                return Ok(());
+            }
+        }
         // Directories merge into an existing directory of the same name.
         let mut made = true;
         let dst = match self.dst.lstat(dst) {
@@ -1461,6 +1549,14 @@ impl Transfer {
         if let Err(e) = self.dst.create_dir_all(&dst) {
             self.record(src, &dst, "failed", 0, Some(e.to_string()));
             return Ok(());
+        }
+        if !made {
+            self.unlock(self.dst.is_local(), Some(&dst));
+            // (A copy goes on: there may be nothing to write, and each file says so if not.)
+            if self.op == Op::Move && self.locked(&self.dst, Some(&dst)) {
+                self.record(src, &dst, "failed", 0, Some(format!("the destination folder{READ_ONLY}")));
+                return Ok(());
+            }
         }
         if self.op == Op::Move {
             // Its originals may go, empty folders too, once everything in them arrived.
@@ -1483,7 +1579,11 @@ impl Transfer {
         for child in children {
             let to = dst.join(child.file_name().unwrap_or_default());
             let from = child;
+            if rename {
+                self.unlock(self.src.is_local(), Some(&from));
+            }
             if rename && self.dst.rename_new(&from, &to).is_ok() {
+                self.follow(&from, &to);
                 self.renamed(&from, &to);
                 continue;
             }
@@ -1493,7 +1593,13 @@ impl Transfer {
                 Ok(()) => {}
             }
         }
-        self.dst.set_mode(&dst, meta.mode);
+        // The source's own permissions, not those it has while unlocked.
+        let mode = self.unlocked.iter().find(|(p, _)| self.src.is_local() && p == src).map_or(meta.mode, |&(_, m)| m);
+        // (A folder still locked stays as it is: the copy could not write there, and doesn't
+        // get to open it up after all.)
+        if made || !self.locked(&self.dst, Some(&dst)) {
+            self.dst.set_mode(&dst, mode);
+        }
         // A folder this copy made gets the source's date and attributes, now that what goes
         // in it is there (each file put in it changed its date). One that was there keeps its own.
         if made {
@@ -1886,46 +1992,105 @@ mod tests {
         t
     }
 
-    /// A move out of a read-only folder copies the files and then can't remove them. The
-    /// failures must say where each copy went, or Retry copies the source onto itself.
-    #[test]
-    fn retrying_originals_that_could_not_be_removed() {
-        for conflict in [Conflict::Overwrite, Conflict::Rename] {
-            let t = Tmp::new(&format!("kept-{conflict:?}"));
-            t.write("src/proj/a", "a");
-            t.write("src/proj/sub/b", "b");
-            fs::create_dir_all(t.0.join("dst")).unwrap();
-            if conflict == Conflict::Rename {
-                t.write("dst/proj", "another file of that name");
-            }
-            let folders = [t.0.join("src/proj/sub"), t.0.join("src/proj")];
-            let mode = |m| folders.iter().rev().for_each(|d| fs::set_permissions(d, fs::Permissions::from_mode(m)).unwrap());
-            mode(0o555);
-            let r = transfer(Op::Move, conflict, &[t.0.join("src/proj")], t.0.join("dst"));
-            let copies = fs::read_dir(t.0.join("dst")).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
-            assert_eq!(r.failed.len(), 2);
-            for f in &r.failed {
-                assert!(Path::new(&f.dst).starts_with(&copies), "{} is not in {}", f.dst, copies.display());
-                assert_eq!(f.error.as_deref(), Some("copied, but the original couldn't be removed: its folder is read-only"));
-            }
-
-            // The copies took the folders' permissions: into those, and the message says so.
-            let pairs: Vec<_> = r.failed.iter().map(|f| (PathBuf::from(&f.src), Some(PathBuf::from(&f.dst)))).collect();
-            let (mut again, _) = new_transfer(Op::Move, Conflict::Overwrite, None, Arc::default());
-            again.run(pairs.clone(), PathBuf::new());
-            assert!(again.failed.iter().all(|f| f.error.as_deref() == Some("the destination folder is read-only")), "{:?}", again.failed.iter().map(|f| &f.error).collect::<Vec<_>>());
-
-            // Both made writable: Retry finishes the move.
-            mode(0o755);
-            for d in [copies.join("sub"), copies.clone()] {
-                fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let (mut again, _) = new_transfer(Op::Move, Conflict::Overwrite, None, Arc::default());
-            again.run(pairs, PathBuf::new());
-            assert!(again.failed.is_empty());
-            assert!(!t.0.join("src/proj/a").exists() && !t.0.join("src/proj/sub/b").exists());
-            assert_eq!(fs::read_to_string(copies.join("sub/b")).unwrap(), "b");
+    fn tree_mode(folders: &[PathBuf], mode: u32) {
+        for d in folders {
+            fs::set_permissions(d, fs::Permissions::from_mode(mode)).unwrap();
         }
+    }
+
+    fn mode_of(p: &Path) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    fn run_pairs(op: Op, conflict: Conflict, unlock: bool, pairs: &[(PathBuf, PathBuf)]) -> Transfer {
+        let (mut t, _) = new_transfer(op, conflict, None, Arc::default());
+        if unlock {
+            t.allow_read_only();
+        }
+        t.run(pairs.iter().map(|(s, d)| (s.clone(), Some(d.clone()))).collect(), PathBuf::new());
+        t
+    }
+
+    fn pairs_of(t: &Transfer) -> Vec<(PathBuf, PathBuf)> {
+        t.failed.iter().map(|f| (PathBuf::from(&f.src), PathBuf::from(&f.dst))).collect()
+    }
+
+    /// The case reported: a read-only folder moved into one that has a read-only copy of it
+    /// (or has nothing of that name). Refused with nothing copied; allowed, it is done and
+    /// the permissions are as they were.
+    #[test]
+    fn a_read_only_folder_moves_once_allowed() {
+        for there in [false, true] {
+            let t = Tmp::new(&format!("locked-move-{there}"));
+            t.write("Documents/proj/a", "new");
+            t.write("Documents/proj/sub/b", "b");
+            fs::create_dir_all(t.0.join("Documents/work")).unwrap();
+            let src = [t.0.join("Documents/proj/sub"), t.0.join("Documents/proj")];
+            let dst = [t.0.join("Documents/work/proj/sub"), t.0.join("Documents/work/proj")];
+            if there {
+                t.write("Documents/work/proj/a", "old");
+                fs::create_dir_all(&dst[0]).unwrap();
+                tree_mode(&dst, 0o555);
+            }
+            tree_mode(&src, 0o555);
+            let pair = [(src[1].clone(), dst[1].clone())];
+
+            let r = run_pairs(Op::Move, Conflict::Overwrite, false, &pair);
+            assert_eq!(pairs_of(&r), pair);
+            assert!(r.failed[0].error.as_deref().unwrap().ends_with(READ_ONLY), "{:?}", r.failed[0].error);
+            assert_eq!(t.read("Documents/proj/a"), "new");
+            assert!(!dst[0].join("b").exists(), "nothing was copied");
+
+            let r = run_pairs(Op::Move, Conflict::Overwrite, true, &pairs_of(&r));
+            assert!(r.failed.is_empty(), "{:?}", r.failed.iter().map(|f| &f.error).collect::<Vec<_>>());
+            assert!(!src[1].exists());
+            assert_eq!((t.read("Documents/work/proj/a"), t.read("Documents/work/proj/sub/b")), ("new".into(), "b".into()));
+            assert_eq!((mode_of(&dst[1]), mode_of(&dst[0])), (0o555, 0o555));
+            tree_mode(&[dst[1].clone(), dst[0].clone()], 0o755);
+        }
+    }
+
+    /// Copying over a read-only folder: each file says why; allowed, the folder stays read-only.
+    #[test]
+    fn a_read_only_destination_is_written_once_allowed() {
+        let t = Tmp::new("locked-copy");
+        t.write("src/proj/a", "new");
+        t.write("dst/proj/a", "old");
+        let dst = [t.0.join("dst/proj")];
+        tree_mode(&dst, 0o555);
+        let pair = [(t.0.join("src/proj"), dst[0].clone())];
+
+        let r = run_pairs(Op::Copy, Conflict::Overwrite, false, &pair);
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(r.failed[0].error.as_deref(), Some("the destination folder is read-only"));
+        assert_eq!(mode_of(&dst[0]), 0o555, "a failed copy doesn't open the folder");
+        // With nothing to write there is nothing to complain about.
+        assert!(run_pairs(Op::Copy, Conflict::Skip, false, &pair).failed.is_empty());
+        assert_eq!(mode_of(&dst[0]), 0o555);
+
+        let r = run_pairs(Op::Copy, Conflict::Overwrite, true, &pairs_of(&r));
+        assert!(r.failed.is_empty());
+        assert_eq!(t.read("dst/proj/a"), "new");
+        assert_eq!(mode_of(&dst[0]), 0o555);
+        tree_mode(&dst, 0o755);
+    }
+
+    /// Originals that can't be removed for another reason (a folder above is read-only) are
+    /// recorded with where the copy went, so that Retry goes there.
+    #[test]
+    fn a_failure_names_where_the_file_was_going() {
+        let t = Tmp::new("locked-parent");
+        t.write("src/a", "a");
+        fs::create_dir_all(t.0.join("dst")).unwrap();
+        let src = [t.0.join("src")];
+        tree_mode(&src, 0o555);
+        let r = transfer(Op::Move, Conflict::Overwrite, &[t.0.join("src/a")], t.0.join("dst"));
+        assert_eq!(pairs_of(&r), [(t.0.join("src/a"), t.0.join("dst/a"))]);
+        let r = run_pairs(Op::Move, Conflict::Overwrite, true, &pairs_of(&r));
+        assert!(r.failed.is_empty());
+        assert_eq!(mode_of(&src[0]), 0o555);
+        assert!(!t.0.join("src/a").exists() && t.read("dst/a") == "a");
+        tree_mode(&src, 0o755);
     }
 
     #[test]
