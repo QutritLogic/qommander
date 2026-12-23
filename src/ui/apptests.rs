@@ -259,3 +259,19 @@ fn app_a_folder_size_stays_with_its_folder() {
     pump(&mut a);
     assert_ne!(a.tab().dir_sizes.get("same"), Some(&5000));
 }
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_tab_completes_a_name_on_the_command_line() {
+    let (mut a, _dir) = in_a(&egui::Context::default(), "complete");
+    a.cmdline = "cat my.a".into();
+    cmdline::complete(&mut a, 8, egui::Pos2::ZERO);
+    pump(&mut a);
+    assert_eq!(a.cmdline, "cat my.aaa ");
+    // What was typed while the folder was read stays.
+    a.cmdline = "cat my.a".into();
+    cmdline::complete(&mut a, 8, egui::Pos2::ZERO);
+    a.cmdline = "ls".into();
+    pump(&mut a);
+    assert_eq!(a.cmdline, "ls");
+}
