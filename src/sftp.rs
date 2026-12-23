@@ -618,6 +618,22 @@ impl Conn {
         self.run(self.sftp.read_link(self.path(p)))
     }
 
+    /// The path `p` leads to through links (`p` itself when it is none).
+    pub fn follow(&self, p: &str) -> io::Result<String> {
+        let mut at = p.to_string();
+        for _ in 0..40 {
+            if !self.lstat(&at)?.is_symlink {
+                return Ok(at);
+            }
+            let to = self.read_link(&at)?;
+            at = match at.rsplit_once('/') {
+                Some((dir, _)) if !to.starts_with('/') => format!("{dir}/{to}"),
+                _ => to,
+            };
+        }
+        Err(io::Error::other(format!("{p}: too many links")))
+    }
+
     /// Makes `link` point to `target`. OpenSSH's server takes the two the other way round from
     /// the SFTP draft, and russh-sftp sends them in draft order, so swap them.
     pub fn symlink(&self, target: &str, link: &str) -> io::Result<()> {
