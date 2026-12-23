@@ -159,7 +159,6 @@ fn status_line(ui: &egui::Ui, rect: Rect, theme: &Theme, text: &str) {
     p.galley(pos2(rect.min.x + PAD, rect.center().y - g.size().y / 2.0), g, theme.muted);
 }
 
-/// One line of text, cut with … to fit `max_w`.
 /// Like `galley`, slanted (symbolic links).
 pub(super) fn galley_italic(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
     let mut job =
@@ -168,6 +167,7 @@ pub(super) fn galley_italic(ui: &egui::Ui, text: &str, font: FontId, color: Colo
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+/// One line of text, cut with … to fit `max_w`.
 pub fn galley(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };

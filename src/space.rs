@@ -77,10 +77,6 @@ pub fn size(n: u64) -> String {
     if v < 10.0 { format!("{v:.1} {unit}") } else { format!("{v:.0} {unit}") }
 }
 
-/// Checks that each destination drive has room for what `work` (sources with their exact
-/// targets) will write there, after the conflict policy and moves that are just renames.
-/// Files too big for FAT aren't counted: they fail on their own without writing anything.
-/// Returns the drives that are short, with each work item that goes there.
 /// What a source holds, from the job's first count: its folders and the sizes of its files.
 #[derive(Default)]
 pub struct Measured {
@@ -88,6 +84,11 @@ pub struct Measured {
     pub files: Vec<u64>,
 }
 
+/// Checks that each destination drive has room for what `work` (sources with their exact
+/// targets) will write there, after the conflict policy and moves that are just renames.
+/// Files too big for FAT aren't counted: they fail on their own without writing anything.
+/// Returns the drives that are short, with each work item that goes there.
+///
 /// `known[i]`, if there, is what `work[i]` holds. That is enough to see that everything fits,
 /// so the source isn't walked a second time (minutes for a big tree on a USB drive, and on
 /// FUSE drives such as NTFS every file's details take a round trip). Only when it doesn't fit

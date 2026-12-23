@@ -80,7 +80,6 @@ pub struct Music {
     scroll_now: bool,
     /// A drag in the queue: the tracks moving, where it started, whether it moves yet, the drop place.
     drag: Option<(Vec<u64>, f32, bool, usize)>,
-    /// What MPRIS was last told.
     /// The last update, without its position: the next one is sent if it differs.
     mpris_sent: Option<Update>,
     /// Saving: what was written of the queue, and when to write next.

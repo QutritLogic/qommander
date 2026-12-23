@@ -196,11 +196,11 @@ fn themes_dir() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| crate::fsops::expand("~/.config")).join("qommander/themes")
 }
 
-/// Fills in a theme from the colours given. `lift_given` (kitty themes) lets given colours be
-/// lifted too, as the built-in kitty themes were.
 /// A finished theme: dark or not, its CSS variables, and the readability notes.
 type Completed = (bool, Vec<(String, String)>, Vec<String>);
 
+/// Fills in a theme from the colours given. `lift_given` (kitty themes) lets given colours be
+/// lifted too, as the built-in kitty themes were.
 fn complete(given: &Given, dark: Option<bool>, lift_given: bool) -> Result<Completed, String> {
     let get = |k: &str| given.get(k).copied();
     let text = get("text").ok_or("it needs a text colour (text = \"#rrggbb\")")?;

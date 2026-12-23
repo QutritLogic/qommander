@@ -1532,9 +1532,7 @@ fn eta(s: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{:02}", s % 60) } else { format!("{m}:{:02}", s % 60) }
 }
 
-/// A job's file list: filters (All, Failed, Skipped, Verified), the latest 2000 results in a
-/// table, how many there are and whether the job still runs.
-/// Every file of a job: waiting, on its way, or how it went.
+/// Every file of a job: waiting, on its way, or how it went, or only those a filter picks.
 /// True when the divider between the name columns has just been moved.
 fn file_table(ui: &mut egui::Ui, id: u64, log: &RefCell<FileLog>, filter: &mut usize, follow: &mut bool, split: &mut f32, theme: &super::theme::Theme) -> bool {
     let log = log.borrow();

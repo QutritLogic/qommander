@@ -299,11 +299,11 @@ fn stream_levels(source: Box<dyn MediaSource>, ext: &str, columns: usize, stop: 
 
 // ── analysis ──────────────────────────────────────────────────────────────────
 
-/// BS.1770 K-weighting (high shelf, then high-pass) for any sample rate, as in libebur128:
-/// two biquads as ([b0, b1, b2], [a1, a2]).
 /// A biquad as ([b0, b1, b2], [a1, a2]).
 pub(crate) type Biquad = ([f64; 3], [f64; 2]);
 
+/// BS.1770 K-weighting (high shelf, then high-pass) for any sample rate, as in libebur128:
+/// two biquads.
 pub(crate) fn k_weighting(fs: f64) -> [Biquad; 2] {
     use std::f64::consts::PI;
     let k = (PI * 1681.974450955533 / fs).tan();
@@ -755,7 +755,6 @@ pub fn audio_cancel(group: Group, epoch: u64) {
 mod tests {
     use super::*;
 
-    /// P4: a big file measured as it is decoded gives what the whole file does.
     #[test]
     fn every_channel_counts_but_the_lfe() {
         assert_eq!(channel_weights(2), [1.0, 1.0]);
@@ -765,6 +764,7 @@ mod tests {
         assert_eq!(channel_weights(8), [1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.0, 1.0]);
     }
 
+    /// P4: a big file measured as it is decoded gives what the whole file does.
     #[test]
     fn streamed_levels_match_the_whole_file() {
         let rate = 48_000;

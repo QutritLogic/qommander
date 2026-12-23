@@ -137,8 +137,6 @@ impl Decoding {
         ok
     }
 
-    /// The next decoded piece as interleaved samples, with its rate and channel count;
-    /// None at the end.
     /// A new decoder for the file's (new) audio track: chained Ogg files change it at each link.
     fn reset(&mut self) -> Result<(), String> {
         let track = self.format.default_track(TrackType::Audio).ok_or("no audio track after a new link")?;
@@ -148,6 +146,8 @@ impl Decoding {
         Ok(())
     }
 
+    /// The next decoded piece as interleaved samples, with its rate and channel count;
+    /// None at the end.
     fn next(&mut self) -> Result<Option<(u32, usize)>, String> {
         loop {
             let packet = match self.format.next_packet() {

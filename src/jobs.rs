@@ -19,8 +19,6 @@ use std::thread;
 use std::time::Duration;
 use crate::bus::{AppHandle, Event, Manager, State};
 
-/// Cancel and pause flags for one job. The condvar wakes a paused (or retry-sleeping)
-/// worker when it is resumed or cancelled.
 /// The rule for every file already there, and other rules for some of those asked about (by
 /// their place in the list).
 #[derive(Debug, Clone)]
@@ -58,6 +56,8 @@ fn ask_first(app: &AppHandle, t: &mut Transfer, ctl: &Control, id: u64, work: &[
     jobs.set_asking(id, false);
 }
 
+/// Cancel and pause flags for one job. The condvar wakes a paused (or retry-sleeping)
+/// worker when it is resumed or cancelled.
 #[derive(Default)]
 pub struct Control {
     cancel: AtomicBool,
@@ -735,9 +735,6 @@ fn spawn_remote(
     id
 }
 
-/// Extracts `inners` (selected in the archive folder `base`) to `dest`. The files go to a
-/// scratch folder inside `dest` first, then move into place, so the usual conflict handling
-/// applies and the moves are instant renames on the same disk.
 /// The work of an unpack job: extracts into a scratch folder next to `dest`, then moves the
 /// result into place with the copy engine (which handles conflicts), so a stopped or failed
 /// extraction leaves nothing half-done at the destination. `bytes` is what it will write.
@@ -768,6 +765,9 @@ pub(crate) fn extract_job(t: &mut Transfer, id: u64, arch: &Path, inners: &[Stri
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// Extracts `inners` (selected in the archive folder `base`) to `dest`. The files go to a
+/// scratch folder inside `dest` first, then move into place, so the usual conflict handling
+/// applies and the moves are instant renames on the same disk.
 fn spawn_extract(app: AppHandle, jobs: &Jobs, arch: PathBuf, inners: Vec<String>, base: String, dest: PathBuf, conflict: Conflict) -> u64 {
     let mut devices: Vec<u64> = [device_of(&arch), device_of(&dest)].into_iter().flatten().collect();
     devices.dedup();

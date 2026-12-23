@@ -9,7 +9,6 @@ use super::theme::Theme;
 use super::{App, fmt};
 use eframe::egui::{self, Color32, FontId, Key, RichText, text::LayoutJob};
 
-/// A run of text and its colour class ("" plain, "c" comment, "k" keyword …).
 use crate::highlight::Run;
 
 pub enum Content {

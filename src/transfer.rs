@@ -221,8 +221,8 @@ pub struct Transfer {
     verified: u64,
     failed: Vec<FileEvent>,
     pending: Vec<FileEvent>,
-    /// Whether to list the files while counting them (copy and move jobs).
-    /// Where the job goes, when its files are to be listed in advance.
+    /// Where the job goes, when its files are to be listed while they are counted (copy and
+    /// move jobs).
     list_into: Option<PathBuf>,
     planned: Vec<(String, u64, String)>,
     /// The file on its way: source as shown, size, and the byte counts when it started.
@@ -306,7 +306,6 @@ fn was_skipped(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|e| e.is::<Skipped>())
 }
 
-/// Errors that will not go away by trying again.
 /// Where a file is written until it is complete (and verified): a hidden name next to it,
 /// renamed into place at the end. So a copy cut short by a crash, a power cut or an unplugged
 /// drive never leaves a truncated file under the real name, which a later "Overwrite older"
@@ -354,6 +353,7 @@ fn read_more(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
+/// False for errors that will not go away by trying again.
 fn retryable(e: &io::Error) -> bool {
     use io::ErrorKind::*;
     !matches!(e.kind(), NotFound | PermissionDenied | AlreadyExists | InvalidInput | StorageFull | ReadOnlyFilesystem | FileTooLarge)
@@ -369,7 +369,6 @@ fn unique_name(fs: &Fs, p: &Path) -> PathBuf {
         .unwrap()
 }
 
-/// Bytes and file count below `p` (or of `p` itself if it is a file).
 /// Threads for counting a local tree; more gained nothing on a USB drive with NTFS.
 const COUNT_THREADS: usize = 4;
 
@@ -457,6 +456,7 @@ fn count_local(
     })
 }
 
+/// Bytes and file count below `p` (or of `p` itself if it is a file).
 #[cfg(test)]
 fn tree_size(fs: &Fs, p: &Path) -> (u64, u64) {
     fs.walk_files(p).iter().fold((0, 0), |(b, n), (_, m)| (b + m.len, n + 1))
@@ -1630,9 +1630,6 @@ impl Transfer {
         Ok(())
     }
 
-    /// Returns whether the copy was verified.
-    /// Renames a finished `part` to `dst`, replacing what is there (a server's rename may
-    /// refuse to replace, and nothing renames a file over a folder: then that goes first).
     /// Leaves a file out: what was written of it goes, what was there under its name stays.
     fn skip_file(&mut self, src: &Path, dst: &Path, part: &Path, mark: &Path, len: u64, base: (u64, u64)) {
         let _ = self.dst.remove_file(part);
@@ -1647,6 +1644,8 @@ impl Transfer {
         self.record(src, dst, "skipped", len, Some(Skipped.to_string()));
     }
 
+    /// Renames a finished `part` to `dst`, replacing what is there (a server's rename may
+    /// refuse to replace; a folder in the way stays, and the rename fails).
     fn put_in_place(&self, part: &Path, dst: &Path) -> io::Result<()> {
         if self.set_aside.as_deref() == Some(dst) && self.dst.exists(dst) {
             self.dst.rename(dst, &unique_name(&self.dst, dst))?;
@@ -1664,6 +1663,7 @@ impl Transfer {
         }
     }
 
+    /// Returns whether the copy was verified.
     fn copy_and_verify(&mut self, src: &Path, dst: &Path, meta: &Meta, offset: u64) -> io::Result<bool> {
         self.set_phase("copying");
         let streamed = self.copy_file(src, dst, meta, offset)?;

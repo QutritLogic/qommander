@@ -935,7 +935,6 @@ fn pack_7z(sources: &[PathBuf], out: &Path, total: u64, progress: &mut dyn FnMut
 mod tests {
     use super::*;
 
-    /// D14: a file that got shorter while being packed is an error, never a broken archive.
     #[test]
     fn picks_a_folder_with_what_is_in_it() {
         let p = Picked::new(&["a/b".into(), "c/".into()]);
@@ -974,6 +973,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// D14: a file that got shorter while being packed is an error, never a broken archive.
     #[test]
     fn a_shrunk_file_fails_the_pack() {
         let mut short = Exact { inner: &b"abc"[..], left: 5, name: "f.bin".into() };
