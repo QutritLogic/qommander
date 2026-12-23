@@ -7,7 +7,7 @@
 //! through the `7z` program. Archives are read-only here.
 
 use crate::fsops::Entry;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -89,6 +89,8 @@ struct Item {
     size: u64,
     mtime: i64,
     mode: u32,
+    /// A folder with no entry of its own: its date and mode here are made up.
+    implied: bool,
 }
 
 /// The last few archives' contents, keyed by path, and by modification and change time (to
@@ -117,6 +119,7 @@ fn index(archive: &Path) -> io::Result<Arc<Vec<Item>>> {
             size: single_size(archive, c)?,
             mtime: meta.mtime(),
             mode: 0o100644,
+            implied: false,
         }],
         Kind::SevenZip => index_7z(archive)?,
     };
@@ -135,7 +138,7 @@ fn index(archive: &Path) -> io::Result<Arc<Vec<Item>>> {
     let mut seen = BTreeSet::new();
     for (path, mtime) in implied {
         if seen.insert(path.clone()) {
-            items.push(Item { path, is_dir: true, link: None, hard: false, size: 0, mtime, mode: 0o40755 });
+            items.push(Item { path, is_dir: true, link: None, hard: false, size: 0, mtime, mode: 0o40755, implied: true });
         }
     }
     let items = Arc::new(items);
@@ -227,7 +230,7 @@ fn index_zip(archive: &Path) -> io::Result<Vec<Item>> {
         let is_dir = f.is_dir();
         let mode = f.unix_mode().unwrap_or(if is_dir { 0o40755 } else { 0o100644 });
         let link = f.is_symlink().then(String::new);
-        items.push(Item { path, is_dir, link, hard: false, size: f.size(), mtime, mode });
+        items.push(Item { path, is_dir, link, hard: false, size: f.size(), mtime, mode, implied: false });
     }
     Ok(items)
 }
@@ -246,7 +249,7 @@ fn index_tar(archive: &Path, comp: Comp) -> io::Result<Vec<Item>> {
             continue;
         }
         let mode = h.mode().unwrap_or(0o644) | if kind.is_dir() { 0o40000 } else if link.is_some() { 0o120000 } else { 0o100000 };
-        items.push(Item { path, is_dir: kind.is_dir(), link, hard: kind.is_hard_link(), size: h.size().unwrap_or(0), mtime: h.mtime().unwrap_or(0) as i64, mode });
+        items.push(Item { path, is_dir: kind.is_dir(), link, hard: kind.is_hard_link(), size: h.size().unwrap_or(0), mtime: h.mtime().unwrap_or(0) as i64, mode, implied: false });
     }
     Ok(items)
 }
@@ -286,7 +289,7 @@ fn index_7z(archive: &Path) -> io::Result<Vec<Item>> {
             }
         });
         let link = perms.filter(|p| p.starts_with('l')).map(|_| get("Symbolic Link").to_string());
-        items.push(Item { path, is_dir, link, hard: false, size: get("Size").parse().unwrap_or(0), mtime, mode });
+        items.push(Item { path, is_dir, link, hard: false, size: get("Size").parse().unwrap_or(0), mtime, mode, implied: false });
     }
     Ok(items)
 }
@@ -383,6 +386,8 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
     let mut done = 0u64;
     // Links are made after everything else, so no file is ever written through one.
     let mut links: Vec<(PathBuf, String, bool)> = Vec::new();
+    // The files this extraction wrote: what a hard link may be copied from.
+    let mut written: HashSet<PathBuf> = HashSet::new();
     let mut write = |path: &str, item: Option<&Item>, src: &mut dyn Read, done: &mut u64| -> io::Result<()> {
         let Some(r) = rel(path) else { return Ok(()) };
         let out = dest.join(&r);
@@ -390,37 +395,20 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
             links.push((out, i.link.clone().unwrap_or_default(), i.hard));
             return Ok(());
         }
-        if let Some(dir) = out.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        if has_link_between(dest, &out) {
-            return Err(other(format!("{path}: refusing to write through a symbolic link")));
-        }
-        let mut f = File::create(&out)?;
-        let mut buf = vec![0u8; 256 << 10];
-        loop {
-            let n = src.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            f.write_all(&buf[..n])?;
-            *done += n as u64;
-            if !progress(path, *done) {
-                drop(f);
-                let _ = fs::remove_file(&out);
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
-        }
-        if let Some(i) = item {
-            use std::os::unix::fs::PermissionsExt;
-            // No setuid, setgid or sticky bits from an archive.
-            let _ = f.set_permissions(fs::Permissions::from_mode(i.mode & 0o777));
-            let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.mtime.max(0) as u64));
-        }
+        write_file(dest, &out, path, item, src, done, progress)?;
+        written.insert(out);
         Ok(())
     };
     let items = index(archive)?;
     let find = |p: &str| items.iter().find(|i| i.path == p);
+    // The folders this will make get their own date and permissions at the end; those there
+    // already keep theirs.
+    let made: Vec<(PathBuf, u32, i64)> = items
+        .iter()
+        .filter(|i| i.is_dir && !i.implied && wanted(&i.path))
+        .filter_map(|i| Some((dest.join(rel(&i.path)?), i.mode, i.mtime)))
+        .filter(|(out, ..)| out.symlink_metadata().is_err())
+        .collect();
     // Folders first, so empty ones exist too.
     for i in items.iter().filter(|i| i.is_dir && wanted(&i.path)) {
         if let Some(r) = rel(&i.path) {
@@ -472,6 +460,8 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
         }
         Kind::SevenZip => extract_7z(archive, &selected, base, dest, &items, progress)?,
     }
+    // Hard links whose other name wasn't unpacked: (where that is in the archive, where to).
+    let mut missing: Vec<(String, PathBuf)> = Vec::new();
     for (out, target, hard) in links {
         // A path that is already a folder (other entries live under it) stays one.
         if out.symlink_metadata().is_ok_and(|m| m.is_dir()) || has_link_between(dest, &out) {
@@ -482,16 +472,98 @@ pub fn extract(archive: &Path, selected: &[String], base: &str, dest: &Path, pro
         }
         let _ = fs::remove_file(&out);
         if hard {
-            // The other entry, extracted alongside (if it was selected): copy its contents. Only
-            // a regular file this extraction wrote: a hard link to a symbolic link (one pointing
-            // at ~/.ssh/id_ed25519) would otherwise copy a file from outside into the folder.
-            let from = clean(&target).and_then(|t| rel(&t)).map(|r| dest.join(r));
-            if let Some(from) = from.filter(|f| f.symlink_metadata().is_ok_and(|m| m.is_file()) && !has_link_between(dest, f)) {
-                fs::copy(from, &out)?;
+            // A hard link to a hard link: follow to the entry that holds the contents.
+            let mut to = clean(&target);
+            for _ in 0..40 {
+                match to.as_deref().and_then(find).filter(|i| i.hard) {
+                    Some(i) => to = i.link.as_deref().and_then(clean),
+                    None => break,
+                }
+            }
+            let Some(to) = to else { continue };
+            // The other entry, extracted alongside: copy its contents. Only a regular file this
+            // extraction wrote: a hard link to a symbolic link (one pointing at
+            // ~/.ssh/id_ed25519) would otherwise copy a file from outside into the folder, and
+            // one already at the destination needn't hold the same.
+            match rel(&to).map(|r| dest.join(r)).filter(|f| written.contains(f)) {
+                Some(from) if !has_link_between(dest, &from) => {
+                    fs::copy(from, &out)?;
+                }
+                _ => missing.push((to, out)),
             }
         } else {
             std::os::unix::fs::symlink(target, &out)?;
         }
+    }
+    // Those come out of the archive once more. (Only a tar has hard links.)
+    if let Some(Kind::Tar(c)) = kind_of(&name)
+        && !missing.is_empty()
+    {
+        let mut tar = tar::Archive::new(decoder(File::open(archive)?, c)?);
+        for e in tar.entries()? {
+            let mut e = e?;
+            let kind = e.header().entry_type();
+            if !(kind.is_file() || kind == tar::EntryType::Continuous) {
+                continue;
+            }
+            let Some(path) = clean(&e.path()?.to_string_lossy()) else { continue };
+            let mut outs = missing.iter().filter(|(to, _)| *to == path).map(|(_, out)| out);
+            let Some(first) = outs.next() else { continue };
+            write_file(dest, first, &path, find(&path), &mut e, &mut done, progress)?;
+            for out in outs {
+                fs::copy(first, out)?;
+            }
+        }
+    }
+    set_folder_metadata(dest, made);
+    Ok(())
+}
+
+/// Dates and permissions of unpacked folders, once everything is in them (each file put in one
+/// changes its date), the innermost first. Permissions as tar gives them: less the umask, and
+/// the owner can always work in the folder.
+fn set_folder_metadata(dest: &Path, mut folders: Vec<(PathBuf, u32, i64)>) {
+    use std::os::unix::fs::PermissionsExt;
+    folders.sort_by_key(|f| std::cmp::Reverse(f.0.components().count()));
+    for (out, mode, mtime) in folders {
+        if !out.symlink_metadata().is_ok_and(|m| m.is_dir()) || has_link_between(dest, &out) {
+            continue;
+        }
+        if let Ok(f) = File::open(&out) {
+            let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime.max(0) as u64));
+            let _ = f.set_permissions(fs::Permissions::from_mode(mode & 0o777 & !crate::vfs::umask() | 0o700));
+        }
+    }
+}
+
+/// Writes one file of an archive, `path` inside it, to `out`.
+fn write_file(dest: &Path, out: &Path, path: &str, item: Option<&Item>, src: &mut dyn Read, done: &mut u64, progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<()> {
+    if let Some(dir) = out.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    if has_link_between(dest, out) {
+        return Err(other(format!("{path}: refusing to write through a symbolic link")));
+    }
+    let mut f = File::create(out)?;
+    let mut buf = vec![0u8; 256 << 10];
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n])?;
+        *done += n as u64;
+        if !progress(path, *done) {
+            drop(f);
+            let _ = fs::remove_file(out);
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+    }
+    if let Some(i) = item {
+        use std::os::unix::fs::PermissionsExt;
+        // No setuid, setgid or sticky bits from an archive.
+        let _ = f.set_permissions(fs::Permissions::from_mode(i.mode & 0o777));
+        let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.mtime.max(0) as u64));
     }
     Ok(())
 }
@@ -630,10 +702,10 @@ pub fn pack(sources: &[PathBuf], out: &Path, format: PackFormat, total: u64, pro
     }
     let result = match format {
         PackFormat::Zip => pack_zip(sources, &part, progress),
-        PackFormat::TarGz => pack_tar(sources, flate2::write::GzEncoder::new(crate::vfs::create_private(&part)?, flate2::Compression::default()), progress)
+        PackFormat::TarGz => pack_tar(sources, flate2::write::GzEncoder::new(crate::vfs::create_private(&part)?, flate2::Compression::default()), &part, progress)
             .and_then(|w| w.finish().map(|_| ())),
-        PackFormat::TarXz => pack_tar(sources, xz_encoder(crate::vfs::create_private(&part)?)?, progress).and_then(|w| w.finish().map(|_| ())),
-        PackFormat::TarZst => pack_tar(sources, zstd::Encoder::new(crate::vfs::create_private(&part)?, 3)?, progress).and_then(|w| w.finish().map(|_| ())),
+        PackFormat::TarXz => pack_tar(sources, xz_encoder(crate::vfs::create_private(&part)?)?, &part, progress).and_then(|w| w.finish().map(|_| ())),
+        PackFormat::TarZst => pack_tar(sources, zstd::Encoder::new(crate::vfs::create_private(&part)?, 3)?, &part, progress).and_then(|w| w.finish().map(|_| ())),
         PackFormat::SevenZip => pack_7z(sources, &part, total, progress),
     }
     .map_err(|e| if stopped { io::Error::new(io::ErrorKind::Interrupted, "cancelled") } else { e })
@@ -654,8 +726,13 @@ pub fn pack(sources: &[PathBuf], out: &Path, format: PackFormat, total: u64, pro
 
 /// Every file and folder under `sources`, with its name relative to their shared parent.
 /// A folder that can't be read stops the pack: an archive silently missing it would look
-/// complete.
-fn walk(sources: &[PathBuf]) -> io::Result<Vec<(PathBuf, String)>> {
+/// complete. `part` is the archive being written, which may lie inside a source: it is left
+/// out, or it would be packed into itself.
+fn walk(sources: &[PathBuf], part: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+    use std::os::unix::fs::MetadataExt;
+    // Known by device and inode: a link can lead to the same folder by another path.
+    let file_id = |p: &Path| fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let part_id = file_id(part);
     let mut out = Vec::new();
     for src in sources {
         let parent = src.parent().unwrap_or(Path::new("/"));
@@ -664,6 +741,9 @@ fn walk(sources: &[PathBuf]) -> io::Result<Vec<(PathBuf, String)>> {
                 let at = err.path().map(|p| p.display().to_string()).unwrap_or_default();
                 io::Error::other(format!("{at}: can't be read ({err}); nothing was packed"))
             })?;
+            if Some(e.file_name()) == part.file_name() && file_id(e.path()) == part_id {
+                continue;
+            }
             if let Ok(rel) = e.path().strip_prefix(parent) {
                 out.push((e.path().to_path_buf(), rel.to_string_lossy().into_owned()));
             }
@@ -672,8 +752,9 @@ fn walk(sources: &[PathBuf]) -> io::Result<Vec<(PathBuf, String)>> {
     Ok(out)
 }
 
-/// Exactly `left` bytes of a file, the size its tar header gives: a file that got shorter
-/// while being packed is an error (the archive would be broken), one that grew is cut there.
+/// Exactly `left` bytes of a file, the size it had when its packing started: a file that got
+/// shorter while being packed is an error (a tar would be broken, a zip quietly incomplete),
+/// one that grew is cut there, so that one still being written to can't keep a pack going.
 struct Exact<R> {
     inner: R,
     left: u64,
@@ -714,7 +795,7 @@ fn pack_zip(sources: &[PathBuf], out: &Path, progress: &mut dyn FnMut(&str, u64)
     use std::os::unix::fs::MetadataExt;
     let mut zip = zip::ZipWriter::new(crate::vfs::create_private(out)?);
     let mut done = 0;
-    for (path, name) in walk(sources)? {
+    for (path, name) in walk(sources, out)? {
         let meta = fs::symlink_metadata(&path)?;
         let mut opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
@@ -729,7 +810,8 @@ fn pack_zip(sources: &[PathBuf], out: &Path, progress: &mut dyn FnMut(&str, u64)
             zip.add_directory(name, opts).map_err(io::Error::other)?;
         } else if meta.is_file() {
             zip.start_file(&name, opts).map_err(io::Error::other)?;
-            copy_progress(&mut File::open(&path)?, &mut zip, &name, &mut done, progress)?;
+            let mut exact = Exact { inner: File::open(&path)?, left: meta.len(), name: name.clone() };
+            copy_progress(&mut exact, &mut zip, &name, &mut done, progress)?;
         }
     }
     zip.finish().map_err(io::Error::other)?;
@@ -743,11 +825,11 @@ fn zip_time(secs: i64) -> Option<zip::DateTime> {
     zip::DateTime::from_date_and_time((tm.tm_year + 1900).clamp(1980, 2107) as u16, tm.tm_mon as u8 + 1, tm.tm_mday as u8, tm.tm_hour as u8, tm.tm_min as u8, tm.tm_sec as u8).ok()
 }
 
-fn pack_tar<W: Write>(sources: &[PathBuf], w: W, progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<W> {
+fn pack_tar<W: Write>(sources: &[PathBuf], w: W, part: &Path, progress: &mut dyn FnMut(&str, u64) -> bool) -> io::Result<W> {
     let mut tar = tar::Builder::new(w);
     tar.follow_symlinks(false);
     let mut done = 0;
-    for (path, name) in walk(sources)? {
+    for (path, name) in walk(sources, part)? {
         let meta = fs::symlink_metadata(&path)?;
         let mut header = tar::Header::new_gnu();
         header.set_metadata_in_mode(&meta, tar::HeaderMode::Complete);
@@ -838,6 +920,35 @@ mod tests {
 
     /// D14: a file that got shorter while being packed is an error, never a broken archive.
     #[test]
+    fn unpacked_folders_keep_their_date_and_permissions() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("qommander-unpack-dirs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dest/kept")).unwrap();
+        let was = fs::metadata(dir.join("dest/kept")).unwrap().permissions().mode();
+        let mut tar = tar::Builder::new(File::create(dir.join("a.tar")).unwrap());
+        for (path, is_dir) in [("private/", true), ("private/sub/", true), ("private/sub/f", false), ("kept/", true), ("implied/f", false)] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(if is_dir { tar::EntryType::Directory } else { tar::EntryType::Regular });
+            h.set_mode(if is_dir { 0o700 } else { 0o644 });
+            h.set_mtime(1_000_000);
+            h.set_size(0);
+            tar.append_data(&mut h, path, io::empty()).unwrap();
+        }
+        tar.finish().unwrap();
+        extract(&dir.join("a.tar"), &["".into()], "", &dir.join("dest"), &mut |_, _| true).unwrap();
+        let meta = |p: &str| fs::metadata(dir.join("dest").join(p)).unwrap();
+        for p in ["private", "private/sub"] {
+            assert_eq!((meta(p).mode() & 0o777, meta(p).mtime()), (0o700, 1_000_000), "{p}");
+        }
+        // One that was there keeps its own, and one without an entry is just a new folder.
+        assert_eq!(meta("kept").permissions().mode(), was);
+        assert_ne!(meta("kept").mtime(), 1_000_000);
+        assert_ne!(meta("implied").mtime(), 1_000_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_shrunk_file_fails_the_pack() {
         let mut short = Exact { inner: &b"abc"[..], left: 5, name: "f.bin".into() };
         let mut out = Vec::new();
@@ -859,7 +970,7 @@ mod tests {
         fs::create_dir_all(dir.join("src/private")).unwrap();
         fs::write(dir.join("src/private/secret.txt"), "x").unwrap();
         fs::set_permissions(dir.join("src/private"), fs::Permissions::from_mode(0o000)).unwrap();
-        let r = walk(&[dir.join("src")]);
+        let r = walk(&[dir.join("src")], &dir.join("t.zip"));
         fs::set_permissions(dir.join("src/private"), fs::Permissions::from_mode(0o755)).unwrap();
         let _ = fs::remove_dir_all(&dir);
         // root reads anything; then there is nothing to refuse.
@@ -983,6 +1094,34 @@ mod tests {
         assert_eq!(fs::read(dir.join("dest/proj/a.txt")).unwrap(), b"hi");
         assert!(!dir.join("dest/pax_global_header").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hard_link_unpacks_without_its_other_name() {
+        let dir = std::env::temp_dir().join(format!("qommander-hardlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dest")).unwrap();
+        let tar = dir.join("t.tar");
+        let mut b = tar::Builder::new(File::create(&tar).unwrap());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(4);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "d/a.txt", &b"AAAA"[..]).unwrap();
+        for (name, to) in [("d/b.txt", "d/a.txt"), ("d/c.txt", "d/b.txt")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Link);
+            h.set_size(0);
+            b.append_link(&mut h, name, to).unwrap();
+        }
+        b.finish().unwrap();
+        drop(b);
+        // An unrelated file under the other name, already at the destination.
+        fs::write(dir.join("dest/a.txt"), "somebody else's").unwrap();
+        extract(&tar, &["d/b.txt".into(), "d/c.txt".into()], "d", &dir.join("dest"), &mut |_, _| true).unwrap();
+        assert_eq!(fs::read(dir.join("dest/b.txt")).unwrap(), b"AAAA");
+        assert_eq!(fs::read(dir.join("dest/c.txt")).unwrap(), b"AAAA");
+        assert_eq!(fs::read(dir.join("dest/a.txt")).unwrap(), b"somebody else's");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

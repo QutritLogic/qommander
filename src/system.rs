@@ -340,12 +340,25 @@ pub(crate) fn extracted(p: &Path) -> Result<Option<PathBuf>, String> {
     (&arch, &inner, std::fs::metadata(&arch).and_then(|m| m.modified()).ok()).hash(&mut h);
     let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("qommander/archives").join(format!("{:016x}", h.finish()));
     let base = inner.rsplit_once('/').map(|(b, _)| b).unwrap_or("");
-    let out = dir.join(inner.rsplit('/').next().unwrap_or(&inner));
+    let name = inner.rsplit('/').next().unwrap_or(&inner);
+    let out = dir.join(name);
     if !out.exists() {
-        std::fs::create_dir_all(&dir).map_err(err)?;
-        crate::archive::extract(&arch, std::slice::from_ref(&inner), base, &dir, &mut |_, _| true).map_err(err)?;
+        extract_whole(&arch, &inner, base, &out).map_err(err)?;
     }
     Ok(Some(out))
+}
+
+/// Unpacks `inner` to `out`, which appears only once all of it is there: a failed unpack must
+/// not leave a partial file that the next open takes for the whole one.
+fn extract_whole(arch: &Path, inner: &str, base: &str, out: &Path) -> std::io::Result<()> {
+    let (Some(dir), Some(name)) = (out.parent(), out.file_name()) else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+    let scratch = dir.join(format!(".unpacking-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch)?;
+    let done = crate::archive::extract(arch, &[inner.to_string()], base, &scratch, &mut |_, _| true)
+        .and_then(|()| std::fs::rename(scratch.join(name), out));
+    let _ = std::fs::remove_dir_all(&scratch);
+    done
 }
 
 pub fn open_path(path: String) -> Result<(), String> {
@@ -609,5 +622,29 @@ mod tests {
     fn percent_decoding_takes_two_hex_digits_only() {
         assert_eq!(percent_decode("/a%20b/%C3%A5"), "/a b/å");
         assert_eq!(percent_decode("%+5 %2 %zz 100%"), "%+5 %2 %zz 100%");
+    }
+}
+
+#[cfg(test)]
+mod unpack_tests {
+    #[test]
+    fn a_failed_unpack_leaves_nothing_to_open() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("qommander-unpack-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rng = crate::testtree::Rng(5);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&rng.bytes(2 << 20)).unwrap();
+        let whole = gz.finish().unwrap();
+        let arch = dir.join("big.bin.gz");
+        std::fs::write(&arch, &whole[..whole.len() / 2]).unwrap();
+        let out = dir.join("cache/big.bin");
+        assert!(super::extract_whole(&arch, "big.bin", "", &out).is_err());
+        assert_eq!(std::fs::read_dir(dir.join("cache")).unwrap().count(), 0);
+        std::fs::write(&arch, &whole).unwrap();
+        super::extract_whole(&arch, "big.bin", "", &out).unwrap();
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), 2 << 20);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -169,6 +169,7 @@ fn cancel(app: &mut App, o: &Settings) {
         app.ctx.set_zoom_factor(o.zoom);
     }
     let s = &mut app.settings;
+    s.theme_favs = o.theme_favs.clone();
     let relist = s.show_hidden != o.show_hidden || s.ext_in_name != o.ext_in_name;
     s.show_hidden = o.show_hidden;
     s.ext_in_name = o.ext_in_name;
@@ -748,4 +749,21 @@ fn labelled_field(ui: &mut Ui, theme: &Theme, label: &str, w: f32, add: impl FnO
         ui.label(egui::RichText::new(label).size(12.0).color(theme.muted));
         add(ui);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "builds a real App: see ui/apptests.rs"]
+    fn app_cancel_puts_back_the_favourite_themes() {
+        let mut a = crate::ui::apptests::app(&egui::Context::default());
+        a.settings.theme_favs = vec!["dracula".into()];
+        let before = a.settings.clone();
+        toggle_fav(&mut a, "nord");
+        toggle_fav(&mut a, "dracula");
+        cancel(&mut a, &before);
+        assert_eq!(a.settings.theme_favs, ["dracula"]);
+    }
 }

@@ -34,6 +34,8 @@ mod picklist;
 mod menu;
 mod music;
 mod recorder;
+#[cfg(test)]
+mod apptests;
 
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;
@@ -41,6 +43,8 @@ use dialogs::Dialog;
 use eframe::egui::{self, Color32, Key, Modifiers, class::HasClasses};
 use pane::{Pane, Row, Tab};
 use settings::{Settings, Stored};
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use theme::{Catalogue, Theme};
@@ -77,6 +81,8 @@ pub struct LoadOpts {
     pub no_history: bool,
     /// Don't log in when the server isn't connected (already tried).
     pub no_login: bool,
+    /// Back and Forward: where in the tab's history this folder is.
+    pub hpos: Option<usize>,
 }
 
 pub struct App {
@@ -115,6 +121,8 @@ pub struct App {
     /// Where to carry on playing in that full view.
     pub audio_resume: Option<f64>,
     pub jobs: jobs::JobList,
+    /// Work on files under way that isn't a job (a delete, a multi-rename).
+    pub working: Vec<String>,
     cmdline: String,
     /// Rows or a tab being dragged.
     pub drag: Option<dnd::Drag>,
@@ -192,6 +200,7 @@ impl App {
             audio_focus: None,
             audio_resume: None,
             jobs: jobs::JobList::default(),
+            working: Vec::new(),
             cmdline: String::new(),
             drag: None,
             clip: None,
@@ -234,6 +243,9 @@ impl App {
             app.settings.rest.remove(k);
         }
         legal::check_disclaimer(&mut app);
+        if let Some(w) = stored.warning {
+            app.error(w);
+        }
         app
     }
 
@@ -248,6 +260,49 @@ impl App {
             let _ = tx.send(Box::new(move |app: &mut App| then(app, r)));
             ctx.request_repaint();
         });
+    }
+
+    /// Runs `work` on each of `items` on at most `threads` threads, handing each result to `then`
+    /// on the window's thread as it comes.
+    pub fn spawn_each<I: Send + 'static, R: Send + 'static>(
+        &self,
+        items: Vec<I>,
+        threads: usize,
+        work: impl Fn(&I) -> R + Send + Sync + 'static,
+        then: impl Fn(&mut App, I, R) + Send + Sync + 'static,
+    ) {
+        let n = threads.min(items.len());
+        let todo = Arc::new(std::sync::Mutex::new(VecDeque::from(items)));
+        let (work, then) = (Arc::new(work), Arc::new(then));
+        for _ in 0..n {
+            let (todo, work, then) = (todo.clone(), work.clone(), then.clone());
+            let (tx, ctx) = (self.done_tx.clone(), self.ctx.clone());
+            std::thread::spawn(move || {
+                let next = || todo.lock().unwrap().pop_front();
+                while let Some(item) = next() {
+                    let r = work(&item);
+                    let then = then.clone();
+                    let _ = tx.send(Box::new(move |app: &mut App| then(app, item, r)));
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    /// `spawn` for work that changes files and takes a while: quitting asks about it too.
+    pub fn spawn_work<R: Send + 'static>(&mut self, what: String, work: impl FnOnce() -> R + Send + 'static, then: impl FnOnce(&mut App, R) + Send + 'static) {
+        self.working.push(what.clone());
+        self.spawn(work, move |app, r| {
+            if let Some(i) = app.working.iter().position(|w| *w == what) {
+                app.working.remove(i);
+            }
+            then(app, r);
+        });
+    }
+
+    /// Whether quitting now would cut something off.
+    pub fn busy(&self) -> bool {
+        self.jobs.busy() || !self.working.is_empty()
     }
 
     /// What "When done" reports.
@@ -300,7 +355,7 @@ impl App {
             let saved = settings::SavedPane { cur: p.cur, tabs: p.tabs.iter().map(Tab::saved).collect() };
             panes.insert(p.id.into(), serde_json::to_value(saved).unwrap_or_default());
         }
-        let stored = Stored { settings: self.settings.clone(), active: self.panes[self.active].id.into(), panes };
+        let stored = Stored { settings: self.settings.clone(), active: self.panes[self.active].id.into(), panes, warning: None };
         if let Err(e) = settings::save(&stored) {
             self.error(format!("Qommander couldn't save its settings and tabs: {e}"));
         }
@@ -366,6 +421,7 @@ impl App {
         let token = self.load_tokens;
         let tab = self.panes[pi].tab_mut();
         tab.load_seq += 1;
+        tab.going = opts.hpos;
         let (seq, tab_id) = (tab.load_seq, tab.id);
         let list = tab.list.clone().filter(|_| path == tab.path);
         tab.reading = Some((Instant::now(), token, 0, path.clone()));
@@ -428,11 +484,16 @@ impl App {
             return None;
         }
         pane.tabs[ti].reading = None;
+        let owed = std::mem::take(&mut pane.tabs[ti].refresh_owed);
+        let current = ti == pane.cur;
         let (listing, list) = match res {
             Ok(l) => l,
             Err(e) => {
                 if !opts.silent {
                     self.error(e);
+                }
+                if owed && current {
+                    self.refresh(pi);
                 }
                 let _ = path;
                 return Some(false);
@@ -442,7 +503,11 @@ impl App {
         // A pinned tab stays where it is: going elsewhere opens a new tab next to it.
         let mut ti = ti;
         if pane.tabs[ti].pinned && !pane.tabs[ti].path.is_empty() && listing.path != pane.tabs[ti].path {
-            let next = Tab::new("", pane.tabs[ti].sort.clone());
+            let mut next = Tab::new("", pane.tabs[ti].sort.clone());
+            // Back and Forward go on from the new tab.
+            if opts.hpos.is_some() {
+                next.history = pane.tabs[ti].history.clone();
+            }
             pane.tabs.insert(ti + 1, next);
             ti += 1;
             pane.cur = ti;
@@ -451,6 +516,10 @@ impl App {
         let changed = listing.path != tab.path && listing.archive.is_none();
         tab.list = list;
         tab.take_listing(listing.path.clone(), rows, listing.free, listing.archive, opts.focus.clone(), !opts.no_history);
+        // Only now that it is shown: a folder that is gone leaves the position where it was.
+        if let Some(p) = opts.hpos {
+            tab.hpos = p;
+        }
         if changed && !opts.silent {
             self.record_visit(&listing.path);
         }
@@ -466,8 +535,31 @@ impl App {
     }
 
     pub fn refresh(&mut self, pi: usize) {
-        let path = self.panes[pi].tab().path.clone();
+        let tab = self.panes[pi].tab_mut();
+        // Reading the folder shown would overtake the one being opened, and drop it.
+        if tab.reading.as_ref().is_some_and(|r| r.3 != tab.path) {
+            tab.refresh_owed = true;
+            return;
+        }
+        let path = tab.path.clone();
         self.load_dir(pi, path, LoadOpts { silent: true, no_history: true, ..Default::default() });
+    }
+
+    /// Gives up on the folder being read (Esc) and stays in the one shown; false when there is
+    /// nothing to give up on. A quick refresh doesn't count: it shows nothing to stop.
+    pub fn stop_waiting(&mut self) -> bool {
+        let pi = self.active;
+        let tab = self.tab_mut();
+        let Some(r) = &tab.reading else { return false };
+        if r.3 == tab.path && r.0.elapsed() < Duration::from_millis(700) {
+            return false;
+        }
+        tab.load_seq += 1;
+        tab.reading = None;
+        if std::mem::take(&mut tab.refresh_owed) {
+            self.refresh(pi);
+        }
+        true
     }
 
     pub fn refresh_all(&mut self) {
@@ -693,6 +785,11 @@ impl App {
                             // else (commands, Ctrl/Alt) end the search.
                             _ => {
                                 let plain = !(modifiers.ctrl || modifiers.alt || modifiers.command);
+                                // A space is part of a name: it comes as text too.
+                                if plain && *key == Key::Space {
+                                    consumed.push((*key, *modifiers));
+                                    continue;
+                                }
                                 if !plain || commands::for_key(*key, *modifiers).is_some() {
                                     self.pane_mut().qs = None;
                                 }
@@ -1093,7 +1190,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(450));
         }
         // The window's close button, or the desktop asking it to close.
-        if !self.quit && self.jobs.busy() && ctx.input(|i| i.viewport().close_requested()) {
+        if !self.quit && self.busy() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             commands::ask_quit(self);
             self.raise();
@@ -1103,7 +1200,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Reading cards animate while a folder loads.
-        if self.panes.iter().any(|p| p.tab().reading.is_some()) || self.jobs.busy() {
+        if self.panes.iter().any(|p| p.tab().reading.is_some()) || self.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }

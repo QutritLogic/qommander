@@ -637,24 +637,30 @@ fn go_parent(app: &mut App) {
 
 fn go_history(app: &mut App, d: isize) {
     let a = app.active;
-    let t = app.tab_mut();
-    let to = t.hpos as isize + d;
+    let t = app.tab();
+    let from = t.going.filter(|_| t.reading.is_some()).unwrap_or(t.hpos);
+    let to = from as isize + d;
     if to < 0 || to as usize >= t.history.len() {
         return;
     }
-    t.hpos = to as usize;
-    let path = t.history[t.hpos].clone();
-    app.load_dir(a, path, LoadOpts { no_history: true, ..Default::default() });
+    let path = t.history[to as usize].clone();
+    app.load_dir(a, path, LoadOpts { no_history: true, hpos: Some(to as usize), ..Default::default() });
 }
 
-fn calc_size(app: &mut App, pi: usize, name: String) {
-    let path = app.panes[pi].tab().full(&name);
-    let tab_id = app.panes[pi].tab().id;
-    app.spawn(
-        move || crate::fsops::dir_size(path, None),
-        move |app, s| {
-            if let Some(t) = app.panes[pi].tabs.iter_mut().find(|t| t.id == tab_id) {
-                t.dir_sizes.insert(name, s.bytes);
+/// Adds up what is in the folders `names` of panel `pi`, a few at a time.
+fn calc_sizes(app: &mut App, pi: usize, names: Vec<String>) {
+    let tab = app.panes[pi].tab();
+    let (tab_id, dir) = (tab.id, tab.path.clone());
+    let folders = names.into_iter().map(|n| (tab.full(&n), n)).collect();
+    app.spawn_each(
+        folders,
+        4,
+        |(path, _): &(String, String)| crate::fsops::dir_size(path.clone(), None).bytes,
+        move |app, (_, name), bytes| {
+            // Only where it was asked for: the tab may show another folder by now, with one
+            // of the same name.
+            if let Some(t) = app.panes[pi].tabs.iter_mut().find(|t| t.id == tab_id && t.path == dir) {
+                t.dir_sizes.insert(name, bytes);
                 if t.sort.key == "size" {
                     t.resort();
                 }
@@ -712,7 +718,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             let r = app.tab().row(c).clone();
             app.tab_mut().toggle_selected(c);
             if r.is_dir && !r.up && app.tab().selected.contains(&r.name) {
-                calc_size(app, a, r.name);
+                calc_sizes(app, a, vec![r.name]);
             }
         }
         SelectAll => {
@@ -732,6 +738,9 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         InvertSel => app.tab_mut().invert_selection(),
         Escape => {
+            if app.stop_waiting() {
+                return;
+            }
             let p = app.pane_mut();
             if p.quick_view {
                 p.quick_view = false;
@@ -855,7 +864,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             }
         }
         Quit => {
-            if app.jobs.busy() {
+            if app.busy() {
                 ask_quit(app);
             } else {
                 quit(app);
@@ -1057,9 +1066,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
         }
         CalcAllSizes => {
             let names: Vec<String> = app.tab().rows().filter(|r| r.is_dir && !r.up).map(|r| r.name.clone()).collect();
-            for n in names {
-                calc_size(app, a, n);
-            }
+            calc_sizes(app, a, names);
         }
         TogglePin => {
             let t = app.tab_mut();
@@ -1087,6 +1094,28 @@ pub fn run(app: &mut App, cmd: Cmd) {
 
 fn shell_quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./+,:@%".contains(c)) { s.to_string() } else { format!("'{}'", s.replace('\'', r"'\''")) }
+}
+
+/// What follows `cd`, with quotes and backslashes undone as the shell (and Tab completion)
+/// mean them, and whether something outside them would make it more than one command. A quote
+/// that is never closed is part of the name (Bob's).
+fn cd_argument(rest: &str) -> (String, bool) {
+    let (mut name, mut more, mut quote) = (String::new(), false, None);
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') if chars.peek().is_some_and(|n| "\"\\$`".contains(*n)) => name.extend(chars.next()),
+            (Some(_), c) => name.push(c),
+            (None, '\'' | '"') if chars.clone().any(|n| n == c) => quote = Some(c),
+            (None, '\\') => name.push(chars.next().unwrap_or('\\')),
+            (None, c) => {
+                more |= "&;|<>".contains(c);
+                name.push(c);
+            }
+        }
+    }
+    (name, more)
 }
 
 /// F5 / F6 / Shift+F5: asks where to, then queues the job.
@@ -1177,7 +1206,8 @@ fn delete(app: &mut App, permanent: bool) {
     app.dialogs.push(Dialog::confirm(title, &text, ok, permanent, move |app| {
         let n = paths.len();
         app.toast(format!("Deleting {n} item{}…", if n == 1 { "" } else { "s" }));
-        app.spawn(
+        app.spawn_work(
+            format!("Deleting · {what}"),
             move || crate::fsops::delete_paths(paths, permanent),
             move |app, res| {
                 if let Err(e) = res {
@@ -1205,10 +1235,13 @@ pub fn run_command_line(app: &mut App, line: String) {
     let a = app.active;
     let dir = app.tab().real_dir();
     if line == "cd" || line.starts_with("cd ") {
-        let to = line[2..].trim();
-        let to = if to.is_empty() { "~".to_string() } else { fmt::resolve(&dir, to.trim_matches(['\'', '"'])) };
-        app.load_dir(a, to, LoadOpts::default());
-        return;
+        let (name, more) = cd_argument(line[2..].trim());
+        let to = if name.is_empty() { "~".to_string() } else { fmt::resolve(&dir, &name) };
+        // "cd a && ls" is for the shell; "cd R&D" is a folder.
+        if !more || fmt::is_remote(&to) || crate::fsops::expand(&to).is_dir() {
+            app.load_dir(a, to, LoadOpts::default());
+            return;
+        }
     }
     if fmt::is_remote(&dir) {
         app.toast("Commands run on this computer only");
@@ -1218,4 +1251,22 @@ pub fn run_command_line(app: &mut App, line: String) {
         app.error(e);
     }
     app.refresh_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cd_takes() {
+        let plain = |s: &str| (s.to_string(), false);
+        assert_eq!(cd_argument("My\\ Folder/"), plain("My Folder/"));
+        assert_eq!(cd_argument("'My Folder'"), plain("My Folder"));
+        assert_eq!(cd_argument("\"a \\\"b\\\"\"/c"), plain("a \"b\"/c"));
+        assert_eq!(cd_argument("My Folder"), plain("My Folder"));
+        assert_eq!(cd_argument("Bob's stuff"), plain("Bob's stuff"));
+        assert_eq!(cd_argument("R\\&D"), plain("R&D"));
+        assert_eq!(cd_argument("R&D"), ("R&D".into(), true));
+        assert_eq!(cd_argument("a && ls"), ("a && ls".into(), true));
+    }
 }

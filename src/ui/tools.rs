@@ -378,7 +378,7 @@ fn ok_cancel(ui: &mut egui::Ui, app: &App, ok: &str) -> (bool, bool) {
 
 pub fn draw(app: &mut App, ui: &mut egui::Ui, t: &mut Tool) -> Outcome {
     let theme = app.theme.clone();
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let enter = super::dialogs::enter_pressed(ui);
     match t {
         Tool::Unpack { archives, from, into } => {
             // ↑ ↓ switch, so the choice needs no mouse.

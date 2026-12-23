@@ -162,28 +162,37 @@ pub fn complete(app: &mut App, caret: usize, menu_at: eframe::egui::Pos2) {
         dir = if dir.is_empty() { here } else { fmt::join(&here, &dir) };
     }
     let hidden = app.settings.show_hidden || word[slash..].starts_with('.');
-    let Ok(rd) = std::fs::read_dir(&dir) else { return };
-    let names = rd
-        .flatten()
-        .map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            let d = std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false);
-            (n, d)
-        })
-        .filter(|(n, _)| hidden || !n.starts_with('.'))
-        .collect();
-    match complete_word(&word, names) {
-        Completion::None => {}
-        Completion::Insert(t) => insert(app, start, caret, &t),
-        Completion::Choose(list) => {
-            let mut m = Menu::new(menu_at);
-            m.above = true;
-            for (label, text) in list {
-                m.item(&label, "", move |app| insert(app, start, caret, &text));
+    // Read on a thread: a drive or share that stopped answering would hang the window.
+    let line = app.cmdline.clone();
+    app.spawn(
+        move || names_in(&dir, hidden),
+        move |app, names| {
+            // Not if the line was changed meanwhile.
+            let Some(names) = names.filter(|_| app.cmdline == line) else { return };
+            match complete_word(&word, names) {
+                Completion::None => {}
+                Completion::Insert(t) => insert(app, start, caret, &t),
+                Completion::Choose(list) => {
+                    let mut m = Menu::new(menu_at);
+                    m.above = true;
+                    for (label, text) in list {
+                        m.item(&label, "", move |app| insert(app, start, caret, &text));
+                    }
+                    app.menu = Some(m);
+                }
             }
-            app.menu = Some(m);
-        }
-    }
+        },
+    );
+}
+
+/// The names in `dir`, and which are folders.
+fn names_in(dir: &str, hidden: bool) -> Option<Vec<(String, bool)>> {
+    let names = std::fs::read_dir(dir).ok()?.flatten().map(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let d = std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false);
+        (n, d)
+    });
+    Some(names.filter(|(n, _)| hidden || !n.starts_with('.')).collect())
 }
 
 #[cfg(test)]

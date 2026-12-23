@@ -144,10 +144,11 @@ impl Control {
         }
     }
 
-    /// Sleeps unless cancelled, or a file is to be skipped. Returns false if cancelled.
-    pub fn sleep(&self, d: Duration) -> bool {
+    /// Sleeps unless cancelled, or `file` (the one being waited for) is to be skipped. Returns
+    /// false if cancelled.
+    pub fn sleep(&self, d: Duration, file: Option<&str>) -> bool {
         let g = self.lock.lock().unwrap();
-        let _ = self.cv.wait_timeout_while(g, d, |_| !self.cancelled() && !self.skip_asked.load(Ordering::Relaxed)).unwrap();
+        let _ = self.cv.wait_timeout_while(g, d, |_| !self.cancelled() && !file.is_some_and(|f| self.skips(f))).unwrap();
         !self.cancelled()
     }
 }
@@ -165,6 +166,8 @@ struct Entry {
     held: bool,
     /// Waits for the user's answer: nothing waits behind it meanwhile.
     asking: bool,
+    /// Put ahead of a running job by the user: it takes over again after asking.
+    ahead: bool,
     /// Never started early or put on hold (Proton Drive's jobs).
     in_turn_only: bool,
 }
@@ -286,6 +289,7 @@ impl Queue {
         self.order.retain(|&o| o != id);
         let first = self.order.iter().position(|o| running.contains(o)).unwrap();
         self.order.insert(first, id);
+        self.entries.get_mut(&id).unwrap().ahead = true;
         Ok(())
     }
 
@@ -309,7 +313,7 @@ impl Jobs {
         let ctl = Arc::new(Control::default());
         let mut q = self.queue.lock().unwrap();
         q.order.push(id);
-        q.entries.insert(id, Entry { ctl: ctl.clone(), devices, running: false, held: false, forced: false, asking: false, claim: None, in_turn_only: false });
+        q.entries.insert(id, Entry { ctl: ctl.clone(), devices, running: false, held: false, forced: false, asking: false, ahead: false, claim: None, in_turn_only: false });
         (id, ctl)
     }
 
@@ -348,9 +352,18 @@ impl Jobs {
         self.queue.lock().unwrap().entries.get(&id).map(|e| e.ctl.clone())
     }
 
+    /// A job waiting for an answer is out of the others' way: those on hold for it go on, and it
+    /// takes over again once answered.
     fn set_asking(&self, id: u64, asking: bool) {
-        if let Some(e) = self.queue.lock().unwrap().entries.get_mut(&id) {
+        let mut q = self.queue.lock().unwrap();
+        if let Some(e) = q.entries.get_mut(&id) {
             e.asking = asking;
+            if asking {
+                q.resume_held();
+            } else if e.ahead {
+                // Refused if it can't any more: it then waits its turn.
+                let _ = q.take_over(id);
+            }
         }
         self.cv.notify_all();
     }
@@ -417,6 +430,9 @@ impl Jobs {
                 }
                 let item = q.order.remove(pos);
                 q.order.insert(to, item);
+                if delta > 0 {
+                    q.entries.get_mut(&id).unwrap().ahead = false;
+                }
             }
         }
         q.resume_held();
@@ -615,6 +631,8 @@ impl Drop for Slot {
             self.app.state::<Jobs>().finish(self.id);
             if self.copy_job {
                 let _ = self.app.emit("job-done", Done::crashed(self.id));
+            } else {
+                crate::when_done::other_job_done(&self.app);
             }
         }
     }
@@ -884,6 +902,18 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn a_skip_ends_only_the_wait_for_its_own_file() {
+        let c = Control::default();
+        c.skip("a".into());
+        let t = std::time::Instant::now();
+        assert!(c.sleep(Duration::from_millis(60), Some("b")));
+        assert!(t.elapsed() >= Duration::from_millis(60), "an earlier skip doesn't cut later waits short");
+        let t = std::time::Instant::now();
+        assert!(c.sleep(Duration::from_secs(20), Some("a")));
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
     fn jobs_on_the_same_disk_wait_their_turn() {
         let jobs = Arc::new(Jobs::default());
         let (a, _) = jobs.register(vec![1]);
@@ -1021,6 +1051,22 @@ mod tests {
         let waiter = std::thread::spawn(move || ctl.wait_answer().map(|a| a.all));
         jobs.answer(asking, Answer { all: Conflict::Older, each: Vec::new() });
         assert_eq!(waiter.join().unwrap(), Some(Conflict::Older));
+    }
+
+    #[test]
+    fn a_job_on_hold_goes_on_while_the_one_ahead_asks() {
+        let jobs = Jobs::default();
+        let (a, first) = jobs.register(vec![1]);
+        let (b, _) = jobs.register(vec![1]);
+        jobs.set_claim(a, copy_claim(Op::Copy, "/s/one", "/d"));
+        jobs.set_claim(b, copy_claim(Op::Copy, "/s/two", "/d"));
+        jobs.wait_turn(a);
+        jobs.reorder(b, -1).unwrap();
+        jobs.set_asking(b, true);
+        assert!(!first.is_paused() && !jobs.is_held(a), "a goes on while b asks");
+        jobs.set_asking(b, false);
+        assert!(first.is_paused() && jobs.is_held(a), "b takes over again");
+        jobs.wait_turn(b);
     }
 
     #[test]

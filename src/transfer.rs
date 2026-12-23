@@ -471,12 +471,12 @@ fn tree_size(fs: &Fs, p: &Path) -> (u64, u64) {
 
 /// Whether `existing` is older than `src` by more than a drive can blur: SMB keeps dates to
 /// 100 ns and FAT to 2 s, so a copy can read a little older than its source and still be it.
-fn older_by_more_than_precision(existing: SystemTime, src: SystemTime) -> bool {
+pub(crate) fn older_by_more_than_precision(existing: SystemTime, src: SystemTime) -> bool {
     existing < src && !same_time(existing, src)
 }
 
 /// Equal within 2 s, the resolution of FAT timestamps.
-fn same_time(a: SystemTime, b: SystemTime) -> bool {
+pub(crate) fn same_time(a: SystemTime, b: SystemTime) -> bool {
     a.duration_since(b).or_else(|_| b.duration_since(a)).is_ok_and(|d| d <= Duration::from_secs(2))
 }
 
@@ -1060,7 +1060,8 @@ impl Transfer {
         // Fail up front, rather than when the drive fills halfway through.
         let mut blocked = vec![false; work.len()];
         let (src_fs, dst_fs) = (self.src.clone(), self.dst.clone());
-        let shortfalls = space::check(&work, &known, self.op == Op::Move, self.conflict, &src_fs, &dst_fs, &mut || {
+        let choices = self.choices.clone();
+        let shortfalls = space::check(&work, &known, self.op == Op::Move, (self.conflict, &choices), &src_fs, &dst_fs, &mut || {
             self.emit(false);
             !self.cancelled()
         });
@@ -1120,7 +1121,7 @@ impl Transfer {
                 return Err(io::Error::other("cannot copy a folder into itself (the destination is inside it, through a link or another spelling)"));
             }
         }
-        if self.op == Op::Move && same_fs && !self.dst.exists(target) && self.src.rename(src, target).is_ok() {
+        if self.op == Op::Move && same_fs && !self.dst.exists(target) && self.rename_into_place(src, target).is_ok() {
             self.renamed(src, target);
             return Ok(());
         }
@@ -1139,6 +1140,15 @@ impl Transfer {
             self.moved.clear();
         }
         result
+    }
+
+    /// Renames without ever replacing: something may have taken the name since it was looked
+    /// for. (Where a drive can't promise that, the look has to do.)
+    fn rename_into_place(&self, src: &Path, target: &Path) -> io::Result<()> {
+        match self.src.rename_new(src, target) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => self.src.rename(src, target),
+            r => r,
+        }
     }
 
     /// Counts what a move renamed into place, as if copied.
@@ -1257,6 +1267,19 @@ impl Transfer {
     fn resolve(&mut self, src_meta: &Meta, src: &Path, dst: &Path) -> io::Result<Target> {
         let rule = self.choices.get(dst).copied().unwrap_or(self.conflict);
         self.set_aside = None;
+        // Resume only finishes what an earlier copy started: something of another kind under
+        // the name (a file where a folder goes, a link where a file goes) is not that.
+        if rule == Conflict::Resume
+            && let Ok(e) = self.dst.lstat(dst)
+            && !(e.is_file && src_meta.is_file)
+            && !(e.is_symlink && src_meta.is_symlink)
+        {
+            let kind = if e.is_symlink { "link" } else if e.is_dir { "folder" } else { "file" };
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a {kind} of that name is in the way; it was left as it is (rename or remove it first)"),
+            ));
+        }
         // Resume continues the hidden part file an interrupted copy left, if it matches.
         if rule == Conflict::Resume && src_meta.is_file {
             let part = part_path(dst);
@@ -1346,7 +1369,15 @@ impl Transfer {
                     return Ok(Target::Skip);
                 }
             }
-            Conflict::Resume => {}
+            // Two links (the rest was refused above): as for files, only an older one is replaced.
+            Conflict::Resume => {
+                if self.src.read_link(src)? == self.dst.read_link(dst)? {
+                    return Ok(Target::Complete);
+                }
+                if !older_by_more_than_precision(existing.mtime, src_meta.mtime) {
+                    return Ok(Target::Skip);
+                }
+            }
         }
         // A folder is never deleted to make room for a file or a link: that would take
         // everything in it (an older folder under "Overwrite older", or an archive's link).
@@ -1354,6 +1385,13 @@ impl Transfer {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "a folder of that name is in the way; it was left as it is (rename or remove it first)",
+            ));
+        }
+        // Nor is a link to a folder replaced by a folder: where it led would be lost.
+        if existing.is_symlink && src_meta.is_dir && rule != Conflict::RenameOld && self.dst.stat(dst).is_ok_and(|m| m.is_dir) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "a link to a folder is in the way; it was left as it is (rename or remove it first, or copy into the folder it leads to)",
             ));
         }
         // A file replacing a file stays until its replacement is complete (put_in_place renames
@@ -1462,6 +1500,13 @@ impl Transfer {
             t.emit(false);
         };
         // Checked before resolve(), which may remove a file being replaced.
+        if !meta.is_file && !meta.is_symlink {
+            // Named pipes, sockets and devices: opening a pipe would wait forever for a writer.
+            self.skipped += 1;
+            self.record(src, dst, "skipped", 0, Some("not a regular file (a named pipe, socket or device); not copied".into()));
+            settle(self);
+            return Ok(());
+        }
         if meta.is_file && len > space::FAT_MAX_FILE && self.dst.volume(dst).is_some_and(|v| v.fat) {
             let why = format!("{} is too big for this drive: FAT can't store files over 4 GB (exFAT and NTFS can)", space::size(len));
             self.record(src, dst, "failed", len, Some(why));
@@ -1507,14 +1552,6 @@ impl Transfer {
             return Ok(());
         }
 
-        if !meta.is_file {
-            // Named pipes, sockets and devices: opening a pipe would wait forever for a writer.
-            self.skipped += 1;
-            self.record(src, &dst, "skipped", 0, Some("not a regular file (a named pipe, socket or device); not copied".into()));
-            settle(self);
-            return Ok(());
-        }
-
         let part = part_path(&dst);
         let mark = part_src_path(&dst);
         let mut attempt = 0;
@@ -1537,7 +1574,10 @@ impl Transfer {
                     _ => Ok(()),
                 },
             };
-            match self.copy_and_verify(src, &part, meta, offset).and_then(|v| unmark(self).and_then(|()| self.put_in_place(&part, &dst)).map(|()| v)) {
+            let copied = self.copy_and_verify(src, &part, meta, offset);
+            // Whether what follows can only fail to give a finished copy its name.
+            let complete = copied.is_ok();
+            match copied.and_then(|v| unmark(self).and_then(|()| self.put_in_place(&part, &dst)).map(|()| v)) {
                 Ok(verified) => {
                     if self.src.is_local() && self.dst.is_local() {
                         Fs::copy_xattrs(src, &dst);
@@ -1566,7 +1606,7 @@ impl Transfer {
                     self.dst.refresh();
                     self.current = format!("{} — retry {attempt}/{} after: {e}", src.display(), self.retries);
                     self.emit(true);
-                    if !self.ctl.sleep(self.retry_delay) {
+                    if !self.ctl.sleep(self.retry_delay, self.file.as_ref().map(|f| f.0.as_str())) {
                         let _ = self.dst.remove_file(&part);
                         let _ = self.dst.remove_file(&mark);
                         return Err(interrupted());
@@ -1576,7 +1616,7 @@ impl Transfer {
                         break;
                     }
                 }
-                Err(e) if self.dst.lstat(&part).is_ok_and(|m| m.is_file) && !self.dst.exists(&dst) => {
+                Err(e) if complete && self.dst.lstat(&part).is_ok_and(|m| m.is_file) && !self.dst.exists(&dst) => {
                     // The copy is complete but couldn't take the real name, and the file it was
                     // to replace is gone already: keep the copy under its hidden name.
                     let shown = part.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1827,6 +1867,95 @@ mod tests {
         let (mut t, _) = new_transfer(op, conflict, None, Arc::default());
         t.run(sources.iter().map(|s| (s.clone(), None)).collect(), dest);
         t
+    }
+
+    #[test]
+    fn resume_leaves_what_is_of_another_kind() {
+        let t = Tmp::new("resume-kind");
+        t.write("src/proj/a", "a");
+        t.write("src/plain", "from the source");
+        t.write("notes", "elsewhere");
+        fs::create_dir_all(t.0.join("dst")).unwrap();
+        // A file where a folder goes, a link where a file goes, a file where a link goes.
+        t.write("dst/proj", "MY ONLY NOTES");
+        symlink("../notes", t.0.join("dst/plain")).unwrap();
+        symlink("plain", t.0.join("src/link")).unwrap();
+        t.write("dst/link", "kept");
+        let src = [t.0.join("src/proj"), t.0.join("src/plain"), t.0.join("src/link")];
+        for op in [Op::Copy, Op::Move] {
+            let r = transfer(op, Conflict::Resume, &src, t.0.join("dst"));
+            assert_eq!(r.failed.len(), 3, "{op:?}");
+            assert_eq!(t.read("dst/proj"), "MY ONLY NOTES");
+            assert_eq!(fs::read_link(t.0.join("dst/plain")).unwrap(), PathBuf::from("../notes"));
+            assert_eq!(t.read("dst/link"), "kept");
+            assert!(t.0.join("src/proj/a").exists() && t.0.join("src/plain").exists(), "{op:?}: a source that didn't arrive stays");
+        }
+    }
+
+    #[test]
+    fn resume_compares_links() {
+        let t = Tmp::new("resume-links");
+        fs::create_dir_all(t.0.join("src")).unwrap();
+        fs::create_dir_all(t.0.join("dst")).unwrap();
+        symlink("same", t.0.join("src/same")).unwrap();
+        symlink("same", t.0.join("dst/same")).unwrap();
+        symlink("here", t.0.join("src/other")).unwrap();
+        std::thread::sleep(Duration::from_millis(2100));
+        symlink("there, and newer", t.0.join("dst/other")).unwrap();
+        let r = transfer(Op::Copy, Conflict::Resume, &[t.0.join("src/same"), t.0.join("src/other")], t.0.join("dst"));
+        assert!(r.failed.is_empty());
+        assert_eq!((r.complete, r.skipped), (1, 1));
+        assert_eq!(fs::read_link(t.0.join("dst/other")).unwrap(), PathBuf::from("there, and newer"));
+    }
+
+    /// A link to a folder is never replaced by a real folder: that loses where it led.
+    #[test]
+    fn a_link_to_a_folder_is_not_replaced_by_a_folder() {
+        for rule in [Conflict::Overwrite, Conflict::Different, Conflict::Resume, Conflict::RenameOld] {
+            let t = Tmp::new(&format!("linkdir-{rule:?}"));
+            t.write("src/proj/a", "a");
+            fs::create_dir_all(t.0.join("real")).unwrap();
+            fs::create_dir_all(t.0.join("dst")).unwrap();
+            symlink("../real", t.0.join("dst/proj")).unwrap();
+            let r = transfer(Op::Copy, rule, &[t.0.join("src/proj")], t.0.join("dst"));
+            assert!(!t.0.join("real/a").exists(), "{rule:?}: nothing written through the link");
+            if rule == Conflict::RenameOld {
+                // Keep both: the link gets another name, still pointing where it did.
+                assert!(r.failed.is_empty());
+                assert_eq!(t.read("dst/proj/a"), "a");
+                let kept = fs::read_dir(t.0.join("dst")).unwrap().flatten().find(|e| e.file_name() != "proj").unwrap();
+                assert_eq!(fs::read_link(kept.path()).unwrap(), PathBuf::from("../real"));
+            } else {
+                assert_eq!(r.failed.len(), 1, "{rule:?}");
+                assert_eq!(fs::read_link(t.0.join("dst/proj")).unwrap(), PathBuf::from("../real"), "{rule:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_copy_of_a_new_file_leaves_nothing() {
+        let t = Tmp::new("failed-new");
+        let src = t.write("src/big", data(40 << 10));
+        fs::create_dir_all(t.0.join("dst")).unwrap();
+        fault::set(Some(fault::Plan { ops: vec![fault::Op::Read], under: t.0.join("src"), at: 1, times: u64::MAX, errno: libc::EIO, seen: 0, failed: 0 }));
+        let r = transfer(Op::Copy, Conflict::Overwrite, &[src], t.0.join("dst"));
+        fault::set(None);
+        assert_eq!(r.failed.len(), 1);
+        assert!(!r.failed[0].error.as_deref().unwrap_or_default().contains("kept"), "{:?}", r.failed[0].error);
+        assert_eq!(fs::read_dir(t.0.join("dst")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_named_pipe_removes_nothing_in_its_way() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = Tmp::new("pipe-over");
+        fs::create_dir_all(t.0.join("src")).unwrap();
+        t.write("dst/pipe", "kept");
+        let c = std::ffi::CString::new(t.0.join("src/pipe").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+        let r = transfer(Op::Copy, Conflict::Overwrite, &[t.0.join("src/pipe")], t.0.join("dst"));
+        assert_eq!(r.skipped, 1);
+        assert_eq!(t.read("dst/pipe"), "kept");
     }
 
     #[test]

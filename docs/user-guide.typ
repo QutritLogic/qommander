@@ -315,8 +315,10 @@ other compressed tarballs count as one extension, there and in the Ext column.
   in both; #ui[Skip existing] and #ui[Overwrite all] do what they say. #ui[Keep both] gives a numbered name to
   the new copy, or to the file that was there. #ui[Resume] skips files that are already complete and continues
   partial ones, for example after a crash or an unplugged drive; it first checks that the partial data matches
-  the source as it is now (files up to 1 MB just start over). Unpacking and Proton Drive can't ask: they skip
-  what is there.
+  the source as it is now (files up to 1 MB just start over). It leaves anything of another kind that is in
+  the way, such as a file where a folder should go, and lists it. No choice replaces a link to a folder with a
+  real folder, except that #ui[Keep both] gives the link another name. Unpacking and Proton Drive can't ask:
+  they skip what is there.
 / Verify after copying: #ui[Off], #ui[xxHash3] (fast), #ui[SHA-256] or #ui[BLAKE3]. Each copy is flushed to
   the disk, dropped from the memory cache and read back, and its checksum is compared with the source's. The
   source is hashed while it's copied, so it's read only once. That waiting and reading back takes time: to a
@@ -357,7 +359,7 @@ Copies run in the background, so you can keep working meanwhile.
   was written of it is removed, a file already under its name stays, and a move keeps the original. It acts
   between blocks, also while a failing file is being retried; a drive that doesn't answer at all has to
   give up first.
-- Closing Qommander while jobs are unfinished asks first. #ui[Keep running], also #key("Enter") and
+- Closing Qommander while jobs, a delete or a multi-rename are unfinished asks first. #ui[Keep running], also #key("Enter") and
   #key("Esc"), goes back; #ui[Quit anyway] stops them. What is finished stays, the file on its way is left
   as a hidden part file, and nothing starts again by itself: run the copy again, with #ui[Resume] to
   continue a large file.
@@ -538,7 +540,8 @@ archive plays straight from the archive.
   selection is and how long, in time and samples.
 / Export: #ui[Export…] saves the selection as a new WAV file next to the original (or in your home folder,
   for files on a server or in an archive), at the file's own sample rate. 16- and 24-bit files keep their
-  bit depth, sample for sample; float, MP3 and other compressed files are saved as 32-bit float.
+  bit depth, sample for sample; float, MP3 and other compressed files are saved as 32-bit float. It asks
+  before replacing a file.
 / Spectrogram: #ui[Spectrogram] shows frequency over time instead of the waveform, from 20 Hz at the bottom
   to the highest frequency at the top, on a logarithmic scale; the brighter, the louder (down to −120 dB).
   It shows hum (a line at 50 or 60 Hz and its multiples), rumble, resonances, clicks and where a lossy
@@ -1133,8 +1136,9 @@ Qommander tries to make mistakes less likely and less costly, but it can't preve
 / The panels look too small or too large: zoom with #key("Ctrl", "+") and #key("Ctrl", "−"), or
   #key("Ctrl", "0") to reset.
 
-Settings are stored in Qommander's data folder under `~/.local/share`, the acceptance of the disclaimer in
-`~/.config/qommander`, and temporary copies of files opened from archives in `~/.cache/qommander`.
+Settings and open tabs are stored in `~/.config/qommander/state.json` (one that can't be read is kept as
+`state.json.bad`, and the defaults are used), and temporary copies of files opened from archives in
+`~/.cache/qommander`.
 
 = About
 

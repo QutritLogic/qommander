@@ -435,7 +435,8 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui, r: &mut Rename) -> Outcome {
         return Outcome::Then(Box::new(move |app| {
             app.panes[pane].tab_mut().selected.clear();
             let d2 = dir.clone();
-            app.spawn(
+            app.spawn_work(
+                format!("Renaming · {} files in {}", moves.len(), fmt::base_name(&dir)),
                 move || run(&d2, moves),
                 move |app, errors| {
                     for i in 0..2 {

@@ -90,18 +90,19 @@ fn cache_dir() -> PathBuf {
 }
 
 /// A local file for the document: the file itself, a copy extracted from an archive, or a
-/// downloaded copy of a server file (kept in the cache while its size stays the same). The
-/// copy keeps the extension, which the apps go by.
+/// downloaded copy of a server file (kept in the cache while its size and date stay the
+/// same). The copy keeps the extension, which the apps go by.
 fn local_copy(path: &str) -> Result<PathBuf, String> {
     if let Some(remote) = crate::sftp::open(path) {
         use std::hash::{Hash, Hasher};
         let (c, p) = remote.map_err(err)?;
-        let size = c.stat(&p).map_err(err)?.len;
+        let meta = c.stat(&p).map_err(err)?;
+        let size = meta.len;
         if size > REMOTE_LIMIT {
             return Err(format!("This file is too large to preview from the server ({} MB).", size >> 20));
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (path, size).hash(&mut h);
+        (path, size, meta.mtime).hash(&mut h);
         let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_lowercase();
         let out = cache_dir().join(format!("{:016x}.{ext}", h.finish()));
         if !out.exists() {

@@ -11,8 +11,10 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime};
 use crate::bus::{AppHandle, Emitter, Manager, State};
@@ -44,30 +46,41 @@ struct EditEvent {
 }
 
 fn cache_dir() -> PathBuf {
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!("qommander-remote-test-{}", std::process::id()));
+    #[cfg(not(test))]
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("qommander/remote")
 }
 
-/// Beside each cached copy: its size and date as last downloaded or uploaded. A copy that
-/// differs holds edits that never reached the server (an upload failed, Qommander quit).
+/// Beside each cached copy: its size and date as last downloaded or uploaded, and on a second
+/// line the server's file then. A copy that differs from the first holds edits that never
+/// reached the server (an upload failed, Qommander quit); they were made on top of the second.
 const MARK: &str = ".downloaded";
 
-fn stamp(p: &Path) -> Option<String> {
-    let (len, t) = local_stat(p).ok()?;
+fn stamp((len, t): (u64, SystemTime)) -> Option<String> {
     let t = t.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(format!("{len} {} {}", t.as_secs(), t.subsec_nanos()))
 }
 
-fn mark_in_step(local: &Path) {
-    if let (Some(dir), Some(s)) = (local.parent(), stamp(local)) {
-        let _ = std::fs::write(dir.join(MARK), s);
+/// Records that the copy, as `copy` gives its size and date, and the server's file agree.
+fn mark_in_step(local: &Path, copy: (u64, SystemTime), server: (u64, i64)) {
+    if let (Some(dir), Some(s)) = (local.parent(), stamp(copy)) {
+        let _ = std::fs::write(dir.join(MARK), format!("{s}\n{} {}", server.0, server.1));
     }
+}
+
+/// The server's file that the copy's edits were made on top of.
+fn base_of(local: &Path) -> Option<(u64, i64)> {
+    let mark = std::fs::read_to_string(local.parent()?.join(MARK)).ok()?;
+    let (len, mtime) = mark.lines().nth(1)?.split_once(' ')?;
+    Some((len.parse().ok()?, mtime.parse().ok()?))
 }
 
 /// Whether the cached copy has edits the server never got.
 fn unsent(local: &Path) -> bool {
     let Some(dir) = local.parent() else { return false };
-    match (std::fs::read_to_string(dir.join(MARK)), stamp(local)) {
-        (Ok(mark), Some(now)) => mark.trim() != now,
+    match (std::fs::read_to_string(dir.join(MARK)), local_stat(local).ok().and_then(stamp)) {
+        (Ok(mark), Some(now)) => mark.lines().next().unwrap_or_default() != now,
         _ => false,
     }
 }
@@ -92,44 +105,66 @@ fn local_stat(p: &Path) -> std::io::Result<(u64, SystemTime)> {
 /// Downloads a server's file and opens it in the editor (`open`: in its default program),
 /// uploading it again on every save.
 pub fn sftp_edit(app: AppHandle, edits: State<Edits>, path: String, open: bool) -> Result<(), String> {
-    use std::hash::{Hash, Hasher};
     let (site, remote) = sftp::parse(&path).ok_or("not a server path")?;
     let c = sftp::conn(&site).map_err(err)?;
     let remote = c.path(&remote);
-    let meta = c.stat(&remote).map_err(err)?;
+    let local = fetch(&c, &edits, site, remote).map_err(err)?;
+    watch(&app, &edits, local.parent().ok_or("no folder")?)?;
+    if open { crate::system::open_local(&local) } else { crate::system::edit_local(&local) }
+}
+
+/// The server's file in its folder in the cache, ready to be edited: downloaded, or the copy
+/// that is there already when it holds edits that never reached the server.
+fn fetch(c: &Arc<sftp::Conn>, edits: &Edits, site: Site, remote: String) -> io::Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    static DOWNLOADS: AtomicU64 = AtomicU64::new(0);
+    let meta = c.stat(&remote)?;
     if meta.is_dir {
-        return Err("that's a folder".into());
+        return Err(io::Error::other("that's a folder"));
     }
     // One folder per file, named after where it lives, so the editor sees the real file name.
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&site, &remote).hash(&mut h);
     let dir = cache_dir().join(format!("{:016x}", h.finish()));
-    std::fs::create_dir_all(&dir).map_err(err)?;
+    std::fs::create_dir_all(&dir)?;
     // Only you can read the copies (a server file may be private).
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(cache_dir(), std::fs::Permissions::from_mode(0o700));
     }
-    let name = Path::new(&remote).file_name().ok_or("no file name")?;
+    let name = Path::new(&remote).file_name().ok_or_else(|| io::Error::other("no file name"))?;
     let local = dir.join(name);
-    // Edits that never reached the server are kept: that copy opens again instead.
-    let keep = local.exists() && unsent(&local);
-    if !keep {
-        let mut out = File::create(&local).map_err(err)?;
-        std::io::copy(&mut c.open_read(&remote, 0).map_err(err)?, &mut out).map_err(err)?;
-        drop(out);
-        mark_in_step(&local);
-    }
-    let edit = Edit {
-        url: site.url(&remote),
-        site,
-        remote,
-        server: (meta.len, meta.mtime),
-        local: local_stat(&local).map_err(err)?,
-    };
-    edits.files.lock().unwrap().insert(local.clone(), edit);
-    watch(&app, &edits, &dir)?;
-    if open { crate::system::open_local(&local) } else { crate::system::edit_local(&local) }
+    let keep = |local: &Path| local.exists() && unsent(local);
+    // Downloaded elsewhere and renamed into place: the copy may be open and watched already,
+    // and must never be seen cut off.
+    let incoming = cache_dir().join(format!("incoming-{}-{}", std::process::id(), DOWNLOADS.fetch_add(1, Ordering::Relaxed)));
+    let result = (|| {
+        let temp = incoming.join(name);
+        if !keep(&local) {
+            std::fs::create_dir_all(&incoming)?;
+            io::copy(&mut c.open_read(&remote, 0)?, &mut File::create(&temp)?)?;
+        }
+        let mut map = edits.files.lock().unwrap();
+        let server = (meta.len, meta.mtime);
+        let edit = |server, copy| Edit { url: site.url(&remote), site: site.clone(), remote: remote.clone(), server, local: copy };
+        // Looked at again: it may have been saved while the download ran.
+        if keep(&local) {
+            // One being edited now is left as it is known. Else the edits are from an earlier
+            // run, and the server's file has to be what they were made on top of for the next
+            // save to replace it without asking.
+            if !map.contains_key(&local) {
+                map.insert(local.clone(), edit(base_of(&local).unwrap_or((u64::MAX, -1)), local_stat(&local)?));
+            }
+        } else {
+            std::fs::rename(&temp, &local)?;
+            let copy = local_stat(&local)?;
+            mark_in_step(&local, copy, server);
+            map.insert(local.clone(), edit(server, copy));
+        }
+        Ok::<_, io::Error>(())
+    })();
+    let _ = std::fs::remove_dir_all(&incoming);
+    result.map(|()| local)
 }
 
 /// Uploads an edited copy after the page asked about a conflict (`force`).
@@ -203,6 +238,9 @@ fn upload(app: &AppHandle, local: &Path, force: bool) {
         if (on_server.len, on_server.mtime) != server && !force {
             return Ok(None);
         }
+        // Through links to the file itself: putting the new one in a link's place would
+        // replace the link with a plain file and leave what it led to as it was.
+        let remote = c.follow(&remote)?;
         // Uploaded beside the file first, then put in its place: a dropped connection or a
         // full disk halfway leaves the server's file as it was (writing over it in place left
         // it cut short). SFTP can't rename over a file, so the old one steps aside first and
@@ -235,7 +273,7 @@ fn upload(app: &AppHandle, local: &Path, force: bool) {
         Ok(Some(server)) => {
             (edit.server, edit.local) = (server, now);
             drop(map);
-            mark_in_step(local);
+            mark_in_step(local, now, server);
             event("uploaded", None);
         }
         Ok(None) => {
@@ -248,5 +286,66 @@ fn upload(app: &AppHandle, local: &Path, force: bool) {
             drop(map);
             event("failed", Some(e.to_string()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Against the test server of sftp.rs: none set up, nothing tested.
+    #[test]
+    fn editing_a_server_file() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::MetadataExt;
+        let Some((c, base)) = crate::sftp::tests::test_server() else { return };
+        let dir = format!("{}/edit-{}", base.trim_end_matches('/'), std::process::id());
+        let _ = c.remove_all(&dir);
+        c.mkdir_all(&dir).unwrap();
+        let put = |name: &str, data: &str| {
+            let mut w = c.open_write(&format!("{dir}/{name}"), 0).unwrap();
+            w.write_all(data.as_bytes()).unwrap();
+            w.finish(None, None).unwrap();
+        };
+        let on_server = |name: &str| {
+            let mut s = String::new();
+            c.open_read(&format!("{dir}/{name}"), 0).unwrap().read_to_string(&mut s).unwrap();
+            s
+        };
+        put("real.txt", "from the server");
+        c.symlink("real.txt", &format!("{dir}/link.txt")).unwrap();
+        let (app, _events) = AppHandle::new();
+        app.manage(Edits::default());
+        let fetch_it = || fetch(&c, &app.state::<Edits>(), sftp::parse(&std::env::var("QOMMANDER_TEST_SFTP").unwrap()).unwrap().0, format!("{dir}/link.txt")).unwrap();
+
+        // Saved: what the link leads to changes, the link stays.
+        let local = fetch_it();
+        std::fs::write(&local, "saved here").unwrap();
+        upload(&app, &local, false);
+        assert!(c.lstat(&format!("{dir}/link.txt")).unwrap().is_symlink);
+        assert_eq!(on_server("real.txt"), "saved here");
+
+        // Opened again: a new file takes the copy's place, the watched one isn't cut short.
+        let before = std::fs::metadata(&local).unwrap().ino();
+        let held = File::open(&local).unwrap();
+        put("real.txt", "changed on the server");
+        assert_eq!(fetch_it(), local);
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "changed on the server");
+        assert_ne!(std::fs::metadata(&local).unwrap().ino(), before);
+        drop(held);
+
+        // Edits that never got there, and Qommander started again: they are still on top of
+        // what was downloaded, so a change on the server since is asked about.
+        std::fs::write(&local, "not uploaded").unwrap();
+        put("real.txt", "somebody else's, and longer");
+        app.state::<Edits>().files.lock().unwrap().clear();
+        assert_eq!(fetch_it(), local);
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "not uploaded");
+        std::fs::write(&local, "not uploaded, saved again").unwrap();
+        upload(&app, &local, false);
+        assert_eq!(on_server("real.txt"), "somebody else's, and longer");
+        assert!(unsent(&local));
+        c.remove_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(local.parent().unwrap());
     }
 }

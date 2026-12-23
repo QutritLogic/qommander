@@ -118,7 +118,7 @@ pub fn not_connected(site: &Site) -> io::Error {
     io::Error::new(io::ErrorKind::NotConnected, format!("not connected: {}", site.url("/")))
 }
 
-fn io_err(site: &Site, e: SftpError) -> io::Error {
+fn io_err(conn: &Conn, e: SftpError) -> io::Error {
     use io::ErrorKind::*;
     match e {
         SftpError::Status(s) => {
@@ -134,8 +134,8 @@ fn io_err(site: &Site, e: SftpError) -> io::Error {
         }
         // The connection went away: forget it, so the next use reconnects.
         SftpError::IO(_) | SftpError::Timeout => {
-            drop_conn(site);
-            io::Error::new(ConnectionAborted, format!("lost the connection to {}: {e}", site.authority()))
+            drop_this(conn);
+            io::Error::new(ConnectionAborted, format!("lost the connection to {}: {e}", conn.site.authority()))
         }
         other => io::Error::other(other.to_string()),
     }
@@ -213,6 +213,26 @@ fn known_hosts() -> PathBuf {
     std::env::var_os("QOMMANDER_KNOWN_HOSTS").map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".ssh/known_hosts"))
 }
 
+/// The user's known_hosts, and the system's.
+fn known_hosts_files() -> Vec<PathBuf> {
+    let mut files = vec![known_hosts()];
+    if cfg!(not(test)) && std::env::var_os("QOMMANDER_KNOWN_HOSTS").is_none() {
+        files.push(PathBuf::from("/etc/ssh/ssh_known_hosts"));
+    }
+    files
+}
+
+/// The host key types to ask a server for: those on file for it first, as OpenSSH does, so one
+/// known by an RSA key alone isn't taken to have changed because it also has a newer one.
+fn host_key_order(known: &[String]) -> Vec<russh::keys::Algorithm> {
+    let mut order = russh::Preferred::DEFAULT.key.to_vec();
+    order.sort_by_key(|a| {
+        let name = if matches!(a, russh::keys::Algorithm::Rsa { .. }) { "ssh-rsa" } else { a.as_str() };
+        !known.iter().any(|k| k == name)
+    });
+    order
+}
+
 impl client::Handler for Client {
     type Error = russh::Error;
 
@@ -227,10 +247,7 @@ impl client::Handler for Client {
         let openssh = key.to_openssh().unwrap_or_default();
         let mut parts = openssh.split_whitespace();
         let (alg, blob) = (parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string());
-        let mut files = vec![path.clone()];
-        if cfg!(not(test)) && std::env::var_os("QOMMANDER_KNOWN_HOSTS").is_none() {
-            files.push(PathBuf::from("/etc/ssh/ssh_known_hosts"));
-        }
+        let files = known_hosts_files();
         let seen = match crate::known_hosts::check(&files, &self.host, self.port, &alg, &blob) {
             crate::known_hosts::Verdict::Known => return Ok(true),
             crate::known_hosts::Verdict::Unknown if self.trust.as_deref() == Some(fingerprint.as_str()) => {
@@ -289,6 +306,10 @@ async fn connect_async(site: Site, login: Login) -> Result<Outcome, String> {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         nodelay: true,
+        preferred: russh::Preferred {
+            key: host_key_order(&crate::known_hosts::algorithms(&known_hosts_files(), &site.host, site.port)).into(),
+            ..russh::Preferred::DEFAULT
+        },
         ..Default::default()
     };
     let seen = Arc::new(Mutex::new(None));
@@ -510,7 +531,7 @@ impl Conn {
                 drop_this(self);
                 io::Error::new(io::ErrorKind::ConnectionAborted, format!("lost the connection to {}: {e}", self.site.authority()))
             } else {
-                io_err(&self.site, e)
+                io_err(self, e)
             }
         })
     }
@@ -618,6 +639,22 @@ impl Conn {
         self.run(self.sftp.read_link(self.path(p)))
     }
 
+    /// The path `p` leads to through links (`p` itself when it is none).
+    pub fn follow(&self, p: &str) -> io::Result<String> {
+        let mut at = p.to_string();
+        for _ in 0..40 {
+            if !self.lstat(&at)?.is_symlink {
+                return Ok(at);
+            }
+            let to = self.read_link(&at)?;
+            at = match at.rsplit_once('/') {
+                Some((dir, _)) if !to.starts_with('/') => format!("{dir}/{to}"),
+                _ => to,
+            };
+        }
+        Err(io::Error::other(format!("{p}: too many links")))
+    }
+
     /// Makes `link` point to `target`. OpenSSH's server takes the two the other way round from
     /// the SFTP draft, and russh-sftp sends them in draft order, so swap them.
     pub fn symlink(&self, target: &str, link: &str) -> io::Result<()> {
@@ -681,7 +718,7 @@ pub struct RemoteRead {
 impl Read for RemoteRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("closed"))?;
-        block(f.read(buf)).map_err(|e| lost(&self.conn.site, e))
+        block(f.read(buf)).map_err(|e| lost(&self.conn, e))
     }
 }
 
@@ -710,12 +747,12 @@ pub struct RemoteWrite {
 impl Write for RemoteWrite {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("closed"))?;
-        block(f.write(buf)).map_err(|e| lost(&self.conn.site, e))
+        block(f.write(buf)).map_err(|e| lost(&self.conn, e))
     }
 
     fn flush(&mut self) -> io::Result<()> {
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("closed"))?;
-        block(f.flush()).map_err(|e| lost(&self.conn.site, e))
+        block(f.flush()).map_err(|e| lost(&self.conn, e))
     }
 }
 
@@ -723,14 +760,14 @@ impl RemoteWrite {
     /// Waits for every write to land, closes the file, then sets its mode and time.
     pub fn finish(mut self, mode: Option<u32>, mtime: Option<SystemTime>) -> io::Result<()> {
         let f = self.file.take().ok_or_else(|| io::Error::other("closed"))?;
-        let site = self.conn.site.clone();
+        let conn = self.conn.clone();
         block(async move {
             let mut f = f;
             f.flush().await?;
             f.shutdown().await?;
             f.close().await
         })
-        .map_err(|e| lost(&site, e))?;
+        .map_err(|e| lost(&conn, e))?;
         // Some servers refuse to change times or modes; the data is what matters.
         let _ = self.conn.set_attrs(&self.path, mode, mtime);
         Ok(())
@@ -746,12 +783,12 @@ impl Drop for RemoteWrite {
 }
 
 /// I/O errors from a file handle: a broken connection is forgotten so it reconnects.
-fn lost(site: &Site, e: io::Error) -> io::Error {
+fn lost(conn: &Conn, e: io::Error) -> io::Error {
     let gone = matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::TimedOut)
         || e.to_string().contains("session closed");
     if gone {
-        drop_conn(site);
-        return io::Error::new(io::ErrorKind::ConnectionAborted, format!("lost the connection to {}: {e}", site.authority()));
+        drop_this(conn);
+        return io::Error::new(io::ErrorKind::ConnectionAborted, format!("lost the connection to {}: {e}", conn.site.authority()));
     }
     e
 }
@@ -813,6 +850,19 @@ pub mod tests {
 
     /// Replaces known_hosts for one test (a changed host key).
     pub static KNOWN_HOSTS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    #[test]
+    fn asks_first_for_the_host_key_types_on_file() {
+        let first = |known: &[&str]| host_key_order(&known.iter().map(|k| k.to_string()).collect::<Vec<_>>())[0].as_str().to_string();
+        assert_eq!(first(&[]), "ssh-ed25519");
+        assert!(first(&["ssh-rsa"]).contains("rsa"));
+        assert_eq!(first(&["ecdsa-sha2-nistp384"]), "ecdsa-sha2-nistp384");
+        assert_eq!(first(&["ssh-rsa", "ssh-ed25519"]), "ssh-ed25519");
+        let f = std::env::temp_dir().join(format!("qommander-kh-types-{}", std::process::id()));
+        std::fs::write(&f, "# c\nhost ssh-rsa AAAA\n@revoked host ssh-ed25519 AAAA\nother ssh-ed25519 AAAA\n").unwrap();
+        assert_eq!(crate::known_hosts::algorithms(std::slice::from_ref(&f), "host", 22), ["ssh-rsa"]);
+        std::fs::remove_file(f).unwrap();
+    }
 
     #[test]
     fn parses_addresses() {

@@ -215,12 +215,7 @@ impl FileLog {
         });
         self.index = self.rows.iter().enumerate().map(|(i, r)| (r.src.clone(), i)).collect();
         self.current = None;
-        self.counts = [0; 3];
-        for r in &self.rows {
-            if let Some(c) = counted(&r.status) {
-                self.counts[c] += 1;
-            }
-        }
+        // The counts stay: they are of every file, not only those still listed.
     }
 }
 
@@ -1844,6 +1839,17 @@ mod tests {
         assert_eq!(log.rows.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["verified", "done", "done"]);
         log.result(result("/s/extra", "failed"));
         assert_eq!((log.rows.len(), log.counts), (4, [1, 0, 1]));
+    }
+
+    #[test]
+    fn counts_stay_when_a_huge_list_is_trimmed() {
+        let mut log = FileLog::default();
+        for i in 0..super::FILES_KEPT * 3 {
+            log.result(result(&format!("/s/{i:06}"), "skipped"));
+            log.trim();
+        }
+        assert!(log.rows.len() <= super::FILES_KEPT * 2);
+        assert_eq!(log.counts, [0, super::FILES_KEPT as u64 * 3, 0]);
     }
 
     #[test]

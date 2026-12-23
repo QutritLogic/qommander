@@ -72,6 +72,8 @@ pub struct Tab {
     pub sort: Sort,
     pub history: Vec<String>,
     pub hpos: usize,
+    /// Where in the history the folder being read is, for Back and Forward pressed again.
+    pub going: Option<usize>,
     pub dir_sizes: HashMap<String, u64>,
     pub filter: String,
     pub filter_mode: FilterMode,
@@ -82,6 +84,8 @@ pub struct Tab {
     pub load_seq: u64,
     /// Since when a load has been running, with its progress token and count so far.
     pub reading: Option<(std::time::Instant, u64, u64, String)>,
+    /// A refresh that came while another folder was opening: owed if that one never does.
+    pub refresh_owed: bool,
     /// Scroll the cursor into view on the next frame.
     pub reveal: bool,
     /// Scroll to the top on the next frame.
@@ -102,6 +106,7 @@ impl Tab {
             sort,
             history: Vec::new(),
             hpos: 0,
+            going: None,
             dir_sizes: HashMap::new(),
             filter: String::new(),
             filter_mode: FilterMode::Types,
@@ -110,6 +115,7 @@ impl Tab {
             list: None,
             load_seq: 0,
             reading: None,
+            refresh_owed: false,
             reveal: true,
             to_top: false,
         }

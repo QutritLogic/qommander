@@ -52,6 +52,8 @@ pub struct Multi {
     current: Option<String>,
     scroll_to: bool,
     playing: Option<usize>,
+    /// The row asked for last: one that had to be decoded first plays only if it still is.
+    wanted: Option<usize>,
     paused_at: f64,
     next: usize,
     kept: usize,
@@ -113,6 +115,7 @@ pub fn show(app: &mut App, base: &str, files: Vec<(String, u64)>, cursor: Option
             current: None,
             scroll_to: false,
             playing: None,
+            wanted: None,
             paused_at: 0.0,
             next: 0,
             kept: 0,
@@ -166,6 +169,7 @@ fn play_row(app: &mut App, i: usize, t: f64) {
     let looping = setting(app, "audioLoop");
     let Some(m) = app.multi.as_mut() else { return };
     let Some(row) = m.rows.get_mut(i) else { return };
+    m.wanted = Some(i);
     let Some(pcm) = row.pcm.clone() else {
         // Not decoded yet (or let go to save memory): decode, then play.
         if row.duration() == 0.0 || row.decoding {
@@ -188,7 +192,11 @@ fn play_row(app: &mut App, i: usize, t: f64) {
                         }
                         m.rows[i].keep = keep;
                         m.rows[i].pcm = Some(Arc::new(pcm));
-                        play_row(app, i, t);
+                        if m.wanted == Some(i) {
+                            play_row(app, i, t);
+                        } else if !keep {
+                            m.rows[i].pcm = None;
+                        }
                     }
                     Err(e) => {
                         let name = m.rows[i].name.clone();
@@ -230,6 +238,7 @@ pub fn toggle_play(app: &mut App) {
         app.handle.state::<Clip>().stop();
         if let Some(m) = app.multi.as_mut() {
             m.paused_at = t;
+            m.wanted = None;
         }
         return;
     }
@@ -491,4 +500,39 @@ fn open_full(app: &mut App, i: usize, path: String) {
     app.audio_focus = Some((key, path));
     app.audio_resume = resume;
     app.quick.stale = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "builds a real App: see ui/apptests.rs"]
+    fn app_the_file_chosen_last_plays() {
+        use crate::audiolevels::{WavFormat, wav_bytes};
+        use crate::ui::apptests::{Dir, app, pump, text};
+        let dir = Dir::new("audio-order");
+        // Silence: nothing to hear, and the first takes far longer to decode than the second.
+        let (long, short) = (vec![0.0f32; 20_000_000], vec![0.0f32; 800]);
+        let files: Vec<(String, u64)> = [("long.wav", &long), ("short.wav", &short)]
+            .map(|(name, s)| {
+                let p = dir.file(name, wav_bytes(&[s], 8000, WavFormat::Int16));
+                (name.to_string(), std::fs::metadata(p).unwrap().len())
+            })
+            .into();
+        let mut a = app(&egui::Context::default());
+        a.settings.rest.insert("audioAutoplay".into(), false.into());
+        show(&mut a, &text(&dir.0), files, None);
+        for _ in 0..5 {
+            pump(&mut a);
+        }
+        play_row(&mut a, 0, 0.0);
+        play_row(&mut a, 1, 0.0);
+        for _ in 0..5 {
+            pump(&mut a);
+        }
+        let m = a.multi.as_ref().unwrap();
+        assert!(!m.rows[0].decoding && !m.rows[1].decoding);
+        assert_eq!(m.playing, Some(1));
+    }
 }
