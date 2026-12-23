@@ -329,6 +329,12 @@ pub(super) fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, _theme: &super:
     res
 }
 
+/// Enter, for the dialog's own button: not while a drop-down list is open, where it picks
+/// from the list.
+pub(super) fn enter_pressed(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Enter)) && !egui::Popup::is_any_open(ui.ctx())
+}
+
 /// A field's label: small and muted, 3 px above the field.
 pub(super) fn field_label(ui: &mut egui::Ui, text: &str, theme: &super::theme::Theme) {
     // 17 px a line; a long label (a path) wraps onto more lines.
@@ -341,7 +347,7 @@ pub(super) fn field_label(ui: &mut egui::Ui, text: &str, theme: &super::theme::T
 
 fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) -> Outcome {
     let theme = app.theme.clone();
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let enter = enter_pressed(ui);
     match kind {
         Kind::Ask { label, text, select, first, secret, on_ok } => {
             ui.spacing_mut().item_spacing.y = 3.0;

@@ -275,3 +275,26 @@ fn app_tab_completes_a_name_on_the_command_line() {
     pump(&mut a);
     assert_eq!(a.cmdline, "ls");
 }
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_enter_in_an_open_list_does_not_start_the_action() {
+    let ctx = egui::Context::default();
+    let (mut a, dir) = in_a(&ctx, "combo");
+    a.load_dir(0, text(&dir.0.join("a")), LoadOpts { focus: Some("my.aaa".into()), ..Default::default() });
+    pump(&mut a);
+    commands::run(&mut a, commands::Cmd::Pack);
+    assert_eq!(a.dialogs.len(), 1);
+    let frame = |a: &mut App, key: Option<Key>| {
+        let events = key.into_iter().map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }).collect();
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| dialogs::draw(a, &ui.ctx().clone(), &mut Vec::new()));
+        out.textures_delta.clear();
+    };
+    frame(&mut a, None);
+    frame(&mut a, None);
+    // As when one of the dialog's drop-down lists is open (it counts as open until a pass
+    // ends without it).
+    egui::Popup::open_id(&ctx, egui::Id::unique("a list"));
+    frame(&mut a, Some(Key::Enter));
+    assert!(!a.dialogs.is_empty(), "the dialog stays: nothing was packed yet");
+}
