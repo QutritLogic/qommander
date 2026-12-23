@@ -137,7 +137,7 @@ impl Dialog {
     }
 
     pub fn quit() -> Dialog {
-        Dialog { title: "Quit while transfers are unfinished?".into(), kind: Kind::Quit }
+        Dialog { title: "Quit while work is unfinished?".into(), kind: Kind::Quit }
     }
 
     pub fn countdown() -> Dialog {
@@ -379,7 +379,8 @@ fn body(app: &mut App, ui: &mut egui::Ui, kind: &mut Kind, cmds: &mut Vec<Cmd>) 
         Kind::Quit => {
             use egui::class::HasClasses;
             // Read every time: jobs go on, and may finish, while this is open.
-            let lines = app.jobs.unfinished(&app.handle.state::<crate::jobs::Jobs>());
+            let mut lines = app.jobs.unfinished(&app.handle.state::<crate::jobs::Jobs>());
+            lines.extend(app.working.iter().cloned());
             if lines.is_empty() {
                 ui.label("They have all finished.");
             } else {

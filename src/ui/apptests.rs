@@ -91,3 +91,23 @@ impl Drop for Dir {
 pub(super) fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_quitting_asks_while_a_delete_runs() {
+    let dir = Dir::new("busy");
+    dir.file("a.txt", "x");
+    let mut a = app(&egui::Context::default());
+    a.active = 0;
+    a.load_dir(0, text(&dir.0), LoadOpts { focus: Some("a.txt".into()), ..Default::default() });
+    pump(&mut a);
+    assert!(!a.busy());
+    commands::run(&mut a, commands::Cmd::DeletePerm);
+    confirm(&mut a);
+    assert!(a.busy(), "until the delete has reported back");
+    commands::run(&mut a, commands::Cmd::Quit);
+    assert!(a.dialogs.last().is_some_and(|d| matches!(d.kind, dialogs::Kind::Quit)));
+    pump(&mut a);
+    assert!(!a.busy());
+    assert!(!dir.0.join("a.txt").exists());
+}

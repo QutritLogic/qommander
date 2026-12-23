@@ -117,6 +117,8 @@ pub struct App {
     /// Where to carry on playing in that full view.
     pub audio_resume: Option<f64>,
     pub jobs: jobs::JobList,
+    /// Work on files under way that isn't a job (a delete, a multi-rename).
+    pub working: Vec<String>,
     cmdline: String,
     /// Rows or a tab being dragged.
     pub drag: Option<dnd::Drag>,
@@ -194,6 +196,7 @@ impl App {
             audio_focus: None,
             audio_resume: None,
             jobs: jobs::JobList::default(),
+            working: Vec::new(),
             cmdline: String::new(),
             drag: None,
             clip: None,
@@ -250,6 +253,22 @@ impl App {
             let _ = tx.send(Box::new(move |app: &mut App| then(app, r)));
             ctx.request_repaint();
         });
+    }
+
+    /// `spawn` for work that changes files and takes a while: quitting asks about it too.
+    pub fn spawn_work<R: Send + 'static>(&mut self, what: String, work: impl FnOnce() -> R + Send + 'static, then: impl FnOnce(&mut App, R) + Send + 'static) {
+        self.working.push(what.clone());
+        self.spawn(work, move |app, r| {
+            if let Some(i) = app.working.iter().position(|w| *w == what) {
+                app.working.remove(i);
+            }
+            then(app, r);
+        });
+    }
+
+    /// Whether quitting now would cut something off.
+    pub fn busy(&self) -> bool {
+        self.jobs.busy() || !self.working.is_empty()
     }
 
     /// What "When done" reports.
@@ -1095,7 +1114,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(450));
         }
         // The window's close button, or the desktop asking it to close.
-        if !self.quit && self.jobs.busy() && ctx.input(|i| i.viewport().close_requested()) {
+        if !self.quit && self.busy() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             commands::ask_quit(self);
             self.raise();
@@ -1105,7 +1124,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Reading cards animate while a folder loads.
-        if self.panes.iter().any(|p| p.tab().reading.is_some()) || self.jobs.busy() {
+        if self.panes.iter().any(|p| p.tab().reading.is_some()) || self.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }

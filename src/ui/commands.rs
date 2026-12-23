@@ -855,7 +855,7 @@ pub fn run(app: &mut App, cmd: Cmd) {
             }
         }
         Quit => {
-            if app.jobs.busy() {
+            if app.busy() {
                 ask_quit(app);
             } else {
                 quit(app);
@@ -1177,7 +1177,8 @@ fn delete(app: &mut App, permanent: bool) {
     app.dialogs.push(Dialog::confirm(title, &text, ok, permanent, move |app| {
         let n = paths.len();
         app.toast(format!("Deleting {n} item{}…", if n == 1 { "" } else { "s" }));
-        app.spawn(
+        app.spawn_work(
+            format!("Deleting · {what}"),
             move || crate::fsops::delete_paths(paths, permanent),
             move |app, res| {
                 if let Err(e) = res {
