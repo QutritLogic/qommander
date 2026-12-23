@@ -96,6 +96,9 @@ distributions) from
   stopped. Decoded with symphonia and played through
   PipeWire (`pw-cat`): it streams, plays albums gaplessly, and fades every change in level so nothing clicks
 - Delete goes to the Trash (freedesktop spec, shared with Nemo); Shift+Del deletes permanently
+- Permissions: read, write and execute for owner, group and others from the right-click menu, also for everything
+  inside a folder; a read-only folder of yours in the way of a copy, move or delete is asked about, and keeps its
+  permissions
 - Lister (F3): text, hex and images, with N/P to step through files
 - Quick view (Ctrl+Q): the other panel previews the file under the cursor
 - Documents in quick view and F3, drawn by the ArtCraft apps when installed (their `-cli` programs on PATH): PDF pages by
