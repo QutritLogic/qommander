@@ -616,6 +616,8 @@ impl Drop for Slot {
             self.app.state::<Jobs>().finish(self.id);
             if self.copy_job {
                 let _ = self.app.emit("job-done", Done::crashed(self.id));
+            } else {
+                crate::when_done::other_job_done(&self.app);
             }
         }
     }

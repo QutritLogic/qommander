@@ -372,6 +372,7 @@ fn spawn(app: AppHandle, jobs: &Jobs, dir: &Path, work: impl FnOnce(&mut Reporte
         done.id = id;
         done.cancelled = ctl.cancelled();
         app.state::<Jobs>().finish(id);
+        crate::when_done::other_job_done(&app);
         let _ = app.emit("checksum-done", done);
     });
     id

@@ -135,6 +135,7 @@ pub fn start_search(
         }
         let _ = app.emit("search-result", Batch { id, hits: &hits, scanned, current: "" });
         app.state::<Jobs>().finish(id);
+        crate::when_done::other_job_done(&app);
         let _ = app.emit("search-done", SearchDone { id, found, cancelled: ctl.cancelled() });
     });
     Ok(id)

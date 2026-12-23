@@ -36,6 +36,8 @@ struct Inner {
     token: u64,
     /// Seconds left of a suspend's or shutdown's countdown.
     left: Option<u32>,
+    /// A transfer has finished, and what to do about it isn't decided yet.
+    waiting: bool,
 }
 
 /// What to do about a run that has just ended.
@@ -49,12 +51,14 @@ enum Verdict {
 
 impl Inner {
     fn note(&mut self, done: &Value) {
+        self.waiting = true;
         self.targets.extend(done["to"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from));
         self.spoiled |= done["cancelled"].as_bool().unwrap_or(false) || done["failed"].as_array().is_some_and(|f| !f.is_empty());
     }
 
     /// No transfer is left.
     fn ended(&mut self) -> Verdict {
+        self.waiting = false;
         self.token += 1;
         self.left = None;
         match self.action {
@@ -64,6 +68,12 @@ impl Inner {
                 chosen.map_or(Verdict::Nothing, Verdict::Spoiled)
             }
         }
+    }
+
+    /// Some other job ended (a search, a checksum), and `idle` says nothing else runs: it may
+    /// have been all that finished transfers were waiting for.
+    fn other_ended(&mut self, idle: bool) -> Verdict {
+        if self.waiting && idle { self.ended() } else { Verdict::Nothing }
     }
 
     /// Ready for the next run.
@@ -123,6 +133,17 @@ pub fn job_done(app: &AppHandle, done: &Value) {
         }
         s.ended()
     };
+    act(app, verdict);
+}
+
+/// A job that isn't a transfer passes by here when it ends.
+pub fn other_job_done(app: &AppHandle) {
+    let (Some(state), Some(jobs)) = (app.try_state::<WhenDone>(), app.try_state::<crate::jobs::Jobs>()) else { return };
+    let verdict = state.0.lock().unwrap().other_ended(jobs.idle());
+    act(app, verdict);
+}
+
+fn act(app: &AppHandle, verdict: Verdict) {
     match verdict {
         Verdict::Nothing => {}
         Verdict::Spoiled(a) => {
@@ -273,6 +294,17 @@ mod tests {
             assert_eq!(s.ended(), Verdict::Nothing);
             assert!(!s.spoiled && s.targets.is_empty());
         }
+    }
+
+    #[test]
+    fn a_search_that_outlives_the_transfers_is_waited_for() {
+        let mut s = Inner { action: Some(Action::Suspend), ..Default::default() };
+        // A search that ends before any transfer has starts nothing.
+        assert_eq!(s.other_ended(true), Verdict::Nothing);
+        s.note(&json!({})); // the last transfer, with the search still running
+        assert_eq!(s.other_ended(false), Verdict::Nothing);
+        assert!(matches!(s.other_ended(true), Verdict::Start(Action::Suspend, _)));
+        assert_eq!(s.other_ended(true), Verdict::Nothing, "once");
     }
 
     #[test]
