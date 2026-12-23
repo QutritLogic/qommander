@@ -34,6 +34,8 @@ mod picklist;
 mod menu;
 mod music;
 mod recorder;
+#[cfg(test)]
+mod apptests;
 
 use crate::bus::{AppHandle, Event, Manager};
 use commands::Cmd;

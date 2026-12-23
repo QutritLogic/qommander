@@ -540,7 +540,8 @@ archive plays straight from the archive.
   selection is and how long, in time and samples.
 / Export: #ui[Export…] saves the selection as a new WAV file next to the original (or in your home folder,
   for files on a server or in an archive), at the file's own sample rate. 16- and 24-bit files keep their
-  bit depth, sample for sample; float, MP3 and other compressed files are saved as 32-bit float.
+  bit depth, sample for sample; float, MP3 and other compressed files are saved as 32-bit float. It asks
+  before replacing a file.
 / Spectrogram: #ui[Spectrogram] shows frequency over time instead of the waveform, from 20 Hz at the bottom
   to the highest frequency at the top, on a logarithmic scale; the brighter, the louder (down to −120 dB).
   It shows hum (a line at 50 or 60 Hz and its multiples), rumble, resonances, clicks and where a lossy

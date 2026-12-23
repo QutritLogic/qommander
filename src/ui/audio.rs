@@ -951,27 +951,97 @@ fn export_region(app: &mut App) {
         let path = fmt::resolve(&dir, &dest);
         let (s0, s1) = ((a * rate as f64).round() as usize, (b * rate as f64).round() as usize);
         let p = path.clone();
-        app.spawn(
-            move || {
-                let s1 = s1.min(pcm.channels.first().map_or(0, Vec::len));
-                let parts: Vec<&[f32]> = pcm.channels.iter().map(|c| &c[s0.min(s1)..s1]).collect();
-                let bytes = crate::audiolevels::wav_bytes(&parts, rate, format);
-                std::fs::write(crate::fsops::expand(&p), bytes).map(|()| s1.saturating_sub(s0)).map_err(|e| e.to_string())
-            },
-            move |app, r| match r {
-                Ok(n) => {
-                    app.toast(format!("Saved {} ({})", fmt::base_name(&path), fmt_time(n as f64 / rate as f64)));
-                    app.refresh_all();
-                }
-                Err(e) => app.error(e),
-            },
-        );
+        let write = move |app: &mut App| {
+            app.spawn(
+                move || {
+                    let s1 = s1.min(pcm.channels.first().map_or(0, Vec::len));
+                    let parts: Vec<&[f32]> = pcm.channels.iter().map(|c| &c[s0.min(s1)..s1]).collect();
+                    let bytes = crate::audiolevels::wav_bytes(&parts, rate, format);
+                    write_export(&crate::fsops::expand(&p), &bytes).map(|()| s1.saturating_sub(s0)).map_err(|e| e.to_string())
+                },
+                move |app, r| match r {
+                    Ok(n) => {
+                        app.toast(format!("Saved {} ({})", fmt::base_name(&path), fmt_time(n as f64 / rate as f64)));
+                        app.refresh_all();
+                    }
+                    Err(e) => app.error(e),
+                },
+            );
+        };
+        let shown = fmt::resolve(&dir, &dest);
+        if crate::fsops::expand(&shown).symlink_metadata().is_ok() {
+            let text = format!("{} already exists. Replace it?", fmt::base_name(&shown));
+            app.dialogs.push(Dialog::confirm("Replace the file?", &text, "Replace", true, write));
+        } else {
+            write(app);
+        }
     }));
+}
+
+/// Writes an export beside its name and renames it into place, so a file already there is
+/// replaced only by a complete one.
+fn write_export(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    // A link stays a link: the file it leads to is the one replaced.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mode = std::fs::metadata(&path).map_or_else(|_| crate::vfs::default_file_mode(), |m| m.permissions().mode());
+    let temp = path.with_file_name(format!(".qommander-export-{}", std::process::id()));
+    let written = crate::vfs::create_private(&temp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(mode)))
+        .and_then(|()| std::fs::rename(&temp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_replaces_a_file_only_when_it_is_complete() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("qommander-export-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let take = dir.join("take.wav");
+        std::fs::write(&take, "the recording").unwrap();
+        std::fs::set_permissions(&take, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink("take.wav", dir.join("link.wav")).unwrap();
+        write_export(&dir.join("link.wav"), b"new").unwrap();
+        assert_eq!(std::fs::read(&take).unwrap(), b"new");
+        assert!(dir.join("link.wav").is_symlink());
+        assert_eq!(std::fs::metadata(&take).unwrap().permissions().mode() & 0o777, 0o640);
+        // A folder under the name: nothing is replaced, and nothing is left behind.
+        std::fs::create_dir(dir.join("folder.wav")).unwrap();
+        assert!(write_export(&dir.join("folder.wav"), b"new").is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "builds a real App: see ui/apptests.rs"]
+    fn app_export_asks_before_replacing() {
+        use crate::ui::apptests::{Dir, answer, app, confirm, pump, text};
+        let dir = Dir::new("export");
+        let samples: Vec<f32> = (0..8000).map(|i| ((i % 100) as f32 / 100.0) - 0.5).collect();
+        let take = dir.file("take.wav", crate::audiolevels::wav_bytes(&[&samples], 8000, WavFormat::Int16));
+        let original = std::fs::read(&take).unwrap();
+        let mut a = app(&egui::Context::default());
+        open(&mut a, text(&take), "take.wav".into(), original.len() as u64, 0, None);
+        pump(&mut a);
+        a.audio.as_mut().unwrap().region = Some((0.0, 0.25));
+        export_region(&mut a);
+        answer(&mut a, &text(&take));
+        pump(&mut a);
+        assert_eq!(std::fs::read(&take).unwrap(), original, "not before it was agreed to");
+        confirm(&mut a);
+        pump(&mut a);
+        assert!(std::fs::read(&take).unwrap().len() < original.len());
+    }
 
     #[test]
     fn formats_and_peaks() {
