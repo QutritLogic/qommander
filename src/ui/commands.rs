@@ -1092,6 +1092,28 @@ fn shell_quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./+,:@%".contains(c)) { s.to_string() } else { format!("'{}'", s.replace('\'', r"'\''")) }
 }
 
+/// What follows `cd`, with quotes and backslashes undone as the shell (and Tab completion)
+/// mean them, and whether something outside them would make it more than one command. A quote
+/// that is never closed is part of the name (Bob's).
+fn cd_argument(rest: &str) -> (String, bool) {
+    let (mut name, mut more, mut quote) = (String::new(), false, None);
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') if chars.peek().is_some_and(|n| "\"\\$`".contains(*n)) => name.extend(chars.next()),
+            (Some(_), c) => name.push(c),
+            (None, '\'' | '"') if chars.clone().any(|n| n == c) => quote = Some(c),
+            (None, '\\') => name.push(chars.next().unwrap_or('\\')),
+            (None, c) => {
+                more |= "&;|<>".contains(c);
+                name.push(c);
+            }
+        }
+    }
+    (name, more)
+}
+
 /// F5 / F6 / Shift+F5: asks where to, then queues the job.
 fn transfer(app: &mut App, cmd: Cmd) {
     let rows = app.tab().targets();
@@ -1209,10 +1231,13 @@ pub fn run_command_line(app: &mut App, line: String) {
     let a = app.active;
     let dir = app.tab().real_dir();
     if line == "cd" || line.starts_with("cd ") {
-        let to = line[2..].trim();
-        let to = if to.is_empty() { "~".to_string() } else { fmt::resolve(&dir, to.trim_matches(['\'', '"'])) };
-        app.load_dir(a, to, LoadOpts::default());
-        return;
+        let (name, more) = cd_argument(line[2..].trim());
+        let to = if name.is_empty() { "~".to_string() } else { fmt::resolve(&dir, &name) };
+        // "cd a && ls" is for the shell; "cd R&D" is a folder.
+        if !more || fmt::is_remote(&to) || crate::fsops::expand(&to).is_dir() {
+            app.load_dir(a, to, LoadOpts::default());
+            return;
+        }
     }
     if fmt::is_remote(&dir) {
         app.toast("Commands run on this computer only");
@@ -1222,4 +1247,22 @@ pub fn run_command_line(app: &mut App, line: String) {
         app.error(e);
     }
     app.refresh_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cd_takes() {
+        let plain = |s: &str| (s.to_string(), false);
+        assert_eq!(cd_argument("My\\ Folder/"), plain("My Folder/"));
+        assert_eq!(cd_argument("'My Folder'"), plain("My Folder"));
+        assert_eq!(cd_argument("\"a \\\"b\\\"\"/c"), plain("a \"b\"/c"));
+        assert_eq!(cd_argument("My Folder"), plain("My Folder"));
+        assert_eq!(cd_argument("Bob's stuff"), plain("Bob's stuff"));
+        assert_eq!(cd_argument("R\\&D"), plain("R&D"));
+        assert_eq!(cd_argument("R&D"), ("R&D".into(), true));
+        assert_eq!(cd_argument("a && ls"), ("a && ls".into(), true));
+    }
 }

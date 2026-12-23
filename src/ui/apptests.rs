@@ -179,3 +179,24 @@ fn app_quick_search_takes_a_space() {
     assert_eq!(a.tab().cursor_row().map(|r| r.name.as_str()), Some("my file.txt"));
     assert!(a.tab().selected.is_empty(), "Space didn't select anything");
 }
+
+#[test]
+#[ignore = "builds a real App: see ui/apptests.rs"]
+fn app_cd_takes_names_as_tab_writes_them() {
+    let (mut a, dir) = in_a(&egui::Context::default(), "cd");
+    dir.file("a/My Folder/x", "x");
+    dir.file("a/R&D/x", "x");
+    let at = |a: &mut App, line: &str| {
+        commands::run_command_line(a, line.into());
+        pump(a);
+        a.tab().path.clone()
+    };
+    let start = text(&dir.0.join("a"));
+    assert_eq!(at(&mut a, "cd My\\ Folder/"), format!("{start}/My Folder"));
+    assert_eq!(at(&mut a, "cd .."), start);
+    assert_eq!(at(&mut a, "cd R&D"), format!("{start}/R&D"));
+    assert_eq!(at(&mut a, "cd .."), start);
+    // Two commands: the shell runs them, and the panel stays.
+    assert_eq!(at(&mut a, "cd R\\&D && touch made"), start);
+    assert!(dir.0.join("a/R&D/made").exists());
+}
