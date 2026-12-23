@@ -1564,7 +1564,10 @@ impl Transfer {
                     _ => Ok(()),
                 },
             };
-            match self.copy_and_verify(src, &part, meta, offset).and_then(|v| unmark(self).and_then(|()| self.put_in_place(&part, &dst)).map(|()| v)) {
+            let copied = self.copy_and_verify(src, &part, meta, offset);
+            // Whether what follows can only fail to give a finished copy its name.
+            let complete = copied.is_ok();
+            match copied.and_then(|v| unmark(self).and_then(|()| self.put_in_place(&part, &dst)).map(|()| v)) {
                 Ok(verified) => {
                     if self.src.is_local() && self.dst.is_local() {
                         Fs::copy_xattrs(src, &dst);
@@ -1603,7 +1606,7 @@ impl Transfer {
                         break;
                     }
                 }
-                Err(e) if self.dst.lstat(&part).is_ok_and(|m| m.is_file) && !self.dst.exists(&dst) => {
+                Err(e) if complete && self.dst.lstat(&part).is_ok_and(|m| m.is_file) && !self.dst.exists(&dst) => {
                     // The copy is complete but couldn't take the real name, and the file it was
                     // to replace is gone already: keep the copy under its hidden name.
                     let shown = part.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1917,6 +1920,19 @@ mod tests {
                 assert_eq!(fs::read_link(t.0.join("dst/proj")).unwrap(), PathBuf::from("../real"), "{rule:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_failed_copy_of_a_new_file_leaves_nothing() {
+        let t = Tmp::new("failed-new");
+        let src = t.write("src/big", data(40 << 10));
+        fs::create_dir_all(t.0.join("dst")).unwrap();
+        fault::set(Some(fault::Plan { ops: vec![fault::Op::Read], under: t.0.join("src"), at: 1, times: u64::MAX, errno: libc::EIO, seen: 0, failed: 0 }));
+        let r = transfer(Op::Copy, Conflict::Overwrite, &[src], t.0.join("dst"));
+        fault::set(None);
+        assert_eq!(r.failed.len(), 1);
+        assert!(!r.failed[0].error.as_deref().unwrap_or_default().contains("kept"), "{:?}", r.failed[0].error);
+        assert_eq!(fs::read_dir(t.0.join("dst")).unwrap().count(), 0);
     }
 
     #[test]
