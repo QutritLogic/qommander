@@ -2,7 +2,7 @@
 // Build: docs/build.sh (needs the `typst` CLI). Output goes to resources/user-guide.pdf,
 // which is built into the app and opens with Shift+F1.
 
-#let version = "0.42.1"
+#let version = "0.43.0"
 // Nord (nordtheme.com), as the icon and the QutritLogic mark use it on light backgrounds: Polar Night
 // for text, Snow Storm for fills and rules, Frost #5E81AC for accents (the mark's lit top run), and
 // Aurora for the callouts' stripes. Frost's lighter blues and Aurora green are too pale for text on
@@ -482,8 +482,8 @@ this computer's files, not on servers or inside archives.
 
 == Right-click menu
 
-Right-click a file or the selection for the most common commands, each with its key. Middle-click a folder
-to open it in a new tab.
+Right-click a file or the selection for the most common commands, each with its key if it has one, and
+for #link(<permissions>)[Permissions…]. Middle-click a folder to open it in a new tab.
 
 = Viewing files
 
