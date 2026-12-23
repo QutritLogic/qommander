@@ -55,6 +55,10 @@ pub struct Fuzzy {
     marked: Vec<String>,
     first: bool,
     last_ask: Option<std::time::Instant>,
+    /// A query is being answered, on another thread.
+    asking: bool,
+    /// Enter, Ctrl+Enter and Alt+Enter pressed before the matches for what is typed had come.
+    held: Option<(bool, bool, bool)>,
     boosts: Vec<(String, f64)>,
 }
 
@@ -444,6 +448,8 @@ pub fn fuzzy_dialog(app: &mut App, dirs: bool) {
         marked: Vec::new(),
         first: true,
         last_ask: None,
+        asking: false,
+        held: None,
         boosts,
     };
     open_fuzzy(app, &mut f);
@@ -462,27 +468,50 @@ fn open_fuzzy(app: &mut App, f: &mut Fuzzy) {
     f.hits.clear();
     f.shown_query = None;
     f.last_ask = None;
+    f.asking = false;
+    f.held = None;
     f.scanning = true;
 }
 
+/// Asks for the matches of what is typed, on another thread: ranking a few hundred thousand
+/// names takes long enough to be felt. One question at a time; the next follows the answer.
 fn ask_fuzzy(app: &App, f: &mut Fuzzy) {
     let Some(id) = f.id else { return };
     let changed = f.shown_query.as_deref() != Some(&f.query);
     let due = f.last_ask.is_none_or(|t| t.elapsed().as_millis() >= 150);
-    if !changed && !(f.scanning && due) {
+    if f.asking || (!changed && !(f.scanning && due)) {
         return;
     }
-    let keep = (!changed).then(|| f.hits.get(f.cur).map(|h| h.path.clone())).flatten();
-    if let Ok(p) = crate::fuzzy::fuzzy_query(app.handle.state::<crate::fuzzy::Fuzzy>(), id, f.query.clone(), FUZZY_LIMIT) {
-        f.hits = p.hits;
-        f.matched = p.matched;
-        f.total = p.total;
-        f.scanning = p.scanning;
-        f.capped = p.capped;
-        f.cur = keep.and_then(|k| f.hits.iter().position(|h| h.path == k)).unwrap_or(0);
-        f.shown_query = Some(f.query.clone());
-        f.last_ask = Some(std::time::Instant::now());
-    }
+    f.asking = true;
+    let (handle, query) = (app.handle.clone(), f.query.clone());
+    app.spawn(
+        move || {
+            let page = crate::fuzzy::fuzzy_query(handle.state::<crate::fuzzy::Fuzzy>(), id, query.clone(), FUZZY_LIMIT);
+            (query, page)
+        },
+        move |app, (query, page)| {
+            let f = app.dialogs.iter_mut().find_map(|d| match &mut d.kind {
+                Kind::Fuzzy(f) if f.id == Some(id) => Some(f),
+                _ => None,
+            });
+            let Some(f) = f else { return };
+            f.asking = false;
+            let Ok(p) = page else {
+                f.id = None;
+                return;
+            };
+            // The same question again, as names come in: the cursor stays on its file.
+            let keep = (f.shown_query.as_ref() == Some(&query)).then(|| f.hits.get(f.cur).map(|h| h.path.clone())).flatten();
+            f.hits = p.hits;
+            f.matched = p.matched;
+            f.total = p.total;
+            f.scanning = p.scanning;
+            f.capped = p.capped;
+            f.cur = keep.and_then(|k| f.hits.iter().position(|h| h.path == k)).unwrap_or(0);
+            f.shown_query = Some(query);
+            f.last_ask = Some(std::time::Instant::now());
+        },
+    );
 }
 
 /// `text` with the matched characters bold and the folder part dimmed.
@@ -559,6 +588,16 @@ pub fn draw_fuzzy(app: &mut App, ui: &mut egui::Ui, f: &mut Fuzzy) -> Outcome {
             i.key_pressed(Key::Enter) && i.modifiers.ctrl,
         )
     });
+    // Enter typed faster than the names are matched acts once the matches are those of what
+    // was typed, not on those shown a moment before.
+    let (enter, alt_enter, ctrl_enter) = if f.id.is_some() && f.shown_query.as_deref() != Some(&f.query) {
+        if enter || alt_enter || ctrl_enter {
+            f.held = Some((enter, alt_enter, ctrl_enter));
+        }
+        (false, false, false)
+    } else {
+        f.held.take().unwrap_or((enter, alt_enter, ctrl_enter))
+    };
     let n = f.hits.len();
     let step: isize = if down {
         1
@@ -667,6 +706,47 @@ pub fn draw_fuzzy(app: &mut App, ui: &mut egui::Ui, f: &mut Fuzzy) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "builds a real App: see ui/apptests.rs"]
+    fn app_enter_waits_for_the_matches_of_what_was_typed() {
+        use crate::ui::apptests::{Dir, app, pump, text};
+        use crate::ui::dialogs;
+        let ctx = egui::Context::default();
+        let dir = Dir::new("fuzzy");
+        dir.file("aaa.txt", "x");
+        dir.file("zebra.txt", "x");
+        let mut a = app(&ctx);
+        a.active = 0;
+        a.load_dir(0, text(&dir.0), LoadOpts::default());
+        pump(&mut a);
+        fuzzy_dialog(&mut a, false);
+        let frame = |a: &mut App, key: Option<Key>| {
+            let events = key.into_iter().map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }).collect();
+            let mut cmds = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| dialogs::draw(a, &ui.ctx().clone(), &mut cmds));
+            out.textures_delta.clear();
+        };
+        // The matches for nothing typed: aaa.txt first.
+        for _ in 0..3 {
+            frame(&mut a, None);
+            pump(&mut a);
+        }
+        // Typed and Enter at once: the matches shown are still the old ones.
+        for d in &mut a.dialogs {
+            if let Kind::Fuzzy(f) = &mut d.kind {
+                f.query = "zeb".into();
+            }
+        }
+        frame(&mut a, Some(Key::Enter));
+        assert_eq!(a.dialogs.len(), 1, "waits");
+        pump(&mut a);
+        frame(&mut a, None);
+        pump(&mut a);
+        assert!(a.dialogs.is_empty());
+        let t = a.tab();
+        assert_eq!(t.rows().nth(t.cursor).map(|r| r.name.as_str()), Some("zebra.txt"));
+    }
 
     #[test]
     fn common_folder() {
