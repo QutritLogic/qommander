@@ -7,7 +7,7 @@
 //! (Opus) are decoded by the page and their samples sent here instead.
 
 use crate::fsops::{err, expand};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::fs::File;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +26,7 @@ pub struct Pcm {
     pub bits: u32,
 }
 
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loudness {
     pub integrated: Option<f64>,
     pub range: Option<f64>,
@@ -35,7 +34,7 @@ pub struct Loudness {
     pub short_term_max: Option<f64>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct ChannelStats {
     pub peak: f64,
     pub rms: f64,
@@ -46,7 +45,7 @@ pub struct ChannelStats {
     pub overs: u64,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Stereo {
     /// +1 mono-like, 0 wide, −1 out of phase.
     pub correlation: Option<f64>,
@@ -55,8 +54,7 @@ pub struct Stereo {
     pub identical: bool,
 }
 
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct Analysis {
     pub channels: Vec<ChannelStats>,
     pub true_peak: f64,
@@ -70,18 +68,15 @@ pub struct Analysis {
 }
 
 /// Minimum, maximum and RMS per column of a waveform picture.
-#[derive(Serialize, Debug)]
+#[derive(Debug)]
 pub struct Lane {
     pub min: Vec<f32>,
     pub max: Vec<f32>,
     pub rms: Vec<f32>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Levels {
     pub sample_rate: u32,
-    pub channel_count: usize,
     pub frames: u64,
     /// The whole file in `columns` columns, for the first two channels; empty if none asked.
     pub overview: Vec<Lane>,
@@ -299,7 +294,7 @@ fn stream_levels(source: Box<dyn MediaSource>, ext: &str, columns: usize, stop: 
             })
             .collect()
     };
-    Ok(Levels { sample_rate: rate, channel_count: chans.len(), frames, overview, loudness, analysis: None })
+    Ok(Levels { sample_rate: rate, frames, overview, loudness, analysis: None })
 }
 
 // ── analysis ──────────────────────────────────────────────────────────────────
@@ -610,7 +605,6 @@ fn levels(pcm: Pcm, full: bool, columns: usize, ticket: &Ticket, path: Option<&s
     ticket.check()?;
     Ok(Levels {
         sample_rate: pcm.rate,
-        channel_count: pcm.channels.len(),
         frames: pcm.channels[0].len() as u64,
         overview: overview(&pcm.channels, columns),
         loudness,
@@ -673,7 +667,6 @@ pub fn measure(pcm: &Pcm, full: bool) -> Levels {
     let fs = pcm.rate;
     Levels {
         sample_rate: fs,
-        channel_count: pcm.channels.len(),
         frames: pcm.channels.first().map_or(0, Vec::len) as u64,
         overview: Vec::new(),
         loudness: loudness(&pcm.channels, fs),
@@ -784,7 +777,7 @@ mod tests {
         let want_view = overview(&whole.channels, 300);
         let got = stream_levels(Box::new(Cursor::new(wav)), "wav", 300, &|| false).unwrap();
         let have = got.loudness.unwrap();
-        assert_eq!((got.frames, got.channel_count, got.sample_rate), (n as u64, 2, rate));
+        assert_eq!((got.frames, got.overview.len(), got.sample_rate), (n as u64, 2, rate));
         for (a, b) in [(want.integrated, have.integrated), (want.range, have.range), (want.momentary_max, have.momentary_max), (want.short_term_max, have.short_term_max)] {
             assert!((a.unwrap() - b.unwrap()).abs() < 1e-9, "{a:?} {b:?}");
         }

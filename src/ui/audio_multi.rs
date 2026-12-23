@@ -11,7 +11,7 @@ use crate::audiolevels::{Group, Levels, Pcm};
 use crate::bus::Manager;
 use crate::clip::{Clip, Span};
 use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2, class::HasClasses};
-use serde_json::Value;
+use crate::audioinfo::AudioInfo;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -26,7 +26,7 @@ struct Row {
     path: String,
     name: String,
     size: u64,
-    info: Option<Value>,
+    info: Option<AudioInfo>,
     levels: Option<Result<Levels, String>>,
     pcm: Option<Arc<Pcm>>,
     decoding: bool,
@@ -152,7 +152,7 @@ fn load_next(app: &mut App, key: &str) {
     let key = key.to_string();
     app.spawn(
         move || {
-            let info = crate::audioinfo::audio_info(path.clone()).ok().and_then(|i| serde_json::to_value(i).ok());
+            let info = crate::audioinfo::audio_info(path.clone()).ok();
             (info, crate::audiolevels::audio_levels(path, false, COLS, Group::Multi, epoch))
         },
         move |app, (info, levels)| {
@@ -293,24 +293,23 @@ fn squeeze(levels: &Levels, w: usize) -> Vec<Vec<(f32, f32, f32)>> {
 /// The basics under each waveform: format, rate, depth, channels, length, size, peak,
 /// loudness, and tempo, key and loop type when the file carries them.
 fn facts(row: &Row) -> Vec<(&'static str, String, bool)> {
-    let null = Value::Null;
-    let m = row.info.as_ref().unwrap_or(&null);
-    let s = |k: &str| m[k].as_str().unwrap_or_default().to_string();
+    let unknown = AudioInfo::default();
+    let m = row.info.as_ref().unwrap_or(&unknown);
     let tag = |g: &str, l: &str| {
-        m["rows"].as_array().into_iter().flatten().find(|r| r[0] == g && r[1] == l).and_then(|r| r[2].as_str()).unwrap_or_default().to_string()
+        m.rows.iter().find(|r| r.0 == g && r.1 == l).map(|r| r.2.clone()).unwrap_or_default()
     };
-    let (container, codec) = (s("container"), s("codec"));
+    let (container, codec) = (m.container.clone(), m.codec.clone());
     let mut out = vec![("Format", if !codec.is_empty() && codec != container { format!("{container} {codec}") } else { container }, false)];
-    if let Some(r) = m["sampleRate"].as_f64() {
+    if let Some(r) = m.sample_rate.map(f64::from) {
         out.push(("Rate", fmt_rate(r), false));
     }
     out.push(("Depth", bits_name(m), false));
-    if m["bitDepth"].is_null()
-        && let Some(b) = m["bitrate"].as_u64()
+    if m.bit_depth.is_none()
+        && let Some(b) = m.bitrate
     {
-        out.push(("Bitrate", format!("{} kbps", super::fmt::thousands(b)), false));
+        out.push(("Bitrate", format!("{} kbps", super::fmt::thousands(b.into())), false));
     }
-    if let Some(c) = m["channels"].as_u64() {
+    if let Some(c) = m.channels.map(u64::from) {
         out.push(("Channels", channels_name(c), false));
     }
     out.push(("Size", super::fmt::size(row.size), false));
