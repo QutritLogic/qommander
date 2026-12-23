@@ -359,9 +359,17 @@ fn windows(energy: &[Vec<f64>], weights: &[f64], len: usize, seg: usize) -> Vec<
         .collect()
 }
 
-/// Channel weights for the usual WAV order (L R C LFE Ls Rs); the LFE doesn't count.
+/// Channel weights by the usual layout for that many, as libebur128 takes them: quad
+/// (L R Ls Rs), 5.0 (L R C Ls Rs), else the WAV order (L R C LFE Ls Rs). The surrounds count
+/// for more, and the LFE not at all.
 pub(crate) fn channel_weights(count: usize) -> Vec<f64> {
-    (0..count).map(|c| if count > 2 { [1.0, 1.0, 1.0, 0.0, 1.41, 1.41].get(c).copied().unwrap_or(1.0) } else { 1.0 }).collect()
+    let layout: &[f64] = match count {
+        4 => &[1.0, 1.0, 1.41, 1.41],
+        5 => &[1.0, 1.0, 1.0, 1.41, 1.41],
+        6.. => &[1.0, 1.0, 1.0, 0.0, 1.41, 1.41],
+        _ => &[],
+    };
+    (0..count).map(|c| layout.get(c).copied().unwrap_or(1.0)).collect()
 }
 
 /// The power mean of loudness values, as a loudness.
@@ -812,6 +820,15 @@ mod tests {
     use super::*;
 
     /// P4: a big file measured as it is decoded gives what the whole file does.
+    #[test]
+    fn every_channel_counts_but_the_lfe() {
+        assert_eq!(channel_weights(2), [1.0, 1.0]);
+        assert_eq!(channel_weights(3), [1.0, 1.0, 1.0]);
+        assert_eq!(channel_weights(4), [1.0, 1.0, 1.41, 1.41]);
+        assert_eq!(channel_weights(5), [1.0, 1.0, 1.0, 1.41, 1.41]);
+        assert_eq!(channel_weights(8), [1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.0, 1.0]);
+    }
+
     #[test]
     fn streamed_levels_match_the_whole_file() {
         let rate = 48_000;
