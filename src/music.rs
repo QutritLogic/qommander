@@ -79,7 +79,7 @@ pub fn read_playlist(p: &Path) -> std::io::Result<Vec<PathBuf>> {
         .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("://") || l.starts_with("file://"))
         .map(|l| match l.strip_prefix("file://") {
             // A URI says exactly what the name is, backslashes and all.
-            Some(u) => PathBuf::from(std::ffi::OsString::from_vec(crate::viewer::percent_decode(u.strip_prefix("localhost").unwrap_or(u)))),
+            Some(u) => PathBuf::from(std::ffi::OsString::from_vec(crate::fsops::percent_decode(u.strip_prefix("localhost").unwrap_or(u)))),
             None => {
                 let l = l.replace('\\', "/");
                 if l.starts_with('/') { PathBuf::from(l) } else { dir.join(l) }

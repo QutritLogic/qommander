@@ -4,6 +4,7 @@
 //! Copy and move jobs as cards in the bottom-right corner: progress, speed, time left, pause
 //! and cancel. The jobs themselves run in the backend (jobs.rs, transfer.rs).
 
+use super::widgets::start_cut;
 use super::App;
 use super::fmt;
 use crate::hash::Algo;
@@ -1519,26 +1520,6 @@ fn graph(p: &egui::Painter, r: egui::Rect, speeds: &SpeedHistory, average: Optio
     let at = anchor.anchor_size(pos2(r.min.x + 5.0, to), text.size());
     p.rect_filled(at.expand2(vec2(3.0, 0.0)), 3.0, theme.bg.gamma_multiply(0.85));
     p.galley(at.min, text, theme.text);
-}
-
-/// One line; when too wide, the start gives way to "…".
-fn start_cut(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
-    let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
-    if g.size().x <= width {
-        return g;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi) = (0, chars.len());
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let t: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
-        if ui.painter().layout_no_wrap(t, font.clone(), color).size().x <= width {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    ui.painter().layout_no_wrap(std::iter::once('…').chain(chars[lo..].iter().copied()).collect(), font, color)
 }
 
 /// 1:05 or 1:02:05, as 0.39.0 shows the time left.

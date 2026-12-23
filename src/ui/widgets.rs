@@ -131,3 +131,22 @@ pub fn menu_frame(theme: &Theme) -> egui::Frame {
         .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 30, spread: 0, color: Color32::from_black_alpha(115) })
 }
 
+/// `text` in one line; when it is too wide, its start gives way to "…" (a path keeps its name).
+pub fn start_cut(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+    if g.size().x <= width {
+        return g;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let t: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
+        if ui.painter().layout_no_wrap(t, font.clone(), color).size().x <= width {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    ui.painter().layout_no_wrap(std::iter::once('…').chain(chars[lo..].iter().copied()).collect(), font, color)
+}

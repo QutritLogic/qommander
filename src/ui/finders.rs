@@ -4,6 +4,7 @@
 //! Finding things: Find files (Alt+F7, search.rs), Go to file / folder (Ctrl+G / Alt+C, fuzzy.rs),
 //! popular folders (Alt+↓) and results panels (a tab that lists found paths).
 
+use super::widgets::start_cut;
 use super::dialogs::{Dialog, Item, ItemAction, Kind, Outcome};
 use super::{App, LoadOpts, fmt};
 use crate::search::{Hit, SearchDone, Batch};
@@ -244,7 +245,7 @@ pub fn draw_find(app: &mut App, ui: &mut egui::Ui, f: &mut Find) -> Outcome {
             let (px, sx, dx) = cols(rect);
             let p = ui.painter_at(rect);
             let name = format!("{}{}", h.path, if h.is_dir { "/" } else { "" });
-            let g = start_ellipsis(ui, &name, font.clone(), theme.text, sx - px - 16.0);
+            let g = start_cut(ui, &name, font.clone(), theme.text, sx - px - 16.0);
             p.galley(egui::pos2(px + 8.0, rect.center().y - g.size().y / 2.0), g, theme.text);
             if !h.is_dir {
                 p.text(egui::pos2(sx + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt::size(h.size), font.clone(), theme.text);
@@ -740,25 +741,4 @@ mod tests {
         assert_eq!(common_dir(&["/a/x".into(), "/b/y".into()]), "/");
         assert_eq!(common_dir(&["/a/b/c.txt".into()]), "/a/b");
     }
-}
-
-/// `text` in one line; when it is too wide, its start gives way to "…" (a path keeps its name).
-fn start_ellipsis(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
-    let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
-    if g.size().x <= width {
-        return g;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi) = (0, chars.len());
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let t: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
-        if ui.painter().layout_no_wrap(t, font.clone(), color).size().x <= width {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    let t: String = std::iter::once('…').chain(chars[lo..].iter().copied()).collect();
-    ui.painter().layout_no_wrap(t, font, color)
 }

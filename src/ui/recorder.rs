@@ -88,10 +88,8 @@ fn into(app: &App) -> Option<usize> {
 }
 
 fn default_name() -> String {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are to live locals; localtime_r only writes `tm`.
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let tm = crate::fsops::local_time(t).unwrap_or(unsafe { std::mem::zeroed() });
     format!("Recording {:04}-{:02}-{:02} {:02}.{:02}.{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 

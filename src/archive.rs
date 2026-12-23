@@ -838,9 +838,7 @@ fn pack_zip(sources: &[PathBuf], out: &Path, progress: &mut dyn FnMut(&str, u64)
 }
 
 fn zip_time(secs: i64) -> Option<zip::DateTime> {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let t = secs as libc::time_t;
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let tm = crate::fsops::local_time(secs)?;
     zip::DateTime::from_date_and_time((tm.tm_year + 1900).clamp(1980, 2107) as u16, tm.tm_mon as u8 + 1, tm.tm_mday as u8, tm.tm_hour as u8, tm.tm_min as u8, tm.tm_sec as u8).ok()
 }
 

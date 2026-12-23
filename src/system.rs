@@ -3,7 +3,7 @@
 
 //! Desktop integration: places (home, bookmarks, mounts) and launching programs.
 
-use crate::fsops::{err, expand};
+use crate::fsops::{err, expand, percent_decode};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,28 +23,6 @@ pub struct Place {
     pub encrypted: bool,
     /// For drives: "USB · 115 GB · NTFS", so they can be told apart.
     pub detail: String,
-}
-
-/// Decodes the `%20` escapes used in GTK bookmark URIs.
-pub(crate) fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        // Two hex digits exactly: from_str_radix alone would take "+5" as well.
-        let hex = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-        match (b[i], hex) {
-            (b'%', Some(v)) => {
-                out.push(v);
-                i += 3;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Decodes the octal `\040` escapes used in /proc/mounts.
@@ -95,7 +73,7 @@ pub fn list_places() -> Vec<Place> {
         for line in text.lines() {
             let (uri, label) = line.split_once(' ').unwrap_or((line, ""));
             if let Some(p) = uri.strip_prefix("file://") {
-                let path = PathBuf::from(percent_decode(p));
+                let path = PathBuf::from(String::from_utf8_lossy(&percent_decode(p)).into_owned());
                 let name = if label.is_empty() {
                     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
                 } else {
@@ -295,7 +273,7 @@ pub fn startup_path() -> Option<StartPath> {
 /// and the `file://` URIs that desktop launchers pass. A file opens its folder with the cursor on it.
 pub fn resolve_start(args: impl IntoIterator<Item = String>, cwd: &Path) -> Option<StartPath> {
     let arg = args.into_iter().find(|a| !a.starts_with('-'))?;
-    let raw = arg.strip_prefix("file://").map(percent_decode).unwrap_or(arg);
+    let raw = arg.strip_prefix("file://").map(|p| String::from_utf8_lossy(&percent_decode(p)).into_owned()).unwrap_or(arg);
     let path = if raw.starts_with('/') || raw.starts_with('~') { expand(&raw) } else { expand(&cwd.join(raw).to_string_lossy()) };
     if path.is_dir() {
         return Some(StartPath { dir: path.to_string_lossy().into_owned(), focus: None });
@@ -620,8 +598,8 @@ mod tests {
 
     #[test]
     fn percent_decoding_takes_two_hex_digits_only() {
-        assert_eq!(percent_decode("/a%20b/%C3%A5"), "/a b/å");
-        assert_eq!(percent_decode("%+5 %2 %zz 100%"), "%+5 %2 %zz 100%");
+        assert_eq!(percent_decode("/a%20b/%C3%A5"), "/a b/å".as_bytes());
+        assert_eq!(percent_decode("%+5 %2 %zz 100%"), b"%+5 %2 %zz 100%");
     }
 }
 

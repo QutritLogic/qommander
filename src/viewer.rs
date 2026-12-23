@@ -133,27 +133,6 @@ pub fn not_regular(p: &Path) -> String {
     format!("{} isn't a regular file (a named pipe, socket or device): it can't be shown", p.display())
 }
 
-/// Decodes %XX escapes in a URL path segment.
-pub fn percent_decode(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
-            (b'%', Some(h), Some(l)) => {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-            }
-            (c, ..) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
 /// A server's audio file, read whole (it plays from memory either way).
 pub fn audio_bytes_remote((c, p): (std::sync::Arc<crate::sftp::Conn>, String), shown: &Path) -> Result<Vec<u8>, String> {
     let size = c.stat(&p).map_err(err)?.len;

@@ -15,6 +15,36 @@ pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Decodes %XX escapes, as in URLs and GTK's bookmarks. The bytes need not be UTF-8: a file
+/// name needn't.
+pub fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The local date and time of `secs` since the epoch.
+pub fn local_time(secs: i64) -> Option<libc::tm> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let t = secs as libc::time_t;
+    // SAFETY: both pointers are to live locals; localtime_r only writes `tm`.
+    (!unsafe { libc::localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+}
+
 /// Expands `~` and lexically normalises `.`/`..` without resolving symlinks,
 /// so navigating into a symlinked directory and back up behaves as expected.
 pub fn expand(path: &str) -> PathBuf {
