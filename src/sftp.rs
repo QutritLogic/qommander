@@ -213,6 +213,26 @@ fn known_hosts() -> PathBuf {
     std::env::var_os("QOMMANDER_KNOWN_HOSTS").map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".ssh/known_hosts"))
 }
 
+/// The user's known_hosts, and the system's.
+fn known_hosts_files() -> Vec<PathBuf> {
+    let mut files = vec![known_hosts()];
+    if cfg!(not(test)) && std::env::var_os("QOMMANDER_KNOWN_HOSTS").is_none() {
+        files.push(PathBuf::from("/etc/ssh/ssh_known_hosts"));
+    }
+    files
+}
+
+/// The host key types to ask a server for: those on file for it first, as OpenSSH does, so one
+/// known by an RSA key alone isn't taken to have changed because it also has a newer one.
+fn host_key_order(known: &[String]) -> Vec<russh::keys::Algorithm> {
+    let mut order = russh::Preferred::DEFAULT.key.to_vec();
+    order.sort_by_key(|a| {
+        let name = if matches!(a, russh::keys::Algorithm::Rsa { .. }) { "ssh-rsa" } else { a.as_str() };
+        !known.iter().any(|k| k == name)
+    });
+    order
+}
+
 impl client::Handler for Client {
     type Error = russh::Error;
 
@@ -227,10 +247,7 @@ impl client::Handler for Client {
         let openssh = key.to_openssh().unwrap_or_default();
         let mut parts = openssh.split_whitespace();
         let (alg, blob) = (parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string());
-        let mut files = vec![path.clone()];
-        if cfg!(not(test)) && std::env::var_os("QOMMANDER_KNOWN_HOSTS").is_none() {
-            files.push(PathBuf::from("/etc/ssh/ssh_known_hosts"));
-        }
+        let files = known_hosts_files();
         let seen = match crate::known_hosts::check(&files, &self.host, self.port, &alg, &blob) {
             crate::known_hosts::Verdict::Known => return Ok(true),
             crate::known_hosts::Verdict::Unknown if self.trust.as_deref() == Some(fingerprint.as_str()) => {
@@ -289,6 +306,10 @@ async fn connect_async(site: Site, login: Login) -> Result<Outcome, String> {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         nodelay: true,
+        preferred: russh::Preferred {
+            key: host_key_order(&crate::known_hosts::algorithms(&known_hosts_files(), &site.host, site.port)).into(),
+            ..russh::Preferred::DEFAULT
+        },
         ..Default::default()
     };
     let seen = Arc::new(Mutex::new(None));
@@ -829,6 +850,19 @@ pub mod tests {
 
     /// Replaces known_hosts for one test (a changed host key).
     pub static KNOWN_HOSTS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    #[test]
+    fn asks_first_for_the_host_key_types_on_file() {
+        let first = |known: &[&str]| host_key_order(&known.iter().map(|k| k.to_string()).collect::<Vec<_>>())[0].as_str().to_string();
+        assert_eq!(first(&[]), "ssh-ed25519");
+        assert!(first(&["ssh-rsa"]).contains("rsa"));
+        assert_eq!(first(&["ecdsa-sha2-nistp384"]), "ecdsa-sha2-nistp384");
+        assert_eq!(first(&["ssh-rsa", "ssh-ed25519"]), "ssh-ed25519");
+        let f = std::env::temp_dir().join(format!("qommander-kh-types-{}", std::process::id()));
+        std::fs::write(&f, "# c\nhost ssh-rsa AAAA\n@revoked host ssh-ed25519 AAAA\nother ssh-ed25519 AAAA\n").unwrap();
+        assert_eq!(crate::known_hosts::algorithms(std::slice::from_ref(&f), "host", 22), ["ssh-rsa"]);
+        std::fs::remove_file(f).unwrap();
+    }
 
     #[test]
     fn parses_addresses() {

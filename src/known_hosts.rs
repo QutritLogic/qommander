@@ -83,6 +83,23 @@ fn names(field: &str, name: &str) -> bool {
     hit
 }
 
+/// The key types the files have for this server.
+pub fn algorithms(files: &[PathBuf], host: &str, port: u16) -> Vec<String> {
+    let name = host_name(host, port);
+    let mut found = Vec::new();
+    for text in files.iter().filter_map(|f| std::fs::read_to_string(f).ok()) {
+        for line in text.lines().map(str::trim).filter(|l| !l.starts_with(['#', '@'])) {
+            let mut fields = line.split_whitespace();
+            if let (Some(hosts), Some(alg)) = (fields.next(), fields.next())
+                && names(hosts, &name)
+            {
+                found.push(alg.to_string());
+            }
+        }
+    }
+    found
+}
+
 /// Checks the key a server offers (`algorithm`, base64 `blob`) against the files, in order.
 pub fn check(files: &[PathBuf], host: &str, port: u16, algorithm: &str, blob: &str) -> Verdict {
     let name = host_name(host, port);
